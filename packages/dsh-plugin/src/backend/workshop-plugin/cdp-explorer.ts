@@ -114,9 +114,60 @@ type TrackedRequest = {
 };
 
 const STATIC_ASSET_RE = /\.(?:css|js|mjs|cjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|otf|mp4|webm|avif)(?:\?|$)/i;
-const QUERY_POST_PATH_RE = /(?:search|query|list|find|graphql|filter|page|fetch|read|get|tree|summary)(?:\/|\?|$)/i;
-const MUTATION_PATH_RE = /(?:^|\/)(?:delete|remove|destroy|drop|update|modify|edit|create|insert|submit|approve|reject|publish|deploy|mutate|write|save|cancel|close|revoke)(?:\/|\?|$)/i;
+const QUERY_POST_VERBS = new Set([
+  'search', 'query', 'list', 'find', 'graphql', 'filter', 'page', 'paginate',
+  'fetch', 'read', 'get', 'detail', 'details', 'info', 'view', 'tree',
+  'summary', 'count', 'stat', 'stats', 'check', 'describe', 'lookup', 'index'
+]);
+const MUTATION_PATH_VERBS = new Set([
+  'delete', 'remove', 'destroy', 'drop', 'update', 'modify', 'edit',
+  'create', 'add', 'insert', 'new', 'submit', 'approve', 'reject',
+  'publish', 'deploy', 'mutate', 'write', 'save', 'cancel', 'close',
+  'reopen', 'revoke', 'grant', 'assign', 'transfer', 'transition',
+  'complete', 'finish', 'merge', 'commit', 'push', 'patch', 'archive',
+  'unarchive', 'lock', 'unlock', 'reset', 'trigger', 'execute', 'exec'
+]);
+const AUTH_LOGIN_VERBS = new Set(['login', 'signin', 'sso', 'oauth', 'oauth2', 'authenticate']);
 const MUTATING_METHODS = new Set(['PUT', 'DELETE', 'PATCH']);
+
+function splitRpcPathTokens(rawPathOrUrl: string): readonly string[] {
+  let pathname = rawPathOrUrl;
+  try {
+    pathname = rawPathOrUrl.startsWith('/')
+      ? (rawPathOrUrl.split('?')[0] ?? '/')
+      : new URL(rawPathOrUrl, 'http://127.0.0.1').pathname;
+  } catch {
+    pathname = rawPathOrUrl.split('?')[0] ?? '';
+  }
+  return pathname
+    .toLowerCase()
+    .split('/')
+    .map(seg => seg.trim())
+    .filter(seg => seg.length > 0)
+    .flatMap(seg => seg.split(/[-_.:]/).filter(Boolean));
+}
+
+function hasMutationPathVerb(rawPathOrUrl: string): boolean {
+  return splitRpcPathTokens(rawPathOrUrl).some(tok => MUTATION_PATH_VERBS.has(tok));
+}
+
+function hasQueryPostVerb(rawPathOrUrl: string): boolean {
+  return splitRpcPathTokens(rawPathOrUrl).some(tok => QUERY_POST_VERBS.has(tok));
+}
+
+function isAuthLoginPath(rawPathOrUrl: string): boolean {
+  return splitRpcPathTokens(rawPathOrUrl).some(tok => AUTH_LOGIN_VERBS.has(tok));
+}
+
+function isGraphQlMutationBody(postData: string | undefined): boolean {
+  if (!postData || !postData.trim()) return false;
+  try {
+    const parsed = JSON.parse(postData) as { query?: unknown };
+    return typeof parsed?.query === 'string' && /^\s*mutation\b/i.test(parsed.query);
+  } catch {
+    return false;
+  }
+}
 const SECRET_KEY_NAMES = new Set([
   'token',
   'accesstoken',
@@ -211,16 +262,16 @@ function isQueryLikeRequest(method: string, url: string, contentType?: string): 
     pathname = url.split('?')[0] ?? '';
   }
   if (STATIC_ASSET_RE.test(pathname)) return false;
+  if (isAuthLoginPath(pathname) || hasMutationPathVerb(pathname)) return false;
   const isJson = typeof contentType === 'string' && contentType.toLowerCase().includes('json');
   const isHtml = typeof contentType === 'string' && contentType.toLowerCase().includes('text/html');
   if (isHtml) return false;
   if (upper === 'GET') {
     if (isJson) return true;
-    return /(?:\/api\/|\/rest\/|\/graphql|\/query|\/search|\/list)/i.test(pathname);
+    return /(?:\/api\/|\/rest\/|\/rpc\/|\/graphql)/i.test(pathname) || hasQueryPostVerb(pathname);
   }
   if (upper === 'POST') {
-    if (MUTATION_PATH_RE.test(pathname)) return false;
-    return QUERY_POST_PATH_RE.test(pathname) || (isJson && /\/api\//i.test(pathname));
+    return hasQueryPostVerb(pathname) || (isJson && /(?:\/api\/|\/rpc\/)/i.test(pathname));
   }
   return false;
 }
@@ -532,18 +583,18 @@ function parseReadOnlyProbeSpec(
     method = explicitMethod;
   } else if (observed?.method === 'POST' && observed.isQueryLike !== false) {
     method = 'POST';
-  } else if (QUERY_POST_PATH_RE.test(targetUrl.pathname)) {
+  } else if (hasQueryPostVerb(targetUrl.pathname)) {
     method = 'POST';
   } else {
     method = 'GET';
   }
 
-  if (method === 'POST' && MUTATION_PATH_RE.test(targetUrl.pathname)) {
+  if (hasMutationPathVerb(targetUrl.pathname) || (method === 'POST' && !hasQueryPostVerb(targetUrl.pathname))) {
     return {
       blocked: true,
-      method: 'POST',
+      method,
       url: sanitizeUrlForLog(targetUrl.toString()),
-      reason: 'Blocked mutating POST path during read-only L1 probe'
+      reason: 'Blocked mutating or non-query path during read-only L1 probe'
     };
   }
 
@@ -768,17 +819,74 @@ export async function exploreTargetWithCdp(
 
     const trackedById = new Map<string, TrackedRequest>();
     const trackedOrder: TrackedRequest[] = [];
+    const interceptedNetworkReqIds = new Set<string>();
+
+    if (isHeadless) {
+      cdp.on('Fetch.requestPaused', (params) => {
+        const pausedId = typeof params.requestId === 'string' ? params.requestId : undefined;
+        if (!pausedId) return;
+        const req = params.request;
+        const rawReqUrl = typeof req?.url === 'string' ? req.url : '';
+        const method = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET';
+
+        if (!/^https?:\/\//i.test(rawReqUrl) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+          void cdp?.send('Fetch.continueRequest', { requestId: pausedId }, 2_000).catch(() => undefined);
+          return;
+        }
+
+        let pathname = '/';
+        let sameOrigin = true;
+        try {
+          const parsedReq = new URL(rawReqUrl);
+          pathname = parsedReq.pathname || '/';
+          sameOrigin =
+            parsedReq.origin === targetUrl.origin ||
+            validAdditionalUrls.some(extra => extra.origin === parsedReq.origin);
+        } catch {
+          sameOrigin = false;
+        }
+
+        const postData = typeof req?.postData === 'string' ? req.postData : undefined;
+        const isLoginPost =
+          method === 'POST' &&
+          sameOrigin &&
+          isAuthLoginPath(pathname) &&
+          !hasMutationPathVerb(pathname);
+        const isAllowedReadPost =
+          method === 'POST' &&
+          sameOrigin &&
+          !hasMutationPathVerb(pathname) &&
+          !isGraphQlMutationBody(postData) &&
+          hasQueryPostVerb(pathname);
+
+        if (isLoginPost || isAllowedReadPost) {
+          void cdp?.send('Fetch.continueRequest', { requestId: pausedId }, 2_000).catch(() => undefined);
+          return;
+        }
+
+        if (typeof params.networkId === 'string') {
+          interceptedNetworkReqIds.add(params.networkId);
+        }
+        l2BlockedMutations.push(Object.freeze({
+          method,
+          url: sanitizeUrlForLog(rawReqUrl),
+          reason: `Aborted in-flight L2 mutating HTTP ${method} request via CDP Fetch guard`
+        }));
+        void cdp?.send('Fetch.failRequest', { requestId: pausedId, errorReason: 'BlockedByClient' }, 2_000).catch(() => undefined);
+      });
+    }
 
     cdp.on('Network.requestWillBeSent', (params) => {
       const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
       const req = params.request;
       if (!requestId || !req || typeof req.url !== 'string') return;
       if (!/^https?:\/\//i.test(req.url)) return;
+      if (interceptedNetworkReqIds.has(requestId)) return;
 
       const method = typeof req.method === 'string' ? req.method.toUpperCase() : 'GET';
       const sanitizedUrl = sanitizeUrlForLog(req.url);
 
-      if (MUTATING_METHODS.has(method)) {
+      if (MUTATING_METHODS.has(method) || (method === 'POST' && hasMutationPathVerb(req.url))) {
         l2BlockedMutations.push(Object.freeze({
           method,
           url: sanitizedUrl,
@@ -832,6 +940,11 @@ export async function exploreTargetWithCdp(
     });
 
     await cdp.send('Network.enable', {});
+    if (isHeadless) {
+      await cdp.send('Fetch.enable', {
+        patterns: [{ urlPattern: '*', requestStage: 'Request' }]
+      }).catch(() => undefined);
+    }
     await cdp.send('Page.enable', {});
     await cdp.send('Runtime.enable', {});
 
@@ -1208,7 +1321,8 @@ export async function summarizeWorkshopPortalProbe(
         method === 'PUT' ||
         method === 'DELETE' ||
         method === 'PATCH' ||
-        /\/(?:approve|delete|remove|drop|create|update|mutate|submit|write)\b/i.test(rawPath)
+        hasMutationPathVerb(rawPath) ||
+        (method === 'POST' && !hasQueryPostVerb(rawPath))
       ) {
         probeMutationUrls.push({ method, url: absUrl });
       } else {

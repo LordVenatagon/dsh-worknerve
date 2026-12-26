@@ -811,43 +811,145 @@ export function inferPaginationHint(
 
   const resObj = asRecord(responseBody);
   const nestedData = asRecord(resObj?.data) ?? asRecord(resObj?.result);
+  const itemCandidates = ['items', 'list', 'records', 'rows', 'content', 'results', 'entries', 'data'];
+  const preferredWrapperKeys = ['data', 'result', 'envelope', 'payload', 'body', 'response'];
 
-  let responseItemsField: string | undefined;
-  let observedItemCount: number | undefined;
-  if (Array.isArray(responseBody)) {
-    responseItemsField = '$';
-    observedItemCount = responseBody.length;
-  } else {
-    const itemCandidates = ['items', 'list', 'records', 'rows', 'content', 'results', 'entries', 'data'];
-    for (const key of itemCandidates) {
-      if (resObj && Array.isArray(resObj[key])) {
-        responseItemsField = key;
-        observedItemCount = (resObj[key] as unknown[]).length;
-        break;
-      }
-      if (nestedData && Array.isArray(nestedData[key])) {
-        responseItemsField = resObj?.data ? `data.${key}` : `result.${key}`;
-        observedItemCount = (nestedData[key] as unknown[]).length;
-        break;
+  type NestedContainerEntry = {
+    prefix: string;
+    qualifyFields: boolean;
+    obj: Record<string, unknown>;
+  };
+
+  const nestedWrappers: NestedContainerEntry[] = [];
+  if (resObj) {
+    const seenObjs = new Set<Record<string, unknown>>();
+    const OrderedKeys = [
+      ...preferredWrapperKeys.filter(k => Object.prototype.hasOwnProperty.call(resObj, k)),
+      ...Object.keys(resObj).filter(k => !preferredWrapperKeys.includes(k))
+    ];
+    for (const key of OrderedKeys) {
+      const child = asRecord(resObj[key]);
+      if (!child || seenObjs.has(child)) continue;
+      seenObjs.add(child);
+      const isLegacyUnqualifiedMeta = key === 'page' || key === 'pagination' || key === 'meta';
+      const isStandardDataWrapper = key === 'data' || key === 'result';
+      nestedWrappers.push({
+        prefix: key,
+        qualifyFields: !isLegacyUnqualifiedMeta && !isStandardDataWrapper,
+        obj: child
+      });
+      for (const [subKey, subVal] of Object.entries(child)) {
+        const subObj = asRecord(subVal);
+        if (subObj && !seenObjs.has(subObj)) {
+          seenObjs.add(subObj);
+          nestedWrappers.push({
+            prefix: `${key}.${subKey}`,
+            qualifyFields: true,
+            obj: subObj
+          });
+        }
       }
     }
   }
 
-  const metaContainer = asRecord(resObj?.page) ?? asRecord(resObj?.pagination) ?? asRecord(resObj?.meta) ?? nestedData ?? resObj;
-  const totalKey = findMatchingKey(resObj, ['total', 'totalCount', 'totalElements', 'totalRecords', 'count'])
-    ?? findMatchingKey(metaContainer, ['total', 'totalCount', 'totalElements', 'totalRecords', 'count']);
-  const hasMoreKey = findMatchingKey(resObj, ['hasMore', 'hasNext', 'hasNextPage', 'more'])
-    ?? findMatchingKey(metaContainer, ['hasMore', 'hasNext', 'hasNextPage', 'more']);
-  const nextCursorKey = findMatchingKey(resObj, ['nextCursor', 'nextPageToken', 'nextPage', 'next_page'])
-    ?? findMatchingKey(metaContainer, ['nextCursor', 'nextPageToken', 'nextPage', 'next_page']);
+  let responseItemsField: string | undefined;
+  let observedItemCount: number | undefined;
+  let matchedItemsWrapper: NestedContainerEntry | undefined;
+  if (Array.isArray(responseBody)) {
+    responseItemsField = '$';
+    observedItemCount = responseBody.length;
+  } else if (resObj) {
+    for (const key of itemCandidates) {
+      if (Array.isArray(resObj[key])) {
+        responseItemsField = key;
+        observedItemCount = (resObj[key] as unknown[]).length;
+        break;
+      }
+    }
+    if (!responseItemsField) {
+      for (const wrapper of nestedWrappers) {
+        for (const key of itemCandidates) {
+          if (Array.isArray(wrapper.obj[key])) {
+            responseItemsField = `${wrapper.prefix}.${key}`;
+            observedItemCount = (wrapper.obj[key] as unknown[]).length;
+            matchedItemsWrapper = wrapper;
+            break;
+          }
+        }
+        if (responseItemsField) break;
+      }
+    }
+    if (!responseItemsField) {
+      for (const [key, val] of Object.entries(resObj)) {
+        if (Array.isArray(val) && val.some(item => Boolean(asRecord(item)))) {
+          responseItemsField = key;
+          observedItemCount = val.length;
+          break;
+        }
+      }
+    }
+    if (!responseItemsField) {
+      for (const wrapper of nestedWrappers) {
+        for (const [key, val] of Object.entries(wrapper.obj)) {
+          if (Array.isArray(val) && val.some(item => Boolean(asRecord(item)))) {
+            responseItemsField = `${wrapper.prefix}.${key}`;
+            observedItemCount = val.length;
+            matchedItemsWrapper = wrapper;
+            break;
+          }
+        }
+        if (responseItemsField) break;
+      }
+    }
+  }
 
-  const rawTotal = totalKey ? (resObj?.[totalKey] ?? metaContainer?.[totalKey]) : undefined;
+  const metaCandidates: NestedContainerEntry[] = [
+    ...(resObj ? [{ prefix: '', qualifyFields: false, obj: resObj }] : []),
+    ...(asRecord(resObj?.page) ? [{ prefix: 'page', qualifyFields: false, obj: asRecord(resObj?.page)! }] : []),
+    ...(asRecord(resObj?.pagination) ? [{ prefix: 'pagination', qualifyFields: false, obj: asRecord(resObj?.pagination)! }] : []),
+    ...(asRecord(resObj?.meta) ? [{ prefix: 'meta', qualifyFields: false, obj: asRecord(resObj?.meta)! }] : []),
+    ...(nestedData ? [{ prefix: resObj?.data ? 'data' : 'result', qualifyFields: false, obj: nestedData }] : []),
+    ...(matchedItemsWrapper ? [matchedItemsWrapper] : []),
+    ...nestedWrappers
+  ];
+
+  const findInMetaContainers = (
+    candidates: readonly string[]
+  ): { fieldName: string; rawValue: unknown } | undefined => {
+    for (const container of metaCandidates) {
+      const hit = findMatchingKey(container.obj, candidates);
+      if (hit !== undefined) {
+        const fieldName = container.qualifyFields && container.prefix
+          ? `${container.prefix}.${hit}`
+          : hit;
+        return { fieldName, rawValue: container.obj[hit] };
+      }
+    }
+    return undefined;
+  };
+
+  const totalHit = findInMetaContainers(['total', 'totalCount', 'totalElements', 'totalRecords', 'totalEstimate', 'count']);
+  const hasMoreHit = findInMetaContainers(['hasMore', 'hasNext', 'hasNextPage', 'more']);
+  const nextCursorHit = findInMetaContainers(['nextCursor', 'nextPageToken', 'nextToken', 'nextPage', 'next_page']);
+
+  const totalKey = totalHit?.fieldName;
+  const hasMoreKey = hasMoreHit?.fieldName;
+  const nextCursorKey = nextCursorHit?.fieldName;
+
+  const rawTotal = totalHit?.rawValue;
   const observedTotal = typeof rawTotal === 'number' && Number.isFinite(rawTotal) ? rawTotal : undefined;
 
-  const rawHasMore = hasMoreKey ? (resObj?.[hasMoreKey] ?? metaContainer?.[hasMoreKey]) : undefined;
+  const rawHasMore = hasMoreHit?.rawValue;
+  const rawNextCursor = nextCursorHit?.rawValue;
+  const cursorImpliesMore =
+    typeof rawNextCursor === 'string'
+      ? rawNextCursor.trim().length > 0
+      : (rawNextCursor === null ? false : undefined);
   const hasMoreObserved = typeof rawHasMore === 'boolean'
     ? rawHasMore
-    : (observedTotal !== undefined && observedItemCount !== undefined ? observedTotal > observedItemCount : undefined);
+    : (cursorImpliesMore !== undefined
+      ? cursorImpliesMore
+      : (observedTotal !== undefined && observedItemCount !== undefined ? observedTotal > observedItemCount : undefined));
 
   let style: PaginationHint['style'] = 'unknown';
   if (requestCursorField || nextCursorKey) style = 'cursor';
@@ -1157,18 +1259,55 @@ function extractItemObjectProperties(schema: StructuralSchemaNode | undefined): 
   if (!schema) return undefined;
   if (schema.kind === 'array' && schema.items?.kind === 'object') return schema.items.properties;
   if (schema.kind === 'object' && schema.properties) {
-    for (const key of ['items', 'list', 'records', 'rows', 'content', 'results', 'entries']) {
+    const wellKnownItemKeys = ['items', 'list', 'records', 'rows', 'content', 'results', 'entries', 'data'];
+    const preferredContainers = ['data', 'result', 'envelope', 'payload', 'body', 'response'];
+
+    for (const key of wellKnownItemKeys) {
       const child = schema.properties[key];
       if (child?.kind === 'array' && child.items?.kind === 'object') return child.items.properties;
     }
-    const nested = schema.properties.data ?? schema.properties.result;
-    if (nested?.kind === 'array' && nested.items?.kind === 'object') return nested.items.properties;
-    if (nested?.kind === 'object' && nested.properties) {
-      for (const key of ['items', 'list', 'records', 'rows', 'content', 'results']) {
-        const child = nested.properties[key];
-        if (child?.kind === 'array' && child.items?.kind === 'object') return child.items.properties;
+
+    const orderedContainerKeys = [
+      ...preferredContainers.filter(k => Object.prototype.hasOwnProperty.call(schema.properties, k)),
+      ...Object.keys(schema.properties).filter(k => !preferredContainers.includes(k))
+    ];
+
+    const findArrayObjectPropsInObject = (
+      node: StructuralSchemaNode,
+      depth: number
+    ): Readonly<Record<string, StructuralSchemaNode>> | undefined => {
+      if (node.kind === 'array' && node.items?.kind === 'object') {
+        return node.items.properties;
       }
+      if (node.kind !== 'object' || !node.properties || depth > 2) return undefined;
+
+      for (const key of wellKnownItemKeys) {
+        const child = node.properties[key];
+        if (child?.kind === 'array' && child.items?.kind === 'object') {
+          return child.items.properties;
+        }
+      }
+      for (const child of Object.values(node.properties)) {
+        if (child?.kind === 'array' && child.items?.kind === 'object') {
+          return child.items.properties;
+        }
+      }
+      for (const child of Object.values(node.properties)) {
+        if (child?.kind === 'object') {
+          const deeper = findArrayObjectPropsInObject(child, depth + 1);
+          if (deeper) return deeper;
+        }
+      }
+      return undefined;
+    };
+
+    for (const containerKey of orderedContainerKeys) {
+      const containerNode = schema.properties[containerKey];
+      if (!containerNode) continue;
+      const found = findArrayObjectPropsInObject(containerNode, 1);
+      if (found) return found;
     }
+
     return schema.properties;
   }
   return undefined;
@@ -1183,19 +1322,30 @@ function inferFieldCluesFromData(
     ...clue.fieldLabels,
     ...clue.statusBadges
   ]))];
-  const clues: FieldSemanticClue[] = [];
-  const seen = new Set<string>();
 
+  // Merge structural field schemas across all observed exchanges (L0 + L1 pages) per operationKey
+  // so page-2+ enum values (e.g. ST_UNKNOWN_99) and nullable fields (e.g. null dates) are preserved!
+  const mergedFieldsByOp = new Map<string, Map<string, StructuralSchemaNode>>();
   for (const ex of exchanges) {
     if (!ex.classification.readOnlyAdmissible || !ex.classification.suggestedOperationKey) continue;
     const opKey = ex.classification.suggestedOperationKey;
     const props = extractItemObjectProperties(ex.responseSchema);
     if (!props) continue;
 
+    let fieldMap = mergedFieldsByOp.get(opKey);
+    if (!fieldMap) {
+      fieldMap = new Map<string, StructuralSchemaNode>();
+      mergedFieldsByOp.set(opKey, fieldMap);
+    }
     for (const [fieldName, node] of Object.entries(props)) {
-      const dedupeKey = `${opKey}::${fieldName}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
+      const prev = fieldMap.get(fieldName);
+      fieldMap.set(fieldName, prev ? mergeSchemas(prev, node) : node);
+    }
+  }
+
+  const clues: FieldSemanticClue[] = [];
+  for (const [opKey, fieldMap] of mergedFieldsByOp.entries()) {
+    for (const [fieldName, node] of fieldMap.entries()) {
       const possibleRole = classifyFieldRole(fieldName, node);
       const matchedDomLabels = matchDomLabelsForRole(fieldName, possibleRole, domPool);
       const requiresHumanConfirmation = ['status', 'date', 'relation-ref', 'owner', 'task-type'].includes(possibleRole);

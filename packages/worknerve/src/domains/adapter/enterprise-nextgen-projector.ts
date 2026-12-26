@@ -605,15 +605,26 @@ export function projectEnterpriseToNextGen(
       matchedFocusScopeIds.add(id);
       recordProvenance(`${id}.focusedScope`, 'personal-perception', observedAt, false);
     }
+    const validReqPlannedDate = coerceValidDate(req.plannedDate);
     recordProvenance(`${id}.title`, req.source.sourceInstanceId, observedAt, true);
-    recordProvenance(`${id}.state`, req.source.sourceInstanceId, observedAt, true);
-    if (req.plannedDate) recordProvenance(`${id}.plannedDate`, req.source.sourceInstanceId, observedAt, true);
+    if (req.state.completion === 'unknown') {
+      recordProvenance(
+        `${id}.state`,
+        req.source.sourceInstanceId,
+        observedAt,
+        false,
+        `来源状态未识别（${req.state.sourceState ?? 'unknown'}），保留未知状态`
+      );
+    } else {
+      recordProvenance(`${id}.state`, req.source.sourceInstanceId, observedAt, true);
+    }
+    if (validReqPlannedDate) recordProvenance(`${id}.plannedDate`, req.source.sourceInstanceId, observedAt, true);
     projectedReqOrder.push({
       raw: req,
       id,
       title,
       lifecycle: req.state.completion === 'complete' ? 'completed' : 'active',
-      plannedDate: coerceValidDate(req.plannedDate),
+      plannedDate: validReqPlannedDate,
       actualDate: coerceValidDate(req.actualDate),
       ownerRef: req.ownerRef,
       sourceInstanceId: req.source.sourceInstanceId,
@@ -709,7 +720,18 @@ export function projectEnterpriseToNextGen(
       });
     }
     recordProvenance(`${taskId}.title`, task.source.sourceInstanceId, observedAt, true);
-    recordProvenance(`${taskId}.state`, task.source.sourceInstanceId, observedAt, true);
+    if (task.state.completion === 'unknown') {
+      recordProvenance(
+        `${taskId}.state`,
+        task.source.sourceInstanceId,
+        observedAt,
+        false,
+        `来源状态未识别（${task.state.sourceState ?? 'unknown'}），保留未知状态`
+      );
+    } else {
+      recordProvenance(`${taskId}.state`, task.source.sourceInstanceId, observedAt, true);
+    }
+    if (plannedDate) recordProvenance(`${taskId}.plannedDate`, task.source.sourceInstanceId, observedAt, true);
     entityIdMap[task.id] = Object.freeze({ kind: 'task', id: taskId, requirementId: '' });
     if (task.displayId) entityIdMap[task.displayId] = entityIdMap[task.id];
     const rank = pinned ? 2 : focused ? 1 : 0;
@@ -796,6 +818,9 @@ export function projectEnterpriseToNextGen(
     if (hasScheduleGap) {
       limitations.push('来源未提供原始交付日期，暂按当前观察窗口展示。');
     }
+    if (bucket.raw?.state.completion === 'unknown') {
+      limitations.push(`来源状态未识别（${bucket.raw.state.sourceState ?? 'unknown'}），未推定完成状态。`);
+    }
     if (bucket.sourceInstanceId) {
       const ownSkewMsg = clockSkewMessageBySource.get(bucket.sourceInstanceId);
       if (ownSkewMsg && !limitations.includes(ownSkewMsg)) {
@@ -832,9 +857,22 @@ export function projectEnterpriseToNextGen(
         const taskId = allocId(task.displayId ?? task.id, 'T');
         const ownerId = ensurePerson(task.ownerRef ?? bucket.ownerRef, 'engineering');
         const state = mapTaskState(task.state);
-        const plannedDate = coerceValidDate(task.plannedDate) ?? (resolvedPlan ? currentPlan : undefined);
+        const plannedDate = coerceValidDate(task.plannedDate);
         const actualDate = coerceValidDate(task.actualDate);
         const taskTitle = resolveAlias([taskId, task.id, task.displayId, task.source.externalId], task.title.trim() || taskId);
+        recordProvenance(`${taskId}.title`, task.source.sourceInstanceId, observedAt, true);
+        if (task.state.completion === 'unknown') {
+          recordProvenance(
+            `${taskId}.state`,
+            task.source.sourceInstanceId,
+            observedAt,
+            false,
+            `来源状态未识别（${task.state.sourceState ?? 'unknown'}），保留未知状态`
+          );
+        } else {
+          recordProvenance(`${taskId}.state`, task.source.sourceInstanceId, observedAt, true);
+        }
+        if (plannedDate) recordProvenance(`${taskId}.plannedDate`, task.source.sourceInstanceId, observedAt, true);
         const taskPinned = isPinnedKey(taskId, task.id, task.displayId, task.source.externalId);
         const taskFocused = matchesFocusFilter([
           taskId,
@@ -931,7 +969,9 @@ export function projectEnterpriseToNextGen(
           ? inferPhaseState(builtTasks, bucket.lifecycle === 'completed')
           : bucket.lifecycle === 'completed'
             ? 'done'
-            : 'current';
+            : bucket.raw?.state.completion === 'unknown'
+              ? 'unknown'
+              : 'current';
 
       phases.push({
         id: phaseId,

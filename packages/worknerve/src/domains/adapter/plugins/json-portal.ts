@@ -363,16 +363,22 @@ export function expandPortalEndpoints(
   const reqPath = typeof reqCfg?.path === 'string' && reqCfg.path.startsWith('/') ? reqCfg.path : '/api/req/query';
   const reqQueryParams = asRecord(reqCfg?.queryParams);
   const reqBodyTemplate = asRecord(reqCfg?.bodyTemplate);
+  const reqCursorParam = asNonEmptyString(reqCfg?.cursorParam);
   const reqBodyDefaults = asRecord(reqCfg?.bodyDefaults)
-    ?? (reqMethod === 'POST' && !reqBodyTemplate ? { page: 1, pageSize: 20 } : undefined);
+    ?? (reqMethod === 'POST' && !reqBodyTemplate
+      ? (reqCursorParam ? { pageSize: 20 } : { page: 1, pageSize: 20 })
+      : undefined);
   const reqHeaders = sanitizeDeclarativeHeaders(asRecord(reqCfg?.headers));
 
   const todoMethod = todoCfg?.method === 'GET' ? 'GET' : 'POST';
   const todoPath = typeof todoCfg?.path === 'string' && todoCfg.path.startsWith('/') ? todoCfg.path : '/api/todo/list';
   const todoQueryParams = asRecord(todoCfg?.queryParams);
   const todoBodyTemplate = asRecord(todoCfg?.bodyTemplate);
+  const todoCursorParam = asNonEmptyString(todoCfg?.cursorParam);
   const todoBodyDefaults = asRecord(todoCfg?.bodyDefaults)
-    ?? (todoMethod === 'POST' && !todoBodyTemplate ? { page: 1, pageSize: 20 } : undefined);
+    ?? (todoMethod === 'POST' && !todoBodyTemplate
+      ? (todoCursorParam ? { pageSize: 20 } : { page: 1, pageSize: 20 })
+      : undefined);
   const todoHeaders = sanitizeDeclarativeHeaders(asRecord(todoCfg?.headers));
 
   out[`${sourceInstanceId}::portal.req.query`] = buildDeclarativeEndpoint({
@@ -381,7 +387,9 @@ export function expandPortalEndpoints(
     ...(tokenHeader ? { tokenHeader } : {}),
     path: reqPath,
     ...(reqQueryParams ? { queryParams: reqQueryParams } : {}),
-    ...(reqMethod === 'GET' ? { preserveQueryParams: ['page', 'pageSize'] } : {}),
+    ...(reqMethod === 'GET'
+      ? { preserveQueryParams: ['page', 'pageSize', ...(reqCursorParam ? [reqCursorParam] : ['cursor', 'pageToken'])] }
+      : {}),
     ...(reqBodyDefaults ? { bodyDefaults: reqBodyDefaults } : {}),
     ...(reqBodyTemplate ? { bodyTemplate: reqBodyTemplate } : {}),
     ...(reqHeaders ? { headers: reqHeaders } : {})
@@ -392,7 +400,9 @@ export function expandPortalEndpoints(
     ...(tokenHeader ? { tokenHeader } : {}),
     path: todoPath,
     ...(todoQueryParams ? { queryParams: todoQueryParams } : {}),
-    ...(todoMethod === 'GET' ? { preserveQueryParams: ['page', 'pageSize'] } : {}),
+    ...(todoMethod === 'GET'
+      ? { preserveQueryParams: ['page', 'pageSize', ...(todoCursorParam ? [todoCursorParam] : ['cursor', 'pageToken'])] }
+      : {}),
     ...(todoBodyDefaults ? { bodyDefaults: todoBodyDefaults } : {}),
     ...(todoBodyTemplate ? { bodyTemplate: todoBodyTemplate } : {}),
     ...(todoHeaders ? { headers: todoHeaders } : {})
@@ -781,15 +791,36 @@ function readByPath(obj: unknown, pathSpec: string | undefined): unknown {
   return cur;
 }
 
-function extractItemsArray(body: unknown, itemsPath: string | undefined): readonly unknown[] {
+function extractItemsArray(payload: unknown, body: unknown, itemsPath: string | undefined): readonly unknown[] {
   if (itemsPath) {
-    const found = readByPath(body, itemsPath);
-    return Array.isArray(found) ? found : [];
+    const fromPayload = readByPath(payload, itemsPath);
+    if (Array.isArray(fromPayload)) return fromPayload;
+    const fromBody = readByPath(body, itemsPath);
+    return Array.isArray(fromBody) ? fromBody : [];
   }
+  if (Array.isArray(payload)) return payload;
   if (Array.isArray(body)) return body;
-  for (const candidate of ['items', 'data.items', 'data.records', 'records', 'list', 'data.list', 'results']) {
-    const found = readByPath(body, candidate);
-    if (Array.isArray(found)) return found;
+  const candidates = [
+    'items',
+    'data.items',
+    'data.records',
+    'records',
+    'list',
+    'data.list',
+    'results',
+    'envelope.records',
+    'envelope.items',
+    'envelope.list',
+    'result.records',
+    'result.items',
+    'payload.records',
+    'payload.items'
+  ];
+  for (const candidate of candidates) {
+    const foundPayload = readByPath(payload, candidate);
+    if (Array.isArray(foundPayload)) return foundPayload;
+    const foundBody = readByPath(body, candidate);
+    if (Array.isArray(foundBody)) return foundBody;
   }
   return [];
 }
@@ -819,6 +850,7 @@ function resolveDeclarativeState(
   defaults: Readonly<{ doneCode: number; testingCode?: number; defaultPhase: string }>
 ): Readonly<{ phase?: string; completion: 'not-complete' | 'complete' | 'cancelled' | 'unknown'; sourceState?: string }> {
   const key = rawStatus !== undefined && rawStatus !== null ? String(rawStatus).trim() : '';
+  const hasExplicitStatusMap = Boolean(statusMap && Object.keys(statusMap).length > 0);
   if (key && statusMap && Object.prototype.hasOwnProperty.call(statusMap, key)) {
     const mapped = asRecord(statusMap[key]);
     const comp = mapped?.completion;
@@ -829,6 +861,17 @@ function resolveDeclarativeState(
         sourceState: key
       });
     }
+  }
+  if (hasExplicitStatusMap) {
+    // Evidence-insufficient safe degradation: unmapped status enum codes must preserve
+    // `completion: 'unknown'` without fabricating a phase or completion commitment.
+    return Object.freeze({
+      completion: 'unknown',
+      ...(key ? { sourceState: key } : {})
+    });
+  }
+  if (key.length > 0 && /(?:^|[_.:-])(?:unknown|unrecognized|unspecified)(?:$|[_.:-]|\d)/i.test(key)) {
+    return Object.freeze({ completion: 'unknown', sourceState: key });
   }
   const num = Number(key);
   if (Number.isFinite(num) && key.length > 0) {
@@ -853,7 +896,7 @@ function resolveDeclarativeState(
     }
     return Object.freeze({ phase: lower, completion: 'not-complete', sourceState: key });
   }
-  return Object.freeze({ phase: defaults.defaultPhase, completion: 'unknown' });
+  return Object.freeze({ completion: 'unknown' });
 }
 
 /**
@@ -924,10 +967,76 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
         };
       },
       async readPage(ctx, req, port) {
-        const rawPage = Number(req.pageToken ?? '1');
+        const rawPageToken = typeof req.pageToken === 'string' && req.pageToken.trim().length > 0
+          ? req.pageToken.trim()
+          : undefined;
+        const isNumericToken = rawPageToken === undefined || /^\d+$/.test(rawPageToken);
+        const rawPage = Number(rawPageToken ?? '1');
         const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
         const rawSize = Number(req.query.pageSize ?? 20);
         const pageSize = Number.isFinite(rawSize) && rawSize > 0 ? Math.min(200, Math.floor(rawSize)) : 20;
+
+        const buildPaginationRequestParams = (cursorParam: string | undefined): Record<string, unknown> => {
+          if (cursorParam) {
+            return {
+              pageSize,
+              ...(rawPageToken !== undefined ? { [cursorParam]: rawPageToken } : {})
+            };
+          }
+          if (!isNumericToken && rawPageToken !== undefined) {
+            return { pageSize, cursor: rawPageToken };
+          }
+          return { page, pageSize };
+        };
+
+        const resolveNextPagination = (
+          payload: JsonRecord | undefined,
+          body: JsonRecord | undefined,
+          cursorParam: string | undefined,
+          nextCursorPath: string | undefined,
+          hasMorePath: string | undefined
+        ): { nextPageToken?: string; hasMore: boolean; pageLabel: string } => {
+          const rawCursorVal = nextCursorPath
+            ? (readByPath(payload, nextCursorPath) ?? readByPath(body, nextCursorPath))
+            : (
+                readByPath(payload, 'nextCursor') ??
+                readByPath(payload, 'envelope.nextCursor') ??
+                readByPath(body, 'nextCursor')
+              );
+          const nextCursor =
+            typeof rawCursorVal === 'string' && rawCursorVal.trim().length > 0 && rawCursorVal.trim() !== rawPageToken
+              ? rawCursorVal.trim()
+              : undefined;
+          const explicitHasMore = hasMorePath
+            ? (readByPath(payload, hasMorePath) ?? readByPath(body, hasMorePath))
+            : (
+                readByPath(payload, 'hasMore') ??
+                readByPath(payload, 'data.hasMore') ??
+                readByPath(payload, 'envelope.hasMore') ??
+                readByPath(body, 'hasMore')
+              );
+
+          if (nextCursor) {
+            return {
+              nextPageToken: nextCursor,
+              hasMore: true,
+              pageLabel: rawPageToken ?? 'cursor-initial'
+            };
+          }
+          const isCursorDriven = Boolean(cursorParam || nextCursorPath || !isNumericToken);
+          if (isCursorDriven) {
+            return {
+              hasMore: false,
+              pageLabel: rawPageToken ?? 'cursor-end'
+            };
+          }
+          const hasMore = Boolean(explicitHasMore);
+          return {
+            ...(hasMore ? { nextPageToken: String(page + 1) } : {}),
+            hasMore,
+            pageLabel: `p${page}`
+          };
+        };
 
         if (req.capabilityKey === 'requirements.read') {
           const epCfg = asRecord(req.query.reqEndpoint);
@@ -935,21 +1044,21 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
           const statusMap = asRecord(epCfg?.statusMap);
           const itemsPath = asNonEmptyString(epCfg?.itemsPath);
           const hasMorePath = asNonEmptyString(epCfg?.hasMorePath);
-          const res = await port.read(reqOpKey, { page, pageSize }, ctx.signal);
+          const cursorParam = asNonEmptyString(epCfg?.cursorParam);
+          const nextCursorPath = asNonEmptyString(epCfg?.nextCursorPath);
+          const res = await port.read(reqOpKey, buildPaginationRequestParams(cursorParam), ctx.signal);
           if (!res.ok) return res;
           const payload = asRecord(res.value);
           const body = asRecord(payload?.data) ?? payload;
-          const items = extractItemsArray(body, itemsPath);
-          const hasMore = Boolean(
-            hasMorePath ? readByPath(body, hasMorePath) : (readByPath(body, 'hasMore') ?? readByPath(body, 'data.hasMore'))
-          );
+          const items = extractItemsArray(payload, body, itemsPath);
+          const pageMeta = resolveNextPagination(payload, body, cursorParam, nextCursorPath, hasMorePath);
           return {
             ok: true as const,
             value: Object.freeze({
               observations: Object.freeze(items.map((rawItem: unknown, idx: number) => {
                 const rec = asRecord(rawItem) ?? {};
                 const extId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['reqNo', 'code', 'key', 'id'])
-                  ?? `req-${page}-${idx}`;
+                  ?? `req-${pageMeta.pageLabel}-${idx}`;
                 const revision = readMappedString(rec, asNonEmptyString(fieldMap?.revision), ['revision', 'version', 'updatedAt']);
                 return Object.freeze({
                   source: Object.freeze({
@@ -965,9 +1074,9 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
                   })
                 });
               })),
-              ...(hasMore ? { nextPageToken: String(page + 1) } : {}),
-              coverage: (hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
-              ...(!hasMore ? { candidateCheckpoint: `portal-req:p${page}:${ctx.observedAt}` } : {})
+              ...(pageMeta.nextPageToken ? { nextPageToken: pageMeta.nextPageToken } : {}),
+              coverage: (pageMeta.hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
+              ...(!pageMeta.hasMore ? { candidateCheckpoint: `portal-req:${pageMeta.pageLabel}:${ctx.observedAt}` } : {})
             })
           };
         }
@@ -978,21 +1087,21 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
           const statusMap = asRecord(epCfg?.statusMap);
           const itemsPath = asNonEmptyString(epCfg?.itemsPath);
           const hasMorePath = asNonEmptyString(epCfg?.hasMorePath);
-          const res = await port.read(todoOpKey, { page, pageSize }, ctx.signal);
+          const cursorParam = asNonEmptyString(epCfg?.cursorParam);
+          const nextCursorPath = asNonEmptyString(epCfg?.nextCursorPath);
+          const res = await port.read(todoOpKey, buildPaginationRequestParams(cursorParam), ctx.signal);
           if (!res.ok) return res;
           const payload = asRecord(res.value);
           const body = asRecord(payload?.data) ?? payload;
-          const items = extractItemsArray(body, itemsPath);
-          const hasMore = Boolean(
-            hasMorePath ? readByPath(body, hasMorePath) : (readByPath(body, 'hasMore') ?? readByPath(body, 'data.hasMore'))
-          );
+          const items = extractItemsArray(payload, body, itemsPath);
+          const pageMeta = resolveNextPagination(payload, body, cursorParam, nextCursorPath, hasMorePath);
           return {
             ok: true as const,
             value: Object.freeze({
               observations: Object.freeze(items.map((rawItem: unknown, idx: number) => {
                 const rec = asRecord(rawItem) ?? {};
                 const extId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['todoNo', 'taskNo', 'code', 'id'])
-                  ?? `todo-${page}-${idx}`;
+                  ?? `todo-${pageMeta.pageLabel}-${idx}`;
                 const revision = readMappedString(rec, asNonEmptyString(fieldMap?.revision), ['revision', 'version', 'updatedAt']);
                 return Object.freeze({
                   source: Object.freeze({
@@ -1008,9 +1117,9 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
                   })
                 });
               })),
-              ...(hasMore ? { nextPageToken: String(page + 1) } : {}),
-              coverage: (hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
-              ...(!hasMore ? { candidateCheckpoint: `portal-todo:p${page}:${ctx.observedAt}` } : {})
+              ...(pageMeta.nextPageToken ? { nextPageToken: pageMeta.nextPageToken } : {}),
+              coverage: (pageMeta.hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
+              ...(!pageMeta.hasMore ? { candidateCheckpoint: `portal-todo:${pageMeta.pageLabel}:${ctx.observedAt}` } : {})
             })
           };
         }
