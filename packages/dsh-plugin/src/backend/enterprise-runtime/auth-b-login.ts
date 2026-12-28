@@ -23,6 +23,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
+export type WorkNerveAgentBannerOptions = Readonly<{
+  mode: 'workshop-explore' | 'member-sso';
+  label?: string;
+  loggedIn?: boolean;
+}>;
+
 export type AuthBCapturedHostCookies = Readonly<{
   cookieHeader: string;
   expiresAt: string;
@@ -31,6 +37,7 @@ export type AuthBCapturedHostCookies = Readonly<{
 export type AuthBLoginOptions = Readonly<{
   url: string;
   loginUrl?: string;
+  label?: string;
   additionalUrls?: readonly string[];
   persistentProfileDir?: string;
   cookieDomainFilter?: string;
@@ -43,6 +50,9 @@ export type AuthBLoginOptions = Readonly<{
 export type AuthBLoginResult = Readonly<{
   ok: boolean;
   mode: 'headed-login' | 'silent-headless-refresh';
+  timedOut?: boolean;
+  browserClosed?: boolean;
+  loginRequired?: boolean;
   browserPath?: string;
   finalUrl?: string;
   pageTitle?: string;
@@ -98,6 +108,231 @@ const PROFILE_REVOKED_MARKER = '.revoked-tombstone';
 const DEFAULT_HEADED_LOGIN_TIMEOUT_MS = 180_000;
 const DEFAULT_SILENT_REFRESH_TIMEOUT_MS = 8_000;
 const DEFAULT_SESSION_COOKIE_TTL_MS = 8 * 60 * 60 * 1000;
+const WORKNERVE_AGENT_TITLE_PREFIX = '[WorkNerve Agent] ';
+const AUTH_B_LOGIN_URL_RE = /(?:login|signin|sign-in|sso|(?:^|[/?#&._-])o?auth2?(?:$|[/?#&._-])|authenticate)/i;
+
+function stripWorkNerveAgentTitlePrefix(rawTitle: string): string {
+  return String(rawTitle || '').replace(/^\[WorkNerve Agent\]\s*/i, '');
+}
+
+function isAuthBLoginLikeUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return AUTH_B_LOGIN_URL_RE.test(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+  } catch {
+    return AUTH_B_LOGIN_URL_RE.test(rawUrl);
+  }
+}
+
+/**
+ * Builds a self-contained, zero-dependency browser script injected via CDP
+ * `Page.addScriptToEvaluateOnNewDocument` and `Runtime.evaluate` for headed
+ * `[WorkNerve Agent]` sessions (both Workshop exploration and Member Auth-B SSO).
+ *
+ * - Prefixes `document.title` with `[WorkNerve Agent] ` and keeps it via a
+ *   lightweight `MutationObserver` on `<title>` / `<head>` for instant Taskbar & Alt+Tab recognition.
+ * - Mounts an isolated fixed-top Shadow DOM observation banner (`#worknerve-agent-overlay-host`,
+ *   `z-index: 2147483647`) pushing `document.body` padding-top by `38px` once without breaking forms.
+ */
+export function buildWorkNerveAgentBannerScript(options: WorkNerveAgentBannerOptions): string {
+  const mode = options.mode === 'member-sso' ? 'member-sso' : 'workshop-explore';
+  const safeLabel = typeof options.label === 'string' ? options.label.trim().slice(0, 60) : '';
+  const loggedIn = options.loggedIn === true;
+
+  return `(() => {
+  try {
+    const w = window;
+    const PREFIX = ${JSON.stringify(WORKNERVE_AGENT_TITLE_PREFIX)};
+    const HOST_ID = 'worknerve-agent-overlay-host';
+    const nextState = {
+      mode: ${JSON.stringify(mode)},
+      label: ${JSON.stringify(safeLabel)},
+      loggedIn: ${JSON.stringify(loggedIn)}
+    };
+    w.__worknerveAgentBannerState = nextState;
+
+    const ensureTitlePrefix = () => {
+      try {
+        const cur = String(document.title || '');
+        if (!cur.startsWith('[WorkNerve Agent]')) {
+          document.title = cur.trim() ? (PREFIX + cur) : '[WorkNerve Agent]';
+        }
+      } catch {}
+    };
+
+    const bindTitleObserver = () => {
+      ensureTitlePrefix();
+      try {
+        const titleEl = document.querySelector('head > title') || document.querySelector('title');
+        if (titleEl && w.__worknerveObservedTitleEl !== titleEl) {
+          if (w.__worknerveTitleObserver) {
+            try { w.__worknerveTitleObserver.disconnect(); } catch {}
+          }
+          const titleObs = new MutationObserver(() => ensureTitlePrefix());
+          titleObs.observe(titleEl, { childList: true, characterData: true, subtree: true });
+          w.__worknerveTitleObserver = titleObs;
+          w.__worknerveObservedTitleEl = titleEl;
+        }
+        const headEl = document.head;
+        if (headEl && !w.__worknerveHeadObserver) {
+          const headObs = new MutationObserver(() => {
+            ensureTitlePrefix();
+            const currentTitle = document.querySelector('head > title') || document.querySelector('title');
+            if (currentTitle && w.__worknerveObservedTitleEl !== currentTitle) {
+              bindTitleObserver();
+            }
+          });
+          headObs.observe(headEl, { childList: true });
+          w.__worknerveHeadObserver = headObs;
+        }
+      } catch {}
+    };
+
+    const applyBodyOffset = () => {
+      try {
+        const body = document.body;
+        if (!body || body.dataset.worknerveBannerPadded === '1') return;
+        const computed = w.getComputedStyle ? parseFloat(w.getComputedStyle(body).paddingTop || '0') : 0;
+        const base = Number.isFinite(computed) && computed >= 0 ? computed : 0;
+        body.dataset.worknerveBannerPadded = '1';
+        body.style.paddingTop = (base + 38) + 'px';
+      } catch {}
+    };
+
+    const renderBanner = () => {
+      try {
+        const state = w.__worknerveAgentBannerState || nextState;
+        const mountRoot = document.body || document.documentElement;
+        if (!mountRoot) return;
+        applyBodyOffset();
+
+        let host = document.getElementById(HOST_ID);
+        if (!host) {
+          host = document.createElement('div');
+          host.id = HOST_ID;
+          host.setAttribute('data-worknerve-agent-banner', '1');
+          host.style.cssText = [
+            'position:fixed !important',
+            'top:0 !important',
+            'left:0 !important',
+            'right:0 !important',
+            'height:38px !important',
+            'z-index:2147483647 !important',
+            'pointer-events:auto !important',
+            'margin:0 !important',
+            'padding:0 !important',
+            'border:0 !important',
+            'background:transparent !important',
+            'display:block !important'
+          ].join(';');
+          mountRoot.appendChild(host);
+        } else if (document.body && host.parentNode !== document.body) {
+          document.body.appendChild(host);
+        }
+
+        const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+        while (shadow.firstChild) shadow.removeChild(shadow.firstChild);
+
+        const style = document.createElement('style');
+        style.textContent = [
+          ':host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }',
+          '.bar { box-sizing: border-box; width: 100%; height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 14px; background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%); color: #f8fafc; border-bottom: 1px solid rgba(148, 163, 184, 0.28); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.35); font-size: 12.5px; line-height: 1; user-select: none; }',
+          '.left, .right { display: flex; align-items: center; gap: 8px; min-width: 0; }',
+          '.dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; }',
+          '.dot.amber { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.24); }',
+          '.dot.jade { background: #14b8a6; box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.26); }',
+          '.badge { font-weight: 700; font-size: 11.5px; letter-spacing: 0.02em; padding: 4px 7px; border-radius: 5px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(125, 211, 252, 0.3); flex: 0 0 auto; }',
+          '.target { font-size: 11.5px; color: #cbd5e1; padding: 3px 6px; border-radius: 4px; background: rgba(148, 163, 184, 0.14); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 0 auto; }',
+          '.msg { color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+          '.guard { font-size: 11.5px; color: #fcd34d; padding: 4px 8px; border-radius: 999px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.32); white-space: nowrap; flex: 0 0 auto; }',
+          '.done-btn { cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 600; color: #042f2e; background: #2dd4bf; border: 1px solid #5eead4; border-radius: 6px; padding: 5px 10px; white-space: nowrap; transition: opacity 0.15s ease; }',
+          '.done-btn:hover { background: #5eead4; }',
+          '.done-btn:disabled { opacity: 0.65; cursor: default; }'
+        ].join('\\n');
+
+        const bar = document.createElement('div');
+        bar.className = 'bar';
+        bar.setAttribute('data-banner-state', state.loggedIn ? 'logged-in' : 'waiting-login');
+
+        const left = document.createElement('div');
+        left.className = 'left';
+
+        const dot = document.createElement('span');
+        dot.className = 'dot ' + (state.loggedIn ? 'jade' : 'amber');
+        left.appendChild(dot);
+
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'WorkNerve Agent';
+        left.appendChild(badge);
+
+        if (state.label) {
+          const target = document.createElement('span');
+          target.className = 'target';
+          target.textContent = state.label;
+          left.appendChild(target);
+        }
+
+        const msg = document.createElement('span');
+        msg.className = 'msg';
+        if (state.loggedIn) {
+          msg.textContent = state.mode === 'member-sso'
+            ? '已捕获登录态 · 正在保存本地只读会话（可点右侧完成）'
+            : '已捕获登录态 · 正在自动录制业务接口（可点列表页或点右侧完成）';
+        } else {
+          msg.textContent = '等待你手动完成 SSO 登录（不会自动填密或提交）';
+        }
+        left.appendChild(msg);
+
+        const right = document.createElement('div');
+        right.className = 'right';
+
+        if (state.loggedIn) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'done-btn';
+          btn.textContent = w.__worknerveCaptureDone ? '正在关闭…' : '完成采集并关闭';
+          btn.disabled = Boolean(w.__worknerveCaptureDone);
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            w.__worknerveCaptureDone = true;
+            btn.disabled = true;
+            btn.textContent = '正在关闭…';
+          });
+          right.appendChild(btn);
+        } else {
+          const guard = document.createElement('span');
+          guard.className = 'guard';
+          guard.textContent = '只读 · 拦截写操作';
+          right.appendChild(guard);
+        }
+
+        bar.appendChild(left);
+        bar.appendChild(right);
+        shadow.appendChild(style);
+        shadow.appendChild(bar);
+      } catch {}
+    };
+
+    bindTitleObserver();
+    renderBanner();
+
+    if (!w.__worknerveBannerLifecycleBound) {
+      w.__worknerveBannerLifecycleBound = true;
+      const onReady = () => {
+        bindTitleObserver();
+        renderBanner();
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', onReady, { once: true });
+      }
+      w.addEventListener('load', onReady, { once: true });
+    }
+  } catch {}
+})();`;
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolvePromise => setTimeout(resolvePromise, ms));
@@ -944,6 +1179,7 @@ async function runAuthBCookieSession(
     }
   }
 
+  const launchHeadlessWindow = isHeadless || process.env.WORKNERVE_CDP_FORCE_HEADLESS === '1';
   const args = [
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
@@ -956,7 +1192,7 @@ async function runAuthBCookieSession(
     '--disable-sync',
     '--metrics-recording-only',
     '--mute-audio',
-    ...(isHeadless ? ['--headless=new', '--disable-gpu'] : []),
+    ...(launchHeadlessWindow ? ['--headless=new', '--disable-gpu'] : []),
     'about:blank'
   ];
 
@@ -982,7 +1218,7 @@ async function runAuthBCookieSession(
     child = spawn(browserPath, args, {
       env: browserEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: isHeadless
+      windowsHide: launchHeadlessWindow
     });
 
     const { port, browserWsUrl } = await waitForDevToolsEndpoint(child, userDataDir, deadlineMs);
@@ -1001,27 +1237,95 @@ async function runAuthBCookieSession(
     await cdp.send('Page.enable', {});
     await cdp.send('Runtime.enable', {});
 
+    let bannerScriptId: string | undefined;
+    if (!isHeadless) {
+      const preLoginBanner = buildWorkNerveAgentBannerScript({
+        mode: 'member-sso',
+        ...(options.label ? { label: options.label } : {}),
+        loggedIn: false
+      });
+      const added = await cdp
+        .send('Page.addScriptToEvaluateOnNewDocument', { source: preLoginBanner })
+        .catch(() => undefined);
+      if (typeof added?.identifier === 'string') {
+        bannerScriptId = added.identifier;
+      }
+    }
+
     await cdp.send('Page.navigate', { url: entryUrl.toString() }, Math.max(2_000, deadlineMs - Date.now()));
     const loadBudgetMs = Math.max(1_000, Math.min(deadlineMs - Date.now(), 10_000));
     await Promise.race([loadPromise, delay(loadBudgetMs)]);
     await delay(250);
 
-    let finalUrl = entryUrl.toString();
-    let pageTitle = '';
-    try {
-      const metaEval = await cdp.send('Runtime.evaluate', {
-        expression: 'JSON.stringify({ href: String(location.href || ""), title: String(document.title || "") })',
-        returnByValue: true
+    if (!isHeadless) {
+      const preLoginBanner = buildWorkNerveAgentBannerScript({
+        mode: 'member-sso',
+        ...(options.label ? { label: options.label } : {}),
+        loggedIn: false
       });
-      const rawValue = metaEval?.result?.value;
-      if (typeof rawValue === 'string') {
-        const parsed = JSON.parse(rawValue) as { href?: string; title?: string };
-        if (parsed.href) finalUrl = sanitizeAuthLogUrl(parsed.href);
-        if (typeof parsed.title === 'string') pageTitle = parsed.title;
-      }
-    } catch {
-      /* ignore metadata read failure */
+      await cdp.send('Runtime.evaluate', { expression: preLoginBanner }).catch(() => undefined);
     }
+
+    const inspectPageState = async (): Promise<{
+      href: string;
+      title: string;
+      hasPasswordInput: boolean;
+      hasForm: boolean;
+      captureDone: boolean;
+    }> => {
+      try {
+        const metaEval = await cdp!.send('Runtime.evaluate', {
+          expression: `(() => {
+            const pw = Array.from(document.querySelectorAll('input[type="password"]')).some((el) => {
+              try {
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden';
+              } catch {
+                return true;
+              }
+            });
+            return JSON.stringify({
+              href: String(location.href || ''),
+              title: String(document.title || ''),
+              hasPasswordInput: pw,
+              hasForm: Boolean(document.querySelector('form')),
+              captureDone: Boolean(window.__worknerveCaptureDone)
+            });
+          })()`,
+          returnByValue: true
+        }, 2_500);
+        const rawValue = metaEval?.result?.value;
+        if (typeof rawValue === 'string') {
+          const parsed = JSON.parse(rawValue) as {
+            href?: string;
+            title?: string;
+            hasPasswordInput?: boolean;
+            hasForm?: boolean;
+            captureDone?: boolean;
+          };
+          return {
+            href: parsed.href ? sanitizeAuthLogUrl(parsed.href) : entryUrl.toString(),
+            title: typeof parsed.title === 'string' ? stripWorkNerveAgentTitlePrefix(parsed.title) : '',
+            hasPasswordInput: parsed.hasPasswordInput === true,
+            hasForm: parsed.hasForm === true,
+            captureDone: parsed.captureDone === true
+          };
+        }
+      } catch {
+        /* ignore metadata read failure */
+      }
+      return {
+        href: entryUrl.toString(),
+        title: '',
+        hasPasswordInput: false,
+        hasForm: false,
+        captureDone: false
+      };
+    };
+
+    const initialMeta = await inspectPageState();
+    let finalUrl = initialMeta.href;
+    let pageTitle = initialMeta.title;
 
     let activeBaseUrl = entryUrl;
     try {
@@ -1038,10 +1342,28 @@ async function runAuthBCookieSession(
       ? deadlineMs
       : Math.min(deadlineMs, Date.now() + (waitNames && waitNames.length > 0 ? 3_000 : 500));
 
+    let initialPreLoginCookieSig: string | undefined;
+    const startedOnLoginUi = !isHeadless && (initialMeta.hasPasswordInput || (isAuthBLoginLikeUrl(finalUrl) && initialMeta.hasForm));
+    let loginSatisfied = false;
+    let headedTimedOut = false;
+
     while (true) {
+      const pageState = !isHeadless ? await inspectPageState() : initialMeta;
+      if (pageState.href) {
+        finalUrl = pageState.href;
+        try {
+          activeBaseUrl = new URL(finalUrl);
+        } catch {
+          /* keep previous activeBaseUrl */
+        }
+      }
+      if (pageState.title) pageTitle = pageState.title;
+
       let allCookies: CdpCookie[] = [];
       try {
-        const res = await cdp.send('Network.getCookies', { urls: [activeBaseUrl.toString(), entryUrl.toString()] }, 3_000);
+        const res = await cdp.send('Network.getCookies', {
+          urls: [activeBaseUrl.toString(), entryUrl.toString(), primaryTargetUrl.toString()]
+        }, 3_000);
         if (Array.isArray(res?.cookies)) {
           allCookies = res.cookies as CdpCookie[];
         }
@@ -1055,117 +1377,164 @@ async function runAuthBCookieSession(
         /* ignore transient CDP cookie error */
       }
 
-      const selection = selectCookiesAndExpiry(allCookies, domainFilter, waitNames);
-      if (selection.cookieHeader) {
-        capturedCookieHeader = selection.cookieHeader;
-        capturedCookieExpiresAt = selection.expiresAt;
+      const selection = selectCookiesAndExpiry(
+        allCookies,
+        options.cookieDomainFilter ?? activeBaseUrl.hostname ?? domainFilter,
+        waitNames
+      );
+      if (startedOnLoginUi && initialPreLoginCookieSig === undefined) {
+        initialPreLoginCookieSig = selection.cookieHeader ?? '';
       }
-      if (selection.satisfiedRequired || Date.now() >= cookieWaitDeadline) {
-        break;
+
+      if (isHeadless) {
+        if (selection.cookieHeader) {
+          capturedCookieHeader = selection.cookieHeader;
+          capturedCookieExpiresAt = selection.expiresAt;
+        }
+        if (selection.satisfiedRequired || Date.now() >= cookieWaitDeadline) {
+          loginSatisfied = selection.satisfiedRequired;
+          break;
+        }
+      } else {
+        const explicitWaitSatisfied =
+          Boolean(waitNames && waitNames.length > 0) && selection.satisfiedRequired;
+        const stillOnUnauthenticatedLoginUi =
+          pageState.hasPasswordInput ||
+          (startedOnLoginUi &&
+            isAuthBLoginLikeUrl(pageState.href) &&
+            pageState.hasForm &&
+            (selection.cookieHeader ?? '') === (initialPreLoginCookieSig ?? ''));
+
+        if (selection.satisfiedRequired && (explicitWaitSatisfied || !stillOnUnauthenticatedLoginUi)) {
+          capturedCookieHeader = selection.cookieHeader;
+          capturedCookieExpiresAt = selection.expiresAt;
+          loginSatisfied = true;
+          break;
+        }
+        if (Date.now() >= cookieWaitDeadline) {
+          headedTimedOut = true;
+          break;
+        }
       }
       await delay(300);
     }
 
-    // Multi-host SSO chaining in the SAME browser session
+    if (!isHeadless && loginSatisfied) {
+      const postLoginBanner = buildWorkNerveAgentBannerScript({
+        mode: 'member-sso',
+        ...(options.label ? { label: options.label } : {}),
+        loggedIn: true
+      });
+      if (bannerScriptId) {
+        await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: bannerScriptId }).catch(() => undefined);
+      }
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: postLoginBanner }).catch(() => undefined);
+      await cdp.send('Runtime.evaluate', { expression: postLoginBanner }).catch(() => undefined);
+    }
+
     const visitedTargets: Array<{ requested: URL; finalHref?: string }> = [
       { requested: entryUrl, finalHref: activeBaseUrl.toString() }
     ];
 
-    for (const extraUrl of validAdditionalUrls) {
-      if (Date.now() >= deadlineMs - 400) break;
-      let resolveExtraLoad: (() => void) | undefined;
-      const extraLoadPromise = new Promise<void>((resolvePromise) => {
-        resolveExtraLoad = resolvePromise;
-      });
-      const offExtraLoad = cdp.on('Page.loadEventFired', () => {
-        resolveExtraLoad?.();
-      });
-      try {
-        await cdp.send(
-          'Page.navigate',
-          { url: extraUrl.toString() },
-          Math.max(1_500, Math.min(10_000, deadlineMs - Date.now()))
-        );
-        const extraLoadBudgetMs = Math.max(500, Math.min(deadlineMs - Date.now(), 6_000));
-        await Promise.race([extraLoadPromise, delay(extraLoadBudgetMs)]);
-      } catch {
-        /* non-fatal navigation failure on chained URL */
-      } finally {
-        offExtraLoad();
-      }
-      await delay(200);
-
-      let extraFinalHref: string | undefined;
-      try {
-        const hrefEval = await cdp.send('Runtime.evaluate', {
-          expression: 'String(location.href || "")',
-          returnByValue: true
-        }, 2_000);
-        if (typeof hrefEval?.result?.value === 'string' && hrefEval.result.value) {
-          extraFinalHref = sanitizeAuthLogUrl(hrefEval.result.value);
-        }
-      } catch {
-        /* ignore */
-      }
-      visitedTargets.push({ requested: extraUrl, finalHref: extraFinalHref });
-    }
-
-    let capturedCookiesByHost: Readonly<Record<string, AuthBCapturedHostCookies>> | undefined;
-    const byHost: Record<string, AuthBCapturedHostCookies> = {};
-    for (const visited of visitedTargets) {
-      const queryUrls = [visited.requested.origin + '/', visited.requested.toString()];
-      let finalParsed: URL | undefined;
-      if (visited.finalHref) {
+    if (isHeadless || loginSatisfied) {
+      for (const extraUrl of validAdditionalUrls) {
+        if (Date.now() >= deadlineMs - 400) break;
+        let resolveExtraLoad: (() => void) | undefined;
+        const extraLoadPromise = new Promise<void>((resolvePromise) => {
+          resolveExtraLoad = resolvePromise;
+        });
+        const offExtraLoad = cdp.on('Page.loadEventFired', () => {
+          resolveExtraLoad?.();
+        });
         try {
-          const fp = new URL(visited.finalHref);
-          if (fp.protocol === 'http:' || fp.protocol === 'https:') {
-            finalParsed = fp;
-            if (!queryUrls.includes(fp.toString())) queryUrls.push(fp.toString());
+          await cdp.send(
+            'Page.navigate',
+            { url: extraUrl.toString() },
+            Math.max(1_500, Math.min(10_000, deadlineMs - Date.now()))
+          );
+          const extraLoadBudgetMs = Math.max(500, Math.min(deadlineMs - Date.now(), 6_000));
+          await Promise.race([extraLoadPromise, delay(extraLoadBudgetMs)]);
+        } catch {
+          /* non-fatal navigation failure on chained URL */
+        } finally {
+          offExtraLoad();
+        }
+        await delay(200);
+
+        let extraFinalHref: string | undefined;
+        try {
+          const hrefEval = await cdp.send('Runtime.evaluate', {
+            expression: 'String(location.href || "")',
+            returnByValue: true
+          }, 2_000);
+          if (typeof hrefEval?.result?.value === 'string' && hrefEval.result.value) {
+            extraFinalHref = sanitizeAuthLogUrl(hrefEval.result.value);
           }
         } catch {
           /* ignore */
         }
-      }
-
-      let urlCookies: CdpCookie[] = [];
-      try {
-        const res = await cdp.send('Network.getCookies', { urls: queryUrls }, 3_000);
-        if (Array.isArray(res?.cookies)) {
-          urlCookies = res.cookies as CdpCookie[];
-        }
-        if (urlCookies.length === 0) {
-          const allRes = await cdp.send('Network.getAllCookies', {}, 3_000).catch(() => undefined);
-          if (Array.isArray(allRes?.cookies)) {
-            urlCookies = allRes.cookies as CdpCookie[];
-          }
-        }
-      } catch {
-        /* ignore */
-      }
-
-      const hostFilter = finalParsed?.hostname ?? visited.requested.hostname;
-      const sel = selectCookiesAndExpiry(urlCookies, hostFilter, undefined);
-      if (sel.cookieHeader && sel.expiresAt) {
-        const entry: AuthBCapturedHostCookies = Object.freeze({
-          cookieHeader: sel.cookieHeader,
-          expiresAt: sel.expiresAt
-        });
-        byHost[visited.requested.host.toLowerCase()] = entry;
-        if (finalParsed) {
-          byHost[finalParsed.host.toLowerCase()] = entry;
-        }
+        visitedTargets.push({ requested: extraUrl, finalHref: extraFinalHref });
       }
     }
 
-    if (Object.keys(byHost).length > 0) {
-      capturedCookiesByHost = Object.freeze(byHost);
-      const primaryEntry =
-        byHost[primaryTargetUrl.host.toLowerCase()] ??
-        byHost[entryUrl.host.toLowerCase()] ??
-        byHost[activeBaseUrl.host.toLowerCase()];
-      if (primaryEntry && !capturedCookieHeader) {
-        capturedCookieHeader = primaryEntry.cookieHeader;
-        capturedCookieExpiresAt = primaryEntry.expiresAt;
+    let capturedCookiesByHost: Readonly<Record<string, AuthBCapturedHostCookies>> | undefined;
+    if (isHeadless || loginSatisfied) {
+      const byHost: Record<string, AuthBCapturedHostCookies> = {};
+      for (const visited of visitedTargets) {
+        const queryUrls = [visited.requested.origin + '/', visited.requested.toString()];
+        let finalParsed: URL | undefined;
+        if (visited.finalHref) {
+          try {
+            const fp = new URL(visited.finalHref);
+            if (fp.protocol === 'http:' || fp.protocol === 'https:') {
+              finalParsed = fp;
+              if (!queryUrls.includes(fp.toString())) queryUrls.push(fp.toString());
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+
+        let urlCookies: CdpCookie[] = [];
+        try {
+          const res = await cdp.send('Network.getCookies', { urls: queryUrls }, 3_000);
+          if (Array.isArray(res?.cookies)) {
+            urlCookies = res.cookies as CdpCookie[];
+          }
+          if (urlCookies.length === 0) {
+            const allRes = await cdp.send('Network.getAllCookies', {}, 3_000).catch(() => undefined);
+            if (Array.isArray(allRes?.cookies)) {
+              urlCookies = allRes.cookies as CdpCookie[];
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+
+        const hostFilter = finalParsed?.hostname ?? visited.requested.hostname;
+        const sel = selectCookiesAndExpiry(urlCookies, hostFilter, undefined);
+        if (sel.cookieHeader && sel.expiresAt) {
+          const entry: AuthBCapturedHostCookies = Object.freeze({
+            cookieHeader: sel.cookieHeader,
+            expiresAt: sel.expiresAt
+          });
+          byHost[visited.requested.host.toLowerCase()] = entry;
+          if (finalParsed) {
+            byHost[finalParsed.host.toLowerCase()] = entry;
+          }
+        }
+      }
+
+      if (Object.keys(byHost).length > 0) {
+        capturedCookiesByHost = Object.freeze(byHost);
+        const primaryEntry =
+          byHost[primaryTargetUrl.host.toLowerCase()] ??
+          byHost[entryUrl.host.toLowerCase()] ??
+          byHost[activeBaseUrl.host.toLowerCase()];
+        if (primaryEntry && !capturedCookieHeader) {
+          capturedCookieHeader = primaryEntry.cookieHeader;
+          capturedCookieExpiresAt = primaryEntry.expiresAt;
+        }
       }
     }
 
@@ -1189,9 +1558,24 @@ async function runAuthBCookieSession(
       /* fallback to child termination in finally */
     }
 
+    if (!isHeadless && headedTimedOut && !capturedCookieHeader) {
+      return Object.freeze({
+        ok: false,
+        mode: modeLabel,
+        timedOut: true,
+        browserClosed: true,
+        loginRequired: true,
+        browserPath,
+        finalUrl,
+        pageTitle,
+        error: '有头登录窗口已超时关闭且未捕获登录态'
+      });
+    }
+
     return Object.freeze({
       ok: true,
       mode: modeLabel,
+      browserClosed: true,
       browserPath,
       finalUrl,
       pageTitle,

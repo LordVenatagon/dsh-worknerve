@@ -376,7 +376,7 @@ test('Safeguard 2: explicit foundation.bindWorkshopWorkspace persists across SQL
   }
 });
 
-test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty prompt in pay-core; all 9 tools + compact <400-token context in trusted Workshop)', async () => {
+test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty prompt in pay-core; all 11 tools + compact <400-token context in trusted Workshop)', async () => {
   const root = makeTempDir('wn-ws-scope-s34-');
   let ctx;
   try {
@@ -411,9 +411,11 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     const workshopExt = createWorkshopExtension(resolve(import.meta.dirname, '../../packages/dsh-plugin'));
     await runtimeService.activateWorkshop(ctx, workshopExt);
 
-    // 1) Global ctx.tools MUST contain 0 worknerve_workshop_* tools!
+    // 1) Global ctx.tools MUST contain 0 worknerve_workshop_* tools (including probe/credential tools)!
     const globalWorkshopTools = [...ctx._globalTools.keys()].filter(k => k.startsWith('worknerve_workshop_'));
     assert.deepEqual(globalWorkshopTools, [], 'Global ctx.tools must NEVER register worknerve_workshop_* tools');
+    assert.equal(ctx._globalTools.has('worknerve_workshop_probe_source'), false);
+    assert.equal(ctx._globalTools.has('worknerve_workshop_request_probe_credential'), false);
     assert.equal(ctx._globalTools.has('worknerve_sources_status'), true);
     assert.equal(ctx._globalTools.has('worknerve_connect_source'), true);
 
@@ -453,18 +455,35 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     assert.deepEqual(
       workshopToolKeys,
       [...WORKSHOP_TOOL_NAMES].sort(),
-      'Trusted Adapter Workshop workspace must receive all 9 worknerve_workshop_* tools'
+      'Trusted Adapter Workshop workspace must receive all 11 worknerve_workshop_* tools'
     );
-    assert.equal(workshopToolKeys.length, 9);
+    assert.equal(workshopToolKeys.length, 11);
     assert.equal(workshopToolKeys.includes('worknerve_workshop_workflow'), true);
+    assert.equal(workshopToolKeys.includes('worknerve_workshop_probe_source'), true);
+    assert.equal(workshopToolKeys.includes('worknerve_workshop_request_probe_credential'), true);
 
-    // Fail-closed runtime guard: executing a workshop tool with an untrusted exec agent MUST fail closed
-    const discoverTool = workshopAgent._tools.get('worknerve_workshop_discover');
-    assert.ok(discoverTool);
-    const blockedExec = JSON.parse(await discoverTool.execute({}, { agent: payAgent }));
-    assert.equal(blockedExec.ok, false, 'Workshop tool must fail closed when exec workspace is untrusted');
-    const blockedMsg = typeof blockedExec.error === 'string' ? blockedExec.error : String(blockedExec.error?.message ?? JSON.stringify(blockedExec.error));
-    assert.match(blockedMsg, /trusted WorkNerve Adapter Workshop/i);
+    // Fail-closed runtime guard: executing workshop tools (including the 2 new probe/credential tools)
+    // with any untrusted exec agent (ordinary repo or untrusted candidate) MUST fail closed
+    for (const guardedToolName of [
+      'worknerve_workshop_discover',
+      'worknerve_workshop_probe_source',
+      'worknerve_workshop_request_probe_credential'
+    ]) {
+      const guardedTool = workshopAgent._tools.get(guardedToolName);
+      assert.ok(guardedTool, `Expected ${guardedToolName} to be registered on trusted Workshop agent`);
+      for (const untrustedExecAgent of [payAgent, untrustedAgent]) {
+        const blockedExec = JSON.parse(await guardedTool.execute({}, { agent: untrustedExecAgent }));
+        assert.equal(
+          blockedExec.ok,
+          false,
+          `${guardedToolName} must fail closed when exec workspace is untrusted (${untrustedExecAgent.id})`
+        );
+        const blockedMsg = typeof blockedExec.error === 'string'
+          ? blockedExec.error
+          : String(blockedExec.error?.message ?? JSON.stringify(blockedExec.error));
+        assert.match(blockedMsg, /trusted WorkNerve Adapter Workshop/i);
+      }
+    }
 
     // 5) Trusted Workshop workspace gets compact <worknerve-workshop-context> (< 400 tokens, 6 deferred SKILL.md paths with worknerve-adapter-init first, zero secrets)
     assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 6);

@@ -1308,6 +1308,22 @@ export const floatStyles = `
 .wn .wn-link-panel .wn-anomaly-copy:hover:not(:disabled) {
   background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent);
 }
+@container (max-width: 780px) {
+  .wn .wn-welcome { padding: 14px }
+  .wn .wn-status.wn-welcome-inner,
+  .wn .wn-welcome-inner,
+  .wn .wn-status.wn-welcome-inner.wn-stageb-card,
+  .wn .wn-stageb-card {
+    width: min(100%, calc(100% - 8px));
+    padding: 18px 16px;
+  }
+  .wn .wn-stageb-cred-row,
+  .wn .wn-ap-cred-row,
+  .wn .wn-link-panel .wn-anomaly-row {
+    flex-wrap: wrap;
+  }
+  .wn .wn-stageb-input { flex: 1 1 160px }
+}
 @media (prefers-reduced-motion: reduce) {
   .wn :is([data-layer-preview], .wn-omni-reply, .wn-omni-drop, .wn-adapter-pop, .wn-space-drawer) {
     animation: none;

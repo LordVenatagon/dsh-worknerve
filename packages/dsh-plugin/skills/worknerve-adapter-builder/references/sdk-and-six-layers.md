@@ -16,51 +16,203 @@ Always reuse official public plugins or declarative portal mode before writing L
 | `public.mattermost` | `tasks.read` -> `DiscussionCandidate` (`kind: 'work.discussion'`, `resourceType: 'mattermost.post'`) | `token`, `browser-session`, `public` | Operations: `mattermost.system.ping`, `mattermost.user.me`, `mattermost.channel.posts.list`. `scopeConfig`: `{ baseUrl, channelId, perPage? }`. Emits multi-page `nextPageToken`; never fabricates overdue standalone todos from chat posts. |
 | `enterprise.<tenant>.portal` | `requirements.read`, `tasks.read` -> `RequirementCandidate`, `TaskCandidate` (optional `requirementRef`) | `browser-session`, `token`, `public` | **L1 Declarative Portal Mode** (zero custom TS needed). Operations: `portal.req.query`, `portal.todo.list`. Configure `reqEndpoint` & `todoEndpoint` in `scopeConfig` (see §1.1). |
 
-### 1.1 Declarative Enterprise Portal `scopeConfig` (`enterprise.<tenant>.portal`)
+### 1.1 Declarative Enterprise Portal `scopeConfig` & `allowedOperations` (`enterprise.<tenant>.portal`)
 
-For internal requirement & standalone todo portals with JSON REST/POST search endpoints, configure declarative mapping directly in `SourceTopologyInstance.scopeConfig`:
+For internal requirement & standalone todo portals with JSON `GET`/`POST` search endpoints, use the **exact** keys consumed by the declarative `json-portal` runtime (`SourceTopologyInstance` sibling `allowedOperations: ["portal.req.query", "portal.todo.list"]`). **Never** grep `D:\tools\dsh*` or bundled `host.js` files to discover these keys—use this authoritative schema directly:
 
 ```json
 {
-  "baseUrl": "https://portal.corp.internal",
-  "reqEndpoint": {
-    "method": "POST",
-    "path": "/pms/v2/story/search",
-    "itemsPath": "data.records",
-    "hasMorePath": "data.hasMore",
-    "fieldMap": {
-      "id": "id",
-      "displayId": "storyCode",
-      "title": "storyName",
-      "status": "stateId",
-      "plannedDate": "releaseDay",
-      "actualDate": "doneDay",
-      "owner": "ownerName"
+  "pluginId": "enterprise.<tenant>.portal",
+  "authMode": "browser-session",
+  "allowedHosts": ["portal.corp.internal"],
+  "allowedOperations": ["portal.req.query", "portal.todo.list"],
+  "scopeConfig": {
+    "baseUrl": "https://portal.corp.internal",
+    "loginUrl": "https://portal.corp.internal/login",
+    "tokenHeader": "bearer",
+    "pageSize": 20,
+    "reqEndpoint": {
+      "path": "/pms/v2/story/search",
+      "method": "POST",
+      "queryParams": {},
+      "bodyDefaults": { "page": 1, "pageSize": 20 },
+      "bodyTemplate": { "page": "{page}", "pageSize": "{pageSize}" },
+      "headers": {},
+      "itemsPath": "data.records",
+      "hasMorePath": "data.hasMore",
+      "cursorParam": "cursor",
+      "nextCursorPath": "data.nextCursor",
+      "fieldMap": {
+        "id": "id",
+        "displayId": "storyCode",
+        "title": "storyName",
+        "status": "stateId",
+        "plannedDate": "releaseDay",
+        "actualDate": "doneDay",
+        "owner": "ownerName",
+        "revision": "updatedAt"
+      },
+      "statusMap": {
+        "30": { "phase": "testing", "completion": "not-complete" },
+        "90": { "phase": "released", "completion": "complete" }
+      }
     },
-    "statusMap": {
-      "30": { "phase": "testing", "completion": "not-complete" },
-      "90": { "phase": "released", "completion": "complete" }
-    }
-  },
-  "todoEndpoint": {
-    "method": "POST",
-    "path": "/pms/v2/todo/list",
-    "itemsPath": "data.records",
-    "fieldMap": {
-      "id": "id",
-      "displayId": "taskCode",
-      "title": "title",
-      "taskType": "category",
-      "requirementRef": "storyCode",
-      "status": "stateId",
-      "plannedDate": "dueDate",
-      "assignee": "assigneeName"
+    "todoEndpoint": {
+      "path": "/pms/v2/todo/list",
+      "method": "POST",
+      "queryParams": {},
+      "bodyDefaults": { "page": 1, "pageSize": 20 },
+      "bodyTemplate": { "page": "{page}", "pageSize": "{pageSize}" },
+      "headers": {},
+      "itemsPath": "data.records",
+      "hasMorePath": "data.hasMore",
+      "cursorParam": "cursor",
+      "nextCursorPath": "data.nextCursor",
+      "fieldMap": {
+        "id": "id",
+        "displayId": "taskCode",
+        "title": "title",
+        "taskType": "category",
+        "requirementRef": "storyCode",
+        "status": "stateId",
+        "plannedDate": "dueDate",
+        "actualDate": "completedDate",
+        "assignee": "assigneeName",
+        "revision": "updatedAt"
+      },
+      "statusMap": {
+        "10": { "phase": "in-progress", "completion": "not-complete" },
+        "90": { "phase": "done", "completion": "complete" }
+      }
     }
   }
 }
 ```
 
-### 1.2 Declaring `targetPlatformVersion`
+- **Pagination key notes (exact runtime contract)**:
+  - Default numeric paging sends `{ page, pageSize }` (or query params `page`, `pageSize` on `GET`). If a portal expects custom body parameter names (e.g. `pageNo` / `limit`), map them in `bodyTemplate` (`{ "pageNo": "{page}", "limit": "{pageSize}" }`) rather than inventing unsupported keys.
+  - Omit `cursorParam` / `nextCursorPath` when using numeric `page`/`pageSize` + `hasMorePath` paging; include them only for cursor-driven APIs.
+  - Omit `loginUrl` when `authMode` is `'token'` or `'public'`; omit `tokenHeader` when `authMode` is `'browser-session'` or `'public'`.
+  - Never include auth/cookie headers (`Authorization`, `Cookie`, `PRIVATE-TOKEN`) inside `headers`—they are stripped fail-closed and supplied exclusively by the Credential Broker.
+
+### 1.2 Copy-Ready `scopeConfig` & `allowedOperations` for All 6 Public Plugins
+
+#### `public.gitlab` (`code.read`)
+```json
+{
+  "pluginId": "public.gitlab",
+  "authMode": "token",
+  "allowedHosts": ["gitlab.corp.internal"],
+  "allowedOperations": [
+    "gitlab.version.read",
+    "gitlab.branches.list",
+    "gitlab.commits.list",
+    "gitlab.merge_requests.list"
+  ],
+  "scopeConfig": {
+    "baseUrl": "https://gitlab.corp.internal",
+    "project": "group/repo-a",
+    "projects": ["group/repo-a", "group/repo-b"],
+    "resource": "all",
+    "perPage": 10,
+    "tokenHeader": "private-token"
+  }
+}
+```
+
+#### `public.jenkins` (`deployments.read`, multi-instance)
+```json
+{
+  "pluginId": "public.jenkins",
+  "authMode": "token",
+  "environment": "sit",
+  "allowedHosts": ["jenkins-sit.corp.internal"],
+  "allowedOperations": ["jenkins.info.read", "jenkins.job.builds.list"],
+  "scopeConfig": {
+    "baseUrl": "https://jenkins-sit.corp.internal",
+    "job": "folder/pay-sit",
+    "jobs": ["folder/pay-sit", "folder/order-sit"],
+    "environment": "sit",
+    "maxBuilds": 20,
+    "tokenHeader": "basic"
+  }
+}
+```
+
+#### `public.github` (`requirements.read`, `code.read`)
+```json
+{
+  "pluginId": "public.github",
+  "authMode": "token",
+  "allowedHosts": ["api.github.com"],
+  "allowedOperations": ["github.cli.check", "github.repository.read"],
+  "scopeConfig": {
+    "repo": "owner/repo",
+    "perPage": 10
+  }
+}
+```
+
+#### `public.confluence` (`requirements.read` -> `work.document`)
+```json
+{
+  "pluginId": "public.confluence",
+  "authMode": "token",
+  "allowedHosts": ["wiki.corp.internal"],
+  "allowedOperations": ["confluence.spaces.list", "confluence.content.list"],
+  "scopeConfig": {
+    "baseUrl": "https://wiki.corp.internal/confluence",
+    "spaceKey": "ENG",
+    "spaceKeys": ["ENG", "ARCH"],
+    "type": "page",
+    "limit": 10,
+    "tokenHeader": "bearer"
+  }
+}
+```
+
+#### `public.mattermost` (`tasks.read` -> `work.discussion`)
+```json
+{
+  "pluginId": "public.mattermost",
+  "authMode": "token",
+  "allowedHosts": ["mm.corp.internal"],
+  "allowedOperations": [
+    "mattermost.system.ping",
+    "mattermost.user.me",
+    "mattermost.channel.posts.list"
+  ],
+  "scopeConfig": {
+    "baseUrl": "https://mm.corp.internal",
+    "channelId": "channel-id-1",
+    "channelIds": ["channel-id-1", "channel-id-2"],
+    "channelName": "release-ops",
+    "perPage": 20,
+    "tokenHeader": "bearer"
+  }
+}
+```
+
+#### `public.ical` (`calendar.read`, `calendar.subscribe` -> `calendar.window`)
+```json
+{
+  "pluginId": "public.ical",
+  "authMode": "public",
+  "allowedHosts": ["cal.corp.internal"],
+  "allowedOperations": ["calendar.feed.read"],
+  "scopeConfig": {
+    "baseUrl": "https://cal.corp.internal",
+    "path": "/enterprise-freeze.ics",
+    "calendarRole": "enterprise-freeze",
+    "businessTimeZone": "Asia/Shanghai",
+    "from": "2026-01-01",
+    "through": "2026-12-31"
+  }
+}
+```
+*(Optional `from`/`through` default to a dynamic rolling `today - 30d .. today + 180d` window; set `tokenHeader: "bearer"` only when `authMode: "token"`.)*
+
+### 1.3 Declaring `targetPlatformVersion`
 - Set `targetPlatformVersion` on each `SourceTopologyInstance` (e.g. `gitlab-15.11`, `jenkins-2.387`, `jenkins-2.440`) when preparing substrates offline or in dual-network workflows.
 - At runtime, each instance executes `check()` to report actual `serverVersion` and `limitations`, degrading cleanly without crashing or fabricating fields.
 
@@ -113,14 +265,14 @@ Use `formatVersion: '1'` and `scope: 'enterprise'` (never set `systemId` on an e
   - Optional `layers[]` (`presentation: 'timeline-track' | 'overlay-band' | 'side-feed' | 'badge-alert'`, declarative `filter`), `fixtures[]` (`positive` / `counterexample`), and `evidenceRefs[]`.
   - Exclude all 4 personal/runtime categories: (1) personal tokens, Auth-B cookies, and private calendar URLs; (2) personal `PER-002` perception preferences; (3) local sync cursors/committed facts; (4) single-system `scope: 'system'` packages.
 
-## 4.Conversational Preview, Holdout Verification & Native Inline Cards
+## 4. Conversational Preview, Holdout Verification & Native Inline Cards
 
-1. **Assemble & Inline Approval (`worknerve_workshop_assemble_adapter`)**: Pass `requestApproval: true` once verified to trigger the native DSH inline approval card directly in chat (or run `worknerve_workshop_preview_candidate` first to inspect live read-only sample mappings).
+1. **Preview Before Approval (`worknerve_workshop_preview_candidate`) & Assemble (`worknerve_workshop_assemble_adapter`)**: Run `worknerve_workshop_preview_candidate` first to inspect live read-only sample mappings, then pass `requestApproval: true` once verified to trigger the native DSH inline approval card directly in chat. **Never** call `worknerve_connect_source` before human approval and hot-install complete.
 2. **Independent Subprocess Holdout Verification (`worknerve_workshop_build_adapter`)**:
    - **V1 (Read & Auth Contract)**: Pagination, error envelopes, host/operation allow-lists, Auth-A/B/C failure handling, revocation fail-closed.
    - **V2 (Standard Structure & Schema)**: Candidate shapes (`work.document`, `work.discussion`, optional `requirementRef`), zero-secret manifest (`findForbiddenSecretPath`, `validatePluginManifest`, `validateAssetPackageManifest`), canonical JSON digest.
    - **V3 (Semantic & Correlation Truth)**: Workflow-scoped states, standalone todos, duplicate-title `candidate` downgrade, multi-hop stitching, authority arbitration.
    - **V4 (Consumption & Boundary Safety)**: Projection fidelity, non-executable hints, zero unauthorized target leakage, zero hidden-oracle probing.
    - **Hard Security Gates**: Any secret leak, L2 write admission, self-approval attempt, or unauthorized host access immediately blocks packaging.
-3. **Zero-Secret Personal Credential Setup (`worknerve_sources_status` + `worknerve_connect_source`)**:
-   - Call `worknerve_sources_status` to list unauthenticated sources, then call `worknerve_connect_source` with `method: "prompt"` (inline masked credential input card in chat) or `method: "browser-login"` (Auth-B browser SSO cookie capture directly to local SQLite).
+3. **Zero-Secret Personal Credential Setup (`worknerve_sources_status` + `worknerve_connect_source`, Stage B Only)**:
+   - **Only after** human approval + hot-install completes, call `worknerve_sources_status` to list unauthenticated sources, then call `worknerve_connect_source` with `method: "prompt"` (inline masked credential input card in chat) or `method: "browser-login"` (Auth-B browser SSO cookie capture directly to local SQLite). For Stage A pre-install probing, use `worknerve_workshop_request_probe_credential`.

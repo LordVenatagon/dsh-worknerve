@@ -15,11 +15,11 @@ import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import { purgeBrowserProfileSafe, resolveBrowserProfileDir, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { classifySourceNetworkError, createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, TLS_UNTRUSTED_CA_REASON, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
-export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
 
 export type ConfirmedSubjectViewerIdentity = Readonly<{
   personId: string;
@@ -475,8 +475,123 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     const cachedWorkspaceBySubject = new Map<string, { dataEpoch: number; generation: string; result: UnifiedBusinessQueryResult }>();
     const bridgeListeners = new Set<(event: EnterpriseBridgeEvent) => void>();
     const capturedCookiesByHost = new Map<string, AuthBCapturedHostCookies>();
+    const candidateProbeCredentials = new Map<string, Map<string, CandidateProbeCredentialEntry>>();
     const pendingCredentialPrompts = new Map<string, { prompt: CredentialPromptPayload; resolve: (r: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void; timer: ReturnType<typeof setTimeout> }>();
     const pendingApprovalRequests = new Map<string, PendingApprovalEntry>();
+    const knownWorkspaceIdToCwd = new Map<string, string>();
+
+    const rememberWorkspaceIdCwd = (workspaceId: unknown, cwd: unknown): void => {
+      const id =
+        typeof workspaceId === 'string' || typeof workspaceId === 'number'
+          ? asNonEmptyString(String(workspaceId))
+          : undefined;
+      const cleanCwd = asNonEmptyString(cwd);
+      if (!id || !cleanCwd) return;
+      knownWorkspaceIdToCwd.set(id, cleanCwd);
+    };
+
+    const extractEnvironmentMainDirectory = (env: any): string | undefined => {
+      if (!env || typeof env !== 'object') return undefined;
+      const direct =
+        asNonEmptyString(env.mainDirectory) ??
+        asNonEmptyString(env.cwd) ??
+        asNonEmptyString(env.path) ??
+        asNonEmptyString(env.root) ??
+        asNonEmptyString(env.directory);
+      if (direct) return direct;
+      if (Array.isArray(env.resources)) {
+        for (const res of env.resources) {
+          const p = asNonEmptyString(
+            typeof res === 'string' ? res : res?.path ?? res?.cwd ?? res?.directory ?? res?.root
+          );
+          if (p) return p;
+        }
+      }
+      return undefined;
+    };
+
+    const extractWorkspaceEntryTitle = (entry: any): string | undefined =>
+      asNonEmptyString(entry?.title ?? entry?.record?.title);
+
+    const extractWorkspaceEntryCwd = (entry: any, ctxRef: any = ctx): string | undefined => {
+      if (!entry || typeof entry !== 'object') return undefined;
+      const directCandidates: unknown[] = [
+        entry.cwd,
+        entry.path,
+        entry.root,
+        entry.directory,
+        entry.record?.cwd,
+        entry.record?.path,
+        entry.record?.root,
+        entry.record?.directory,
+        entry.host?.cwd,
+        entry.host?.path
+      ];
+      for (const cand of directCandidates) {
+        const hit = asNonEmptyString(cand);
+        if (hit) return hit;
+      }
+
+      const inlineEnvDir =
+        extractEnvironmentMainDirectory(entry.environment) ??
+        extractEnvironmentMainDirectory(entry.defaultEnvironment);
+      if (inlineEnvDir) return inlineEnvDir;
+
+      const envId =
+        asNonEmptyString(entry.defaultEnvironmentId) ??
+        asNonEmptyString(entry.environmentId) ??
+        asNonEmptyString(entry.record?.defaultEnvironmentId) ??
+        asNonEmptyString(entry.record?.environmentId);
+
+      if (envId) {
+        const envStores: any[] = [];
+        try {
+          if (ctxRef?.workspaceRegistry?.environments) envStores.push(ctxRef.workspaceRegistry.environments);
+        } catch {
+          /* ignore unavailable workspaceRegistry.environments */
+        }
+        try {
+          const ctxEnv = typeof ctxRef?.get === 'function' ? ctxRef.get('environments') : ctxRef?.environments;
+          if (ctxEnv) envStores.push(ctxEnv);
+        } catch {
+          /* Cordis throws when accessing uninjected ctx properties */
+        }
+        for (const store of envStores) {
+          if (!store || typeof store !== 'object') continue;
+          if (typeof store.mainDirectory === 'function') {
+            try {
+              const mainDir = asNonEmptyString(store.mainDirectory(envId));
+              if (mainDir) return mainDir;
+            } catch {
+              /* EnvironmentUnknownError or unavailable store */
+            }
+          }
+          if (typeof store.get === 'function') {
+            try {
+              const envDir = extractEnvironmentMainDirectory(store.get(envId));
+              if (envDir) return envDir;
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+
+      return undefined;
+    };
+
+    const resolveRegistryWorkspaceCwd = (entry: any): string | undefined => {
+      if (!entry || typeof entry !== 'object') return undefined;
+      const extracted = extractWorkspaceEntryCwd(entry, ctx);
+      if (extracted) {
+        if (entry.id !== undefined) rememberWorkspaceIdCwd(entry.id, extracted);
+        return extracted;
+      }
+      if (entry.id !== undefined) {
+        return knownWorkspaceIdToCwd.get(String(entry.id));
+      }
+      return undefined;
+    };
 
     const dataRootDir = pathOps.dirname(deps.businessDbPath);
     const defaultWorkshopDir = pathOps.join(dataRootDir, 'adapter-workshop');
@@ -565,7 +680,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
     const resolveWorkspaceCwdFromCtx = (agentOrSession: any): string | undefined => {
       if (activeWorkshopExtension?.workspaceScope) {
-        return activeWorkshopExtension.workspaceScope.resolveAgentWorkspaceCwd(ctx, agentOrSession);
+        const fromScope = activeWorkshopExtension.workspaceScope.resolveAgentWorkspaceCwd(ctx, agentOrSession);
+        if (fromScope) return fromScope;
       }
       if (!agentOrSession || typeof agentOrSession !== 'object') return undefined;
       const direct =
@@ -574,16 +690,41 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         asNonEmptyString(agentOrSession.session?.header?.cwd) ??
         asNonEmptyString(agentOrSession.header?.cwd) ??
         asNonEmptyString(agentOrSession.agent?.cwd) ??
-        asNonEmptyString(agentOrSession.agent?.options?.cwd);
+        asNonEmptyString(agentOrSession.agent?.options?.cwd) ??
+        extractWorkspaceEntryCwd(agentOrSession.workspace, ctx);
       if (direct) return direct;
+      const workspaceId =
+        asNonEmptyString(agentOrSession.workspaceId) ??
+        asNonEmptyString(agentOrSession.options?.workspaceId) ??
+        asNonEmptyString(agentOrSession.session?.header?.workspaceId) ??
+        asNonEmptyString(agentOrSession.header?.workspaceId) ??
+        asNonEmptyString(agentOrSession.agent?.workspaceId) ??
+        asNonEmptyString(agentOrSession.agent?.options?.workspaceId);
+      if (workspaceId) {
+        if (typeof ctx?.workspaceRegistry?.get === 'function') {
+          const fromGet = resolveRegistryWorkspaceCwd(ctx.workspaceRegistry.get(workspaceId));
+          if (fromGet) return fromGet;
+        }
+        const byWsId = listRegistryWorkspaces().find(w => w && String(w.id ?? '') === workspaceId);
+        const fromWs = resolveRegistryWorkspaceCwd(byWsId) ?? knownWorkspaceIdToCwd.get(workspaceId);
+        if (fromWs) return fromWs;
+      }
       const sessionId =
         asNonEmptyString(agentOrSession.session?.id) ??
         asNonEmptyString(agentOrSession.sessionId) ??
+        asNonEmptyString(agentOrSession.agent?.session?.id) ??
         asNonEmptyString(agentOrSession.agent?.id) ??
         asNonEmptyString(agentOrSession.id);
       if (sessionId) {
-        const hit = listRegistryWorkspaces().find(w => w && Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId));
-        const fromWs = asNonEmptyString(hit?.cwd ?? hit?.path);
+        const hit = listRegistryWorkspaces().find(w => {
+          const sids = Array.isArray(w?.sessionIds)
+            ? w.sessionIds
+            : Array.isArray(w?.record?.sessionIds)
+              ? w.record.sessionIds
+              : undefined;
+          return Boolean(sids && sids.includes(sessionId));
+        });
+        const fromWs = resolveRegistryWorkspaceCwd(hit);
         if (fromWs) return fromWs;
       }
       return undefined;
@@ -714,28 +855,39 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       preferredTitle: string
     ): Promise<Readonly<{ workspaceId: string; title: string; cwd: string; createdInRegistry: boolean }>> => {
       const normTarget = normalizeWorkshopWorkspacePath(targetCwd);
-      const existing = listRegistryWorkspaces().find(
-        w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget
-      );
+      const existing = listRegistryWorkspaces().find(w => {
+        const wCwd = resolveRegistryWorkspaceCwd(w);
+        return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normTarget);
+      });
       if (existing) {
+        const existingCwd = resolveRegistryWorkspaceCwd(existing) ?? targetCwd;
+        const existingId = String(existing.id);
+        rememberWorkspaceIdCwd(existingId, existingCwd);
         return Object.freeze({
-          workspaceId: String(existing.id),
-          title: String(existing.title ?? preferredTitle),
-          cwd: String(existing.cwd ?? existing.path ?? targetCwd),
+          workspaceId: existingId,
+          title: extractWorkspaceEntryTitle(existing) ?? preferredTitle,
+          cwd: existingCwd,
           createdInRegistry: false
         });
       }
       if (typeof ctx?.workspaceRegistry?.create === 'function') {
         const created = await ctx.workspaceRegistry.create(targetCwd, preferredTitle);
         const createdId = typeof created === 'string' ? created : asNonEmptyString(created?.id);
-        const refreshed = listRegistryWorkspaces().find(
-          w => w && ((createdId && String(w.id) === createdId) || normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget)
-        );
+        if (createdId) rememberWorkspaceIdCwd(createdId, targetCwd);
+        const refreshed = listRegistryWorkspaces().find(w => {
+          if (!w) return false;
+          if (createdId && String(w.id) === createdId) return true;
+          const wCwd = resolveRegistryWorkspaceCwd(w);
+          return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normTarget);
+        });
         if (refreshed) {
+          const refreshedCwd = resolveRegistryWorkspaceCwd(refreshed) ?? targetCwd;
+          const refreshedId = String(refreshed.id);
+          rememberWorkspaceIdCwd(refreshedId, refreshedCwd);
           return Object.freeze({
-            workspaceId: String(refreshed.id),
-            title: String(refreshed.title ?? preferredTitle),
-            cwd: String(refreshed.cwd ?? refreshed.path ?? targetCwd),
+            workspaceId: refreshedId,
+            title: extractWorkspaceEntryTitle(refreshed) ?? preferredTitle,
+            cwd: refreshedCwd,
             createdInRegistry: true
           });
         }
@@ -743,6 +895,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           return Object.freeze({ workspaceId: createdId, title: preferredTitle, cwd: targetCwd, createdInRegistry: true });
         }
       }
+      rememberWorkspaceIdCwd('adapter-workshop-default', targetCwd);
       return Object.freeze({ workspaceId: 'adapter-workshop-default', title: preferredTitle, cwd: targetCwd, createdInRegistry: true });
     };
 
@@ -750,9 +903,19 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const registryList = listRegistryWorkspaces();
       const boundWorkspaces = foundation.listWorkshopWorkspaces().map(b => {
         const normBound = normalizeWorkshopWorkspacePath(b.workspacePath);
-        const regMatch = registryList.find(
-          w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normBound
-        );
+        const regMatch =
+          registryList.find(w => {
+            const wCwd = resolveRegistryWorkspaceCwd(w);
+            return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normBound);
+          }) ??
+          (b.mode === 'default'
+            ? registryList.find(
+                w =>
+                  w &&
+                  !resolveRegistryWorkspaceCwd(w) &&
+                  extractWorkspaceEntryTitle(w) === DEFAULT_WORKSHOP_WORKSPACE_TITLE
+              )
+            : undefined);
         return Object.freeze({
           ...b,
           cwd: b.workspacePath,
@@ -762,13 +925,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const candidates: WorkshopRepoCandidateSummary[] = [];
       for (const w of registryList) {
         if (!w) continue;
-        const wCwd = asNonEmptyString(w.cwd ?? w.path);
+        const wCwd = resolveRegistryWorkspaceCwd(w);
         if (!wCwd || isTrustedWorkshopWorkspaceCwd(wCwd)) continue;
         const det = detectRepoCandidate(wCwd);
         if (det.isCandidate) {
           candidates.push(Object.freeze({
             workspaceId: String(w.id ?? ''),
-            title: asNonEmptyString(w.title) ?? basename(wCwd) ?? wCwd,
+            title: extractWorkspaceEntryTitle(w) ?? basename(wCwd) ?? wCwd,
             cwd: wCwd,
             reason: det.reason ?? 'adapter-repo-candidate',
             ...(det.packageId ? { packageId: det.packageId } : {})
@@ -803,16 +966,22 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         const byId = input.workspaceId
           ? registryList.find(w => w && String(w.id) === input.workspaceId)
           : undefined;
+        const byIdCwd = byId ? resolveRegistryWorkspaceCwd(byId) : undefined;
         const byCwd = normInputCwd
-          ? registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd)
+          ? registryList.find(w => {
+              const wCwd = resolveRegistryWorkspaceCwd(w);
+              return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normInputCwd);
+            })
           : undefined;
         const regHit = input.cwd
-          ? (byId && normalizeWorkshopWorkspacePath(String(byId.cwd ?? byId.path ?? '')) === normInputCwd ? byId : byCwd)
+          ? (byId && byIdCwd && normalizeWorkshopWorkspacePath(byIdCwd) === normInputCwd
+              ? byId
+              : byCwd ?? (byId && !byIdCwd && extractWorkspaceEntryTitle(byId) === DEFAULT_WORKSHOP_WORKSPACE_TITLE ? byId : undefined))
           : byId;
         if (!input.cwd && !regHit) {
           return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Requested workspace not found' }) });
         }
-        const rawTargetCwd = input.cwd?.trim() ?? asNonEmptyString(regHit?.cwd ?? regHit?.path);
+        const rawTargetCwd = input.cwd?.trim() ?? resolveRegistryWorkspaceCwd(regHit);
         if (!rawTargetCwd) {
           return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Requested workspace not found' }) });
         }
@@ -834,23 +1003,30 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'forbidden', message: checkedDefault.message }) });
           }
           const targetCwd = checkedDefault.canonicalCwd;
+          const normTargetDefault = normalizeWorkshopWorkspacePath(targetCwd);
           if (!foundation.isTrustedWorkshopWorkspace(targetCwd)) {
             foundation.bindWorkshopWorkspace({ workspacePath: targetCwd, label: DEFAULT_WORKSHOP_WORKSPACE_TITLE, mode: 'default' });
           }
           const effectiveDefaultReg =
             regHit ??
-            registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normalizeWorkshopWorkspacePath(targetCwd));
+            registryList.find(w => {
+              const wCwd = resolveRegistryWorkspaceCwd(w);
+              return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normTargetDefault);
+            });
           if (effectiveDefaultReg) {
+            const wsId = String(effectiveDefaultReg.id);
+            rememberWorkspaceIdCwd(wsId, targetCwd);
             syncLiveWorkshopAgents?.();
             return Object.freeze({
               ok: true as const,
-              workspaceId: String(effectiveDefaultReg.id),
-              title: String(effectiveDefaultReg.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+              workspaceId: wsId,
+              title: extractWorkspaceEntryTitle(effectiveDefaultReg) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE,
               cwd: targetCwd,
               created: false
             });
           }
           const reg = await ensureRegisteredInDshWorkspaceRegistry(targetCwd, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+          rememberWorkspaceIdCwd(reg.workspaceId, reg.cwd);
           syncLiveWorkshopAgents?.();
           return Object.freeze({ ok: true as const, workspaceId: reg.workspaceId, title: reg.title, cwd: reg.cwd, created: false });
         }
@@ -863,19 +1039,25 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         const normTarget = normalizeWorkshopWorkspacePath(targetCwd);
         const effectiveReg =
           regHit ??
-          registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget);
+          registryList.find(w => {
+            const wCwd = resolveRegistryWorkspaceCwd(w);
+            return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normTarget);
+          });
         if (effectiveReg) {
+          const wsId = String(effectiveReg.id);
+          rememberWorkspaceIdCwd(wsId, targetCwd);
           syncLiveWorkshopAgents?.();
           return Object.freeze({
             ok: true as const,
-            workspaceId: String(effectiveReg.id),
-            title: String(effectiveReg.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+            workspaceId: wsId,
+            title: extractWorkspaceEntryTitle(effectiveReg) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE,
             cwd: targetCwd,
             created: false
           });
         }
         const boundRec = foundation.listWorkshopWorkspaces().find(b => normalizeWorkshopWorkspacePath(b.workspacePath) === normTarget);
         const reg = await ensureRegisteredInDshWorkspaceRegistry(targetCwd, boundRec?.label ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+        rememberWorkspaceIdCwd(reg.workspaceId, reg.cwd);
         syncLiveWorkshopAgents?.();
         return Object.freeze({ ok: true as const, workspaceId: reg.workspaceId, title: reg.title, cwd: reg.cwd, created: false });
       }
@@ -884,14 +1066,14 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const boundByNormPath = new Map(foundation.listWorkshopWorkspaces().map(b => [normalizeWorkshopWorkspacePath(b.workspacePath), b]));
       const trustedInRegistry = registryList
         .filter(w => {
-          const c = asNonEmptyString(w?.cwd ?? w?.path);
+          const c = resolveRegistryWorkspaceCwd(w);
           if (!c || !isTrustedWorkshopWorkspaceCwd(c)) return false;
           const n = normalizeWorkshopWorkspacePath(c);
           return boundByNormPath.has(n) || n === normDefault;
         })
         .sort((a, b) => {
-          const recA = boundByNormPath.get(normalizeWorkshopWorkspacePath(String(a.cwd ?? a.path ?? '')));
-          const recB = boundByNormPath.get(normalizeWorkshopWorkspacePath(String(b.cwd ?? b.path ?? '')));
+          const recA = boundByNormPath.get(normalizeWorkshopWorkspacePath(resolveRegistryWorkspaceCwd(a) ?? ''));
+          const recB = boundByNormPath.get(normalizeWorkshopWorkspacePath(resolveRegistryWorkspaceCwd(b) ?? ''));
           const scoreA = recA?.mode === 'bound-repo' ? 2 : recA ? 1 : 0;
           const scoreB = recB?.mode === 'bound-repo' ? 2 : recB ? 1 : 0;
           return scoreB - scoreA;
@@ -899,23 +1081,26 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
       const existingWs = trustedInRegistry[0];
       if (existingWs) {
-        const rawHitCwd = String(existingWs.cwd ?? existingWs.path ?? defaultWorkshopDir);
+        const rawHitCwd = resolveRegistryWorkspaceCwd(existingWs) ?? defaultWorkshopDir;
         const isDefault = normalizeWorkshopWorkspacePath(rawHitCwd) === normDefault;
         if (isDefault) ensureDefaultWorkshopDir();
         const checkedHit = canonicalizeExistingDirectoryCwd(rawHitCwd);
         const hitCwd = checkedHit.ok ? checkedHit.canonicalCwd : rawHitCwd;
+        const existingTitle = extractWorkspaceEntryTitle(existingWs) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE;
         if (!foundation.isTrustedWorkshopWorkspace(hitCwd)) {
           foundation.bindWorkshopWorkspace({
             workspacePath: hitCwd,
-            label: String(existingWs.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+            label: existingTitle,
             mode: isDefault ? 'default' : 'bound-repo'
           });
         }
+        const wsId = String(existingWs.id);
+        rememberWorkspaceIdCwd(wsId, hitCwd);
         syncLiveWorkshopAgents?.();
         return Object.freeze({
           ok: true as const,
-          workspaceId: String(existingWs.id),
-          title: String(existingWs.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+          workspaceId: wsId,
+          title: existingTitle,
           cwd: hitCwd,
           created: false
         });
@@ -925,6 +1110,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const checkedCreated = canonicalizeExistingDirectoryCwd(createdDir);
       const canonicalDefaultDir = checkedCreated.ok ? checkedCreated.canonicalCwd : createdDir;
       const reg = await ensureRegisteredInDshWorkspaceRegistry(canonicalDefaultDir, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+      rememberWorkspaceIdCwd(reg.workspaceId, reg.cwd);
       foundation.bindWorkshopWorkspace({
         workspacePath: canonicalDefaultDir,
         label: DEFAULT_WORKSHOP_WORKSPACE_TITLE,
@@ -955,13 +1141,14 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         }
       }
       const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(pathOps.resolve(input.cwd.trim())) : '';
-      const matchedWs = listRegistryWorkspaces().find(
-        w =>
-          w &&
-          ((input.workspaceId && String(w.id) === input.workspaceId) ||
-            (normInputCwd && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd))
-      );
-      const rawTargetCwd = input.cwd?.trim() ?? asNonEmptyString(matchedWs?.cwd ?? matchedWs?.path);
+      const matchedWs = listRegistryWorkspaces().find(w => {
+        if (!w) return false;
+        if (input.workspaceId && String(w.id) === input.workspaceId) return true;
+        if (!normInputCwd) return false;
+        const wCwd = resolveRegistryWorkspaceCwd(w);
+        return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normInputCwd);
+      });
+      const rawTargetCwd = input.cwd?.trim() ?? resolveRegistryWorkspaceCwd(matchedWs);
       if (!rawTargetCwd) {
         return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'cwd is required to bind a Workshop workspace' }) });
       }
@@ -973,7 +1160,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (input.writeMarker === true) {
         writeWorkshopMarker(targetCwd);
       }
-      const label = input.label ?? asNonEmptyString(matchedWs?.title) ?? basename(targetCwd) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE;
+      const label = input.label ?? extractWorkspaceEntryTitle(matchedWs) ?? basename(targetCwd) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE;
       const normDefault = resolveCanonicalDefaultWorkshopNorm() || normalizeWorkshopWorkspacePath(pathOps.resolve(defaultWorkshopDir));
       const isDefault = normalizeWorkshopWorkspacePath(targetCwd) === normDefault;
       const workspace: WorkshopWorkspaceRecord = foundation.bindWorkshopWorkspace({
@@ -986,6 +1173,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         : typeof ctx?.workspaceRegistry?.create === 'function'
           ? await ensureRegisteredInDshWorkspaceRegistry(targetCwd, label)
           : undefined;
+      if (reg?.workspaceId) rememberWorkspaceIdCwd(reg.workspaceId, targetCwd);
       syncLiveWorkshopAgents?.();
       return Object.freeze({
         ok: true as const,
@@ -1023,22 +1211,100 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
     };
 
+    type LeanWorkflowTargetStatus = 'selected' | 'auth-required' | 'probed' | 'excluded';
+    type LeanWorkflowTarget = Readonly<{ label: string; platform?: string; baseUrl?: string; status: LeanWorkflowTargetStatus }>;
+
+    const extractNormalizedOriginHost = (rawUrl: unknown): string | undefined => {
+      const clean = sanitizeLeanBaseUrl(rawUrl);
+      if (!clean) return undefined;
+      try {
+        return new URL(clean).host.toLowerCase();
+      } catch {
+        return undefined;
+      }
+    };
+
+    const normalizeLeanTargetStatus = (raw: unknown): LeanWorkflowTargetStatus =>
+      raw === 'probed' || raw === 'excluded' || raw === 'auth-required' ? raw : 'selected';
+
+    const choosePreferredPlatform = (prev: string | undefined, next: string | undefined): string | undefined => {
+      const isGeneric = (p: string | undefined) => !p || p === 'browser-portal' || p === 'unknown';
+      if (next && !isGeneric(next)) return next;
+      if (prev && !isGeneric(prev)) return prev;
+      return next ?? prev;
+    };
+
+    const mergeLeanTargetsByOriginHost = (
+      existing: readonly LeanWorkflowTarget[],
+      incoming: readonly LeanWorkflowTarget[],
+      excluded: readonly string[] = []
+    ): readonly LeanWorkflowTarget[] => {
+      const excludedKeys = new Set(excluded.map(e => e.toLowerCase()));
+      const byKey = new Map<string, LeanWorkflowTarget>();
+      const keyFor = (t: LeanWorkflowTarget): string =>
+        extractNormalizedOriginHost(t.baseUrl) ?? t.label.toLowerCase();
+
+      const upsertOne = (item: LeanWorkflowTarget, isIncoming: boolean) => {
+        const hostKey = extractNormalizedOriginHost(item.baseUrl);
+        const labelKey = item.label.toLowerCase();
+        let key = hostKey ?? labelKey;
+        if (hostKey && !byKey.has(hostKey) && byKey.has(labelKey)) {
+          const prevLabelEntry = byKey.get(labelKey)!;
+          byKey.delete(labelKey);
+          byKey.set(hostKey, prevLabelEntry);
+        }
+        const prev = byKey.get(key);
+        const mergedPlatform = choosePreferredPlatform(prev?.platform, item.platform);
+        const mergedBaseUrl = item.baseUrl ?? prev?.baseUrl;
+        const isHostLikeLabel = (lbl: string) => Boolean(hostKey && lbl.toLowerCase() === hostKey);
+        const mergedLabel =
+          prev && isHostLikeLabel(item.label) && !isHostLikeLabel(prev.label)
+            ? prev.label
+            : item.label || prev?.label || key;
+        const isExcl = excludedKeys.has(labelKey) || (hostKey ? excludedKeys.has(hostKey) : false);
+        let status: LeanWorkflowTargetStatus;
+        if (isExcl || item.status === 'excluded') {
+          status = 'excluded';
+        } else if (item.status === 'probed') {
+          status = 'probed';
+        } else if (isIncoming && item.status === 'auth-required') {
+          status = 'auth-required';
+        } else if (prev?.status === 'probed') {
+          status = 'probed';
+        } else if (prev?.status === 'auth-required' && item.status === 'selected') {
+          status = 'auth-required';
+        } else {
+          status = item.status;
+        }
+        byKey.set(
+          key,
+          Object.freeze({
+            label: mergedLabel,
+            ...(mergedPlatform ? { platform: mergedPlatform } : {}),
+            ...(mergedBaseUrl ? { baseUrl: mergedBaseUrl } : {}),
+            status
+          })
+        );
+      };
+
+      for (const item of existing) upsertOne(item, false);
+      for (const item of incoming) upsertOne(item, true);
+      return Object.freeze([...byKey.values()].slice(0, 16));
+    };
+
     const normalizeLeanWorkflowRecord = (rec: Readonly<Record<string, unknown>>, fallbackUpdatedAt = new Date(0).toISOString()) => {
       const stage: LeanWorkflowStage = isValidLeanStage(rec.stage) ? rec.stage : 'S0_DISCOVER';
       const meta = LEAN_STAGE_META[stage];
-      const targets: Array<Readonly<{ label: string; platform?: string; baseUrl?: string; status: 'selected' | 'probed' | 'excluded' }>> = [];
-      const seenTargets = new Set<string>();
+      const rawParsedTargets: LeanWorkflowTarget[] = [];
       if (Array.isArray(rec.selectedTargets)) {
         for (const it of rec.selectedTargets) {
           const r = asRecord(it);
           const label = scrubLeanField(r?.label, 64);
-          if (!label || seenTargets.has(label.toLowerCase())) continue;
-          seenTargets.add(label.toLowerCase());
+          if (!label) continue;
           const platform = scrubLeanField(r?.platform, 64);
           const baseUrl = sanitizeLeanBaseUrl(r?.baseUrl);
-          const st = r?.status === 'probed' || r?.status === 'excluded' ? r.status : ('selected' as const);
-          targets.push(Object.freeze({ label, ...(platform ? { platform } : {}), ...(baseUrl ? { baseUrl } : {}), status: st }));
-          if (targets.length >= 16) break;
+          const st = normalizeLeanTargetStatus(r?.status);
+          rawParsedTargets.push(Object.freeze({ label, ...(platform ? { platform } : {}), ...(baseUrl ? { baseUrl } : {}), status: st }));
         }
       }
       const excluded: string[] = [];
@@ -1052,6 +1318,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           if (excluded.length >= 16) break;
         }
       }
+      const targets = mergeLeanTargetsByOriginHost([], rawParsedTargets, excluded);
       const candidateManifestPath = scrubLeanField(rec.candidateManifestPath, 260);
       const dryRaw = asRecord(rec.lastDryRunSummary);
       const clampInt = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(100_000, Math.floor(v)) : 0);
@@ -1295,6 +1562,179 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: matchedId }));
       entry.resolve(outcome);
       return true;
+    };
+
+    const normalizeCandidateHost = (raw: string | undefined): string | undefined => {
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed || /\s/.test(trimmed)) return undefined;
+      try {
+        const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+        if (parsed.username || parsed.password) return undefined;
+        if (!/^https?:\/\//i.test(trimmed) && (parsed.pathname !== '/' || parsed.search || parsed.hash)) return undefined;
+        return parsed.host.toLowerCase();
+      } catch {
+        return undefined;
+      }
+    };
+
+    const clearSubjectCandidateProbeCredentials = (subject: string) => {
+      candidateProbeCredentials.delete(subject);
+    };
+
+    const supersedePendingApprovals = (subject = activeSubject, reason = 'superseded'): number => {
+      if (pendingApprovalRequests.size === 0) return 0;
+      let count = 0;
+      for (const [approvalId, entry] of [...pendingApprovalRequests.entries()]) {
+        pendingApprovalRequests.delete(approvalId);
+        clearTimeout(entry.timer);
+        notifyBridge(Object.freeze({ kind: 'approval-resolved', subject, approvalId, approved: false, decision: 'superseded' as const }));
+        try { entry.resolve({ ok: false, approved: false, reason }); } catch (e) { void e; }
+        count += 1;
+      }
+      return count;
+    };
+
+    const findCandidateProbeCredential = (subject: string, hostOrUrl: string): CandidateProbeCredentialEntry | undefined => {
+      const normHost = normalizeCandidateHost(hostOrUrl);
+      if (!normHost) return undefined;
+      const subjMap = candidateProbeCredentials.get(subject);
+      if (!subjMap || subjMap.size === 0) return undefined;
+      const exact = subjMap.get(normHost);
+      if (exact) return exact;
+      const bareHost = normHost.replace(/:(?:80|443)$/, '');
+      for (const [k, v] of subjMap.entries()) {
+        if (k.replace(/:(?:80|443)$/, '') === bareHost) return v;
+      }
+      return undefined;
+    };
+
+    const storeCandidateProbeCredential = (
+      subject: string,
+      input: Readonly<{
+        promptId?: string;
+        originHost: string;
+        label?: string;
+        platformHint?: string;
+        authMode?: CandidateProbeAuthMode;
+        secretValue: string;
+      }>
+    ):
+      | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true }>
+      | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }> => {
+      if (closed) {
+        return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      }
+      if (!getActiveGrant(subject)) {
+        return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'revoked', message: 'Subject not authorized' }) });
+      }
+      const normHost = normalizeCandidateHost(input.originHost);
+      const secretValue = typeof input.secretValue === 'string' ? input.secretValue.trim() : '';
+      if (!normHost || !secretValue) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'Valid originHost and non-empty secretValue are required' }) });
+      }
+      const authMode: CandidateProbeAuthMode =
+        input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : 'token';
+      const platformHint = scrubLeanField(input.platformHint, 48) ?? 'unknown';
+      let subjMap = candidateProbeCredentials.get(subject);
+      if (!subjMap) {
+        subjMap = new Map<string, CandidateProbeCredentialEntry>();
+        candidateProbeCredentials.set(subject, subjMap);
+      }
+      subjMap.set(
+        normHost,
+        Object.freeze({ originHost: normHost, platformHint, authMode, secretValue, updatedAt: nowIso() })
+      );
+      const sourceId = `candidate:${normHost}`;
+      let resolved = resolvePendingCredentialPrompt(input.promptId, sourceId, { ok: true });
+      if (!resolved) {
+        for (const [id, entry] of [...pendingCredentialPrompts.entries()]) {
+          if (entry.prompt.originHost?.toLowerCase() === normHost) {
+            resolved = resolvePendingCredentialPrompt(id, entry.prompt.sourceInstanceId, { ok: true });
+            break;
+          }
+        }
+      }
+      if (!resolved && input.promptId) {
+        notifyBridge(Object.freeze({ kind: 'credential-resolved', subject, requestId: input.promptId }));
+      }
+      return Object.freeze({ ok: true as const, originHost: normHost, authMode, configured: true as const });
+    };
+
+    const emitCandidateCredentialPrompt = (
+      input: Readonly<{
+        promptId?: string;
+        originHost: string;
+        label?: string;
+        authMode?: CandidateProbeAuthMode;
+        platformHint?: string;
+        placeholder?: string;
+        reason?: string;
+      }>
+    ): Readonly<{ promptId: string; originHost: string }> => {
+      const normHost = normalizeCandidateHost(input.originHost) ?? input.originHost.trim().toLowerCase();
+      const promptId = input.promptId?.trim() || `cand-cred-${globalThis.crypto.randomUUID()}`;
+      const authMode: CandidateProbeAuthMode =
+        input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : 'token';
+      const platformHint = scrubLeanField(input.platformHint, 48) ?? 'unknown';
+      const sourceInstanceId = `candidate:${normHost}`;
+      for (const [id, entry] of [...pendingCredentialPrompts.entries()]) {
+        if (entry.prompt.isCandidateProbe && entry.prompt.originHost?.toLowerCase() === normHost) {
+          resolvePendingCredentialPrompt(id, entry.prompt.sourceInstanceId, { ok: false, cancelled: true, reason: 'replaced' });
+        }
+      }
+      const prompt: CredentialPromptPayload = Object.freeze({
+        requestId: promptId,
+        promptId,
+        sourceInstanceId,
+        label: scrubLeanField(input.label, 80) ?? normHost,
+        pluginId: platformHint !== 'unknown' ? `public.${platformHint}` : 'candidate.probe',
+        authMode,
+        authChannel: 'Auth-A',
+        allowedHosts: Object.freeze([normHost]),
+        ...(scrubLeanField(input.reason, 200) ? { reason: scrubLeanField(input.reason, 200) } : {}),
+        isCandidateProbe: true,
+        originHost: normHost,
+        platformHint,
+        ...(scrubLeanField(input.placeholder, 120) ? { placeholder: scrubLeanField(input.placeholder, 120) } : {})
+      });
+      const timer = setTimeout(() => {
+        if (pendingCredentialPrompts.delete(promptId)) {
+          notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: promptId }));
+        }
+      }, 300_000);
+      if (typeof timer.unref === 'function') timer.unref();
+      pendingCredentialPrompts.set(promptId, { prompt, resolve: () => {}, timer });
+      notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
+      return Object.freeze({ promptId, originHost: normHost });
+    };
+
+    const seedCandidateProbeCredentialsForManifest = (manifest: TrustedAssetPackageManifest, subject = activeSubject): number => {
+      const subjMap = candidateProbeCredentials.get(subject);
+      if (!subjMap || subjMap.size === 0) return 0;
+      let seeded = 0;
+      for (const inst of manifest.topology) {
+        if (inst.authMode === 'public' || inst.authMode === 'browser-session') continue;
+        const candidateHosts = new Set<string>();
+        for (const h of inst.allowedHosts ?? []) {
+          const nh = normalizeCandidateHost(h);
+          if (nh) candidateHosts.add(nh);
+        }
+        const derivedBase = deriveBaseUrlFromTopology(inst);
+        const derivedHost = derivedBase ? normalizeCandidateHost(derivedBase) : undefined;
+        if (derivedHost) candidateHosts.add(derivedHost);
+        let matched: CandidateProbeCredentialEntry | undefined;
+        for (const h of candidateHosts) {
+          matched = findCandidateProbeCredential(subject, h);
+          if (matched) break;
+        }
+        if (!matched) continue;
+        foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: matched.secretValue });
+        syncRunner?.clearSourceSyncBackoff(subject, inst.sourceInstanceId);
+        seeded += 1;
+      }
+      return seeded;
     };
 
     const workshopMetrics = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, llmSteps: 0, turnsCompleted: 0, toolCalls: [] as Array<Readonly<{ tool: string; ok: boolean; durationMs: number; summary?: string }>>, producedArtifacts: [] as Array<Readonly<{ packageId: string; packageVersion: string; digest: string; manifestPath: string; producedAt: string }>> };
@@ -2037,6 +2477,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         try { c.abort(); } catch (e) { void e; }
       }
       clearSubjectCookies(subject);
+      clearSubjectCandidateProbeCredentials(subject);
+      supersedePendingApprovals(subject, 'local-data-reset');
       fallbackViewerIdentities.delete(subject);
       for (const [reqId, entry] of [...pendingCredentialPrompts.entries()]) {
         pendingCredentialPrompts.delete(reqId);
@@ -2186,17 +2628,51 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (rawCwd && (!isAbsolute(rawCwd) || hasRawParentTraversal(rawCwd) || !isTrustedWorkshopWorkspaceCwd(rawCwd))) {
         return Object.freeze({ trusted: false as const });
       }
+      const normForCompare = (p: string): string => {
+        if (fsOps.existsSync(p)) {
+          const checked = canonicalizeExistingDirectoryCwd(p);
+          if (checked.ok) return normalizeWorkshopWorkspacePath(checked.canonicalCwd);
+        }
+        return normalizeWorkshopWorkspacePath(pathOps.resolve(p));
+      };
       const registryList = listRegistryWorkspaces();
       const byId = rawWsId ? registryList.find(w => w && String(w.id ?? '') === rawWsId) : undefined;
       if (rawWsId && !rawCwd && !byId) return Object.freeze({ trusted: false as const });
+      let byIdCwd: string | undefined;
       if (byId) {
-        const byIdCwd = asNonEmptyString(byId.cwd ?? byId.path);
-        if (!byIdCwd || !isTrustedWorkshopWorkspaceCwd(byIdCwd)) return Object.freeze({ trusted: false as const });
-        if (rawCwd && normalizeWorkshopWorkspacePath(pathOps.resolve(rawCwd)) !== normalizeWorkshopWorkspacePath(pathOps.resolve(byIdCwd))) {
-          return Object.freeze({ trusted: false as const });
+        const extractedByIdCwd = extractWorkspaceEntryCwd(byId, ctx);
+        byIdCwd = extractedByIdCwd ?? (rawWsId ? knownWorkspaceIdToCwd.get(rawWsId) : undefined);
+        if (byIdCwd) {
+          if (!isTrustedWorkshopWorkspaceCwd(byIdCwd)) return Object.freeze({ trusted: false as const });
+          if (rawCwd && normForCompare(rawCwd) !== normForCompare(byIdCwd)) {
+            return Object.freeze({ trusted: false as const });
+          }
+          if (extractedByIdCwd && byId.id !== undefined) {
+            rememberWorkspaceIdCwd(byId.id, extractedByIdCwd);
+          }
+        } else {
+          // DSH 0.4.0-rc.1 entry without cwd/environment store: accept only if rawCwd is a trusted
+          // Workshop workspace AND the registry entry is either the default Workshop title or matches
+          // a bound trusted Workshop directory (fail closed otherwise).
+          if (!rawCwd) return Object.freeze({ trusted: false as const });
+          const byIdTitle = extractWorkspaceEntryTitle(byId);
+          const normRawCwd = normForCompare(rawCwd);
+          const matchingBound = foundation
+            .listWorkshopWorkspaces()
+            .find(b => normForCompare(b.workspacePath) === normRawCwd);
+          const titleMatchesDefault = byIdTitle === DEFAULT_WORKSHOP_WORKSPACE_TITLE;
+          const boundAllowsEntry =
+            Boolean(matchingBound) &&
+            (matchingBound!.mode === 'bound-repo' ||
+              !byIdTitle ||
+              byIdTitle === matchingBound!.label ||
+              byIdTitle === basename(matchingBound!.workspacePath));
+          if (!titleMatchesDefault && !boundAllowsEntry) {
+            return Object.freeze({ trusted: false as const });
+          }
         }
       }
-      const candidateCwd = rawCwd ?? asNonEmptyString(byId?.cwd ?? byId?.path);
+      const candidateCwd = rawCwd ?? byIdCwd;
       if (!candidateCwd || !isTrustedWorkshopWorkspaceCwd(candidateCwd)) {
         return Object.freeze({ trusted: false as const });
       }
@@ -2218,7 +2694,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const normCanonical = normalizeWorkshopWorkspacePath(canonicalCwd);
       const matchedWs =
         byId ??
-        registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normCanonical);
+        registryList.find(w => {
+          const wCwd = resolveRegistryWorkspaceCwd(w);
+          return Boolean(wCwd && normalizeWorkshopWorkspacePath(wCwd) === normCanonical);
+        });
+      if (matchedWs?.id !== undefined) {
+        rememberWorkspaceIdCwd(matchedWs.id, canonicalCwd);
+      }
       return Object.freeze({
         trusted: true as const,
         cwd: canonicalCwd,
@@ -2324,6 +2806,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
         const factsAfter = computeSubjectWorkflowRuntimeFacts(resolved.cwd, input.subject);
         const reconciled = reconcileLeanWorkflowState(nextPersisted, factsAfter);
+        supersedePendingApprovals(input.subject, 'workflow-rewound');
         return Object.freeze({
           ok: true as const,
           payload: Object.freeze({
@@ -2348,6 +2831,62 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
     };
 
+    const upsertWorkflowTarget = (
+      workspaceCwd: string,
+      target: Readonly<{
+        label: string;
+        platform?: string;
+        baseUrl?: string;
+        status: LeanWorkflowTargetStatus;
+      }>,
+      options?: Readonly<{ stage?: LeanWorkflowStage; note?: string; advanceOnly?: boolean }>
+    ): void => {
+      if (!workspaceCwd || !fsOps.existsSync(workspaceCwd)) return;
+      try {
+        const checked = canonicalizeExistingDirectoryCwd(workspaceCwd);
+        if (!checked.ok) return;
+        const canonicalCwd = checked.canonicalCwd;
+        const existing = readLeanWorkflowState(canonicalCwd);
+        const at = nowIso();
+        const cleanBaseUrl = sanitizeLeanBaseUrl(target.baseUrl);
+        const cleanLabel = scrubLeanField(target.label, 64) ?? extractNormalizedOriginHost(cleanBaseUrl) ?? 'target';
+        const cleanPlatform = scrubLeanField(target.platform, 64);
+        const cleanStatus = normalizeLeanTargetStatus(target.status);
+        const incomingItem: LeanWorkflowTarget = Object.freeze({
+          label: cleanLabel,
+          ...(cleanPlatform ? { platform: cleanPlatform } : {}),
+          ...(cleanBaseUrl ? { baseUrl: cleanBaseUrl } : {}),
+          status: cleanStatus
+        });
+        const mergedTargets = mergeLeanTargetsByOriginHost(
+          existing?.selectedTargets ?? [],
+          [incomingItem],
+          existing?.excludedTargets ?? []
+        );
+        const baseStage: LeanWorkflowStage = existing?.stage ?? 'S0_DISCOVER';
+        const requestedStage: LeanWorkflowStage = options?.stage ?? 'S1_PROBE';
+        const nextStage: LeanWorkflowStage =
+          options?.advanceOnly !== false
+            ? LEAN_STAGE_META[requestedStage].rank >= LEAN_STAGE_META[baseStage].rank
+              ? requestedStage
+              : baseStage
+            : requestedStage;
+        const noteText = scrubLeanField(options?.note, 160) ?? `Updated target ${cleanLabel} (${cleanStatus})`;
+        writeLeanWorkflowState(canonicalCwd, {
+          ...(existing ?? {}),
+          stage: nextStage,
+          updatedAt: at,
+          selectedTargets: mergedTargets,
+          excludedTargets: existing?.excludedTargets ?? [],
+          nextChoices: nextStage !== baseStage || !existing ? leanDefaultChoices(nextStage) : existing.nextChoices,
+          history: [...(existing?.history ?? []), { stage: nextStage, note: noteText, at }].slice(-MAX_WORKFLOW_HISTORY_ENTRIES)
+        });
+        notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+      } catch {
+        /* non-fatal workflow target checkpoint */
+      }
+    };
+
     const advanceWorkshopWorkflowOnInstall = (manifest: TrustedAssetPackageManifest, explicitWorkspaceCwd?: string): void => {
       const candidateCwds: string[] = [];
       if (explicitWorkspaceCwd && fsOps.existsSync(explicitWorkspaceCwd) && isTrustedWorkshopWorkspaceCwd(explicitWorkspaceCwd)) {
@@ -2364,7 +2903,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
       if (candidateCwds.length === 0) return;
       const at = nowIso();
-      const incomingTargets = manifest.topology.map(inst => {
+      const incomingTargets: LeanWorkflowTarget[] = manifest.topology.map(inst => {
         const baseUrl = sanitizeLeanBaseUrl(asRecord(inst.scopeConfig)?.baseUrl);
         return Object.freeze({
           label: inst.label || inst.sourceInstanceId,
@@ -2376,22 +2915,17 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       for (const wsCwd of candidateCwds) {
         try {
           const existing = readLeanWorkflowState(wsCwd);
-          const mergedByKey = new Map<string, any>();
-          for (const t of existing?.selectedTargets ?? []) mergedByKey.set(t.label.toLowerCase(), t);
-          for (const t of incomingTargets) {
-            const prev = mergedByKey.get(t.label.toLowerCase());
-            mergedByKey.set(t.label.toLowerCase(), {
-              ...t,
-              ...(prev?.baseUrl && !t.baseUrl ? { baseUrl: prev.baseUrl } : {}),
-              status: prev?.status === 'probed' ? 'probed' : 'selected'
-            });
-          }
+          const mergedTargets = mergeLeanTargetsByOriginHost(
+            existing?.selectedTargets ?? [],
+            incomingTargets,
+            existing?.excludedTargets ?? []
+          );
           writeLeanWorkflowState(wsCwd, {
             ...(existing ?? {}),
             stage: 'S5_MEMBER_VERIFY',
             updatedAt: at,
             rewound: false,
-            selectedTargets: [...mergedByKey.values()],
+            selectedTargets: mergedTargets,
             excludedTargets: existing?.excludedTargets ?? [],
             nextChoices: leanDefaultChoices('S5_MEMBER_VERIFY'),
             history: [
@@ -2425,6 +2959,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       businessContext.leaveSpace(subject);
       syncRunner.clearSubjectSourceSyncState(subject);
       clearSubjectCookies(subject);
+      clearSubjectCandidateProbeCredentials(subject);
+      supersedePendingApprovals(subject, 'revoked');
     };
     const leaveSpaceSync = (subject = activeSubject) => { leaveSpaceBase(subject); lifecycle.purgeSubjectBrowserProfileSync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
     const leaveSpaceAsync = async (subject = activeSubject) => { leaveSpaceBase(subject); await lifecycle.purgeSubjectBrowserProfileAsync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
@@ -2833,6 +3369,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
 
       lifecycle.deleteStagedSetupCandidate(digest);
+      seedCandidateProbeCredentialsForManifest(manifest, targetSubject);
       advanceWorkshopWorkflowOnInstall(manifest);
       await syncRunner.detectLocalAuthForSubject(targetSubject, { apply: true, overwrite: false });
       syncRunner.ensureAutoBackgroundSync(targetSubject, { runNow: true, force: true });
@@ -2952,6 +3489,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           }
           lifecycle.archiveApprovedManifest(manifest, { approvedDigest: installed.value.installed.digest, approvedBy, approvedAt }, lifecycle.latestValidationReportByDigest.get(installed.value.installed.digest));
           const rebindResult = await lifecycle.rebindInstalledPackagesAsync();
+          seedCandidateProbeCredentialsForManifest(manifest, subject);
           advanceWorkshopWorkflowOnInstall(manifest);
           syncRunner.ensureAutoBackgroundSync(activeSubject, { runNow: false });
           notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
@@ -3005,7 +3543,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           if (!del.ok) return { ok: false as const, error: del.error };
           notifyBridge(Object.freeze({ kind: 'layers-changed', subject })); return ok(del.value);
         }
-        case 'preview-candidate': { const mp = asNonEmptyString(payload.manifestPath); return mp ? lifecycle.previewCandidateManifest(mp, subject) : err('invalid-data', 'Missing manifestPath'); }
+        case 'preview-candidate': { const mp = asNonEmptyString(payload.manifestPath); return mp ? previewCandidateManifestWithSupersede(mp, subject) : err('invalid-data', 'Missing manifestPath'); }
         case 'renew-cookie': { const sid = asNonEmptyString(payload.sourceInstanceId); return sid ? syncRunner.renewAuthBCookieForSource({ subject, sourceInstanceId: sid, ...(asNonEmptyString(payload.url) ? { url: asNonEmptyString(payload.url) } : {}), ...(asNonEmptyString(payload.loginUrl) ? { loginUrl: asNonEmptyString(payload.loginUrl) } : {}), headed: payload.headed === true }) : err('invalid-data', 'Missing sourceInstanceId'); }
         case 'set-sync-schedule': return ok(syncRunner.updateSyncSchedule(typeof payload.intervalSec === 'number' ? payload.intervalSec : Number(payload.intervalSec ?? 0), { explicit: true }));
         case 'plan-update': {
@@ -3027,8 +3565,124 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
     }
 
+    const previewCandidateManifestWithSupersede: typeof lifecycle.previewCandidateManifest = async (
+      manifestPath,
+      subject,
+      options
+    ) => {
+      supersedePendingApprovals(subject, 'new-candidate-preview');
+      return lifecycle.previewCandidateManifest(manifestPath, subject, options);
+    };
+
+    const fetchCandidateSourceGet = async (
+      req: Readonly<{ url: string; platformHint?: string; useStoredCredential?: boolean; timeoutMs?: number }>
+    ): Promise<Readonly<{
+      ok: boolean;
+      status: number;
+      contentType: string;
+      bodyText: string;
+      finalUrl: string;
+      headers: Readonly<Record<string, string>>;
+      usedCredential: boolean;
+      hasStoredCredential: boolean;
+      redirectedCrossHost?: boolean;
+      error?: string;
+    }>> => {
+      let currentUrl: URL;
+      try {
+        currentUrl = new URL(req.url);
+      } catch {
+        return Object.freeze({ ok: false, status: 0, contentType: '', bodyText: '', finalUrl: req.url, headers: Object.freeze({}), usedCredential: false, hasStoredCredential: false, error: 'Invalid URL' });
+      }
+      if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+        return Object.freeze({ ok: false, status: 0, contentType: '', bodyText: '', finalUrl: currentUrl.href, headers: Object.freeze({}), usedCredential: false, hasStoredCredential: false, error: 'Only http/https URLs are permitted' });
+      }
+      const originHost = currentUrl.host.toLowerCase();
+      const stored = findCandidateProbeCredential(activeSubject, originHost);
+      const hasStoredCredential = Boolean(stored);
+      const useCred = req.useStoredCredential !== false && Boolean(stored);
+      const timeoutMs = Math.min(6_000, Math.max(500, typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) ? req.timeoutMs : 6_000));
+      const headers: Record<string, string> = { Accept: 'application/json, text/calendar, text/plain, text/html;q=0.8, */*;q=0.5' };
+      if (useCred && stored) {
+        const hint = (req.platformHint && req.platformHint !== 'auto' ? req.platformHint : stored.platformHint).toLowerCase();
+        if (stored.authMode === 'basic' || ((hint === 'jenkins' || hint === 'confluence') && stored.secretValue.includes(':'))) {
+          headers.Authorization = `Basic ${Buffer.from(stored.secretValue, 'utf8').toString('base64')}`;
+        } else if (stored.authMode === 'bearer' || hint === 'mattermost' || hint === 'github') {
+          headers.Authorization = `Bearer ${stored.secretValue}`;
+        } else if (hint === 'gitlab') {
+          headers['PRIVATE-TOKEN'] = stored.secretValue;
+        } else {
+          headers.Authorization = `Bearer ${stored.secretValue}`;
+          headers['PRIVATE-TOKEN'] = stored.secretValue;
+        }
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      try {
+        let target = currentUrl;
+        let response: Response | undefined;
+        let redirectedCrossHost = false;
+        for (let hop = 0; hop < 3; hop += 1) {
+          response = await fetch(target.toString(), { method: 'GET', headers, redirect: 'manual', signal: controller.signal });
+          if (response.status >= 300 && response.status < 400) {
+            const loc = response.headers.get('location');
+            if (!loc) break;
+            const nextUrl = new URL(loc, target);
+            if (nextUrl.host.toLowerCase() !== originHost) {
+              redirectedCrossHost = true;
+              break;
+            }
+            target = nextUrl;
+            continue;
+          }
+          break;
+        }
+        if (!response) {
+          return Object.freeze({ ok: false, status: 0, contentType: '', bodyText: '', finalUrl: target.origin + target.pathname, headers: Object.freeze({}), usedCredential: useCred, hasStoredCredential, error: 'No HTTP response' });
+        }
+        const diagHeaders: Record<string, string> = {};
+        for (const hName of ['content-type', 'x-jenkins', 'x-gitlab-meta', 'x-confluence-request-time', 'x-version-id', 'www-authenticate', 'server', 'location']) {
+          const val = response.headers.get(hName);
+          if (val) diagHeaders[hName] = hName === 'location' ? (sanitizeLeanBaseUrl(val) ?? val.split('?')[0] ?? '') : scrubSecretText(val).slice(0, 200);
+        }
+        let bodyText = '';
+        try {
+          bodyText = (await response.text()).slice(0, 128 * 1024);
+        } catch {
+          bodyText = '';
+        }
+        return Object.freeze({
+          ok: response.ok,
+          status: response.status,
+          contentType: diagHeaders['content-type'] ?? '',
+          bodyText,
+          finalUrl: sanitizeLeanBaseUrl(target.toString()) ?? `${target.origin}${target.pathname}`,
+          headers: Object.freeze(diagHeaders),
+          usedCredential: useCred,
+          hasStoredCredential,
+          ...(redirectedCrossHost ? { redirectedCrossHost: true } : {})
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return Object.freeze({
+          ok: false,
+          status: 0,
+          contentType: '',
+          bodyText: '',
+          finalUrl: sanitizeLeanBaseUrl(currentUrl.toString()) ?? `${currentUrl.origin}${currentUrl.pathname}`,
+          headers: Object.freeze({}),
+          usedCredential: useCred,
+          hasStoredCredential,
+          error: scrubSecretText(msg).slice(0, 200)
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     registerEnterpriseHttpRoutes(ctx, {
-      foundation, businessContext, lifecycle, syncRunner, topologyBySource, artifactOutputDir, fsOps, pathOps,
+      foundation, businessContext, lifecycle: { ...lifecycle, previewCandidateManifest: previewCandidateManifestWithSupersede }, syncRunner, topologyBySource, artifactOutputDir, fsOps, pathOps,
       getDefaultSubject: () => activeSubject, setDefaultSubject: s => { activeSubject = s; },
       addKnownSubject: s => { knownSubjects.add(s); }, listAvailableSubjects, getActiveGrant,
       isWorkshopActive: () => workshopPluginActive,
@@ -3040,12 +3694,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       handleOperatorCommand, leaveSpaceAsync, applyStagedSetupCandidate,
       listWorkshopWorkspacesPayload, openWorkshopWorkspace, bindWorkshopWorkspace,
       getCapabilitiesWorkshopWorkflow, getWorkshopWorkflowPayload, mutateWorkshopWorkflowPayload,
-      onAdapterApprovedAndInstalled: ({ manifest: approvedManifest, workspaceCwd }) => {
+      onAdapterApprovedAndInstalled: ({ manifest: approvedManifest, workspaceCwd, subject: approvedSubject }) => {
+        seedCandidateProbeCredentialsForManifest(approvedManifest, approvedSubject);
         advanceWorkshopWorkflowOnInstall(approvedManifest, workspaceCwd);
       },
       listPersonalLayersForSubject, previewPersonalLayerForSubject, savePersonalLayerForSubject, deletePersonalLayerForSubject,
       buildViewerIdentityPayload, setViewerIdentityForSubject, recoverNetworkForSubject,
-      submitEverydayFeedbackReport, resetLocalDataForSubject,
+      submitEverydayFeedbackReport, resetLocalDataForSubject, storeCandidateProbeCredential,
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
@@ -3181,6 +3836,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       for (const c of activeControllers) { try { c.abort(); } catch (e) { void e; } }
       activeControllers.clear();
       capturedCookiesByHost.clear();
+      candidateProbeCredentials.clear();
+      knownWorkspaceIdToCwd.clear();
+      supersedePendingApprovals(activeSubject, 'host-closed');
       foundation.close();
     }
 
@@ -3327,6 +3985,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             },
             getCustomModulesSourceByDigest: (d: string) => lifecycle.customModulesSourceByDigest.get(d),
             requestInlineApproval: (reg: any) => {
+              supersedePendingApprovals(activeSubject, 'superseded');
               const approvalId = `appr-${globalThis.crypto.randomUUID()}`;
               const reqPayload: ApprovalRequestPayload = Object.freeze({
                 type: 'approval-request', approvalId, packageId: reg.manifest.packageId, packageVersion: reg.manifest.packageVersion,
@@ -3334,7 +3993,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                 standardsCount: reg.manifest.standards.length, customModulesCount: reg.manifest.customModules?.length ?? 0,
                 limitations: Object.freeze([...(reg.validationReport?.limitations ?? [])])
               });
-              const timer = setTimeout(() => { if (pendingApprovalRequests.delete(approvalId)) notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved: false })); }, 300_000);
+              const timer = setTimeout(() => { if (pendingApprovalRequests.delete(approvalId)) notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved: false, decision: 'expired' as const })); }, 300_000);
               if (typeof timer.unref === 'function') timer.unref();
               pendingApprovalRequests.set(approvalId, {
                 request: reqPayload, manifest: reg.manifest,
@@ -3346,6 +4005,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               notifyBridge(Object.freeze({ kind: 'approval-request', subject: activeSubject, request: reqPayload }));
               return approvalId;
             },
+            emitCredentialPrompt: emitCandidateCredentialPrompt,
+            hasCandidateProbeCredential: (host: string) => Boolean(findCandidateProbeCredential(activeSubject, host)),
+            fetchCandidateSourceGet,
+            upsertWorkflowTarget,
             runBrowserProbe: async (input: any) => {
               if (deps.probePortal) return deps.probePortal(input);
               if (!extension.cdpExplorer) throw new Error('Workshop CDP explorer is not loaded');
@@ -3356,7 +4019,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             },
             onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { capturedCookiesByHost.set(cookieKey(activeSubject, host), c); },
             hasLocalCookieForHost: (host: string) => capturedCookiesByHost.has(cookieKey(activeSubject, host)),
-            previewCandidateManifest: lifecycle.previewCandidateManifest,
+            previewCandidateManifest: previewCandidateManifestWithSupersede,
             layerOps: {
               upsertPersonalLayer: (s: string, e: string, g: string, spec: CustomLayerSpec) => foundation.upsertPersonalLayer(s, e, g, spec),
               deletePersonalLayer: (s: string, e: string, g: string, lid: string) => foundation.deletePersonalLayer(s, e, g, lid),
@@ -3379,7 +4042,16 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               }
             },
             getWorkflowFacts: (wsCwd: string) => computeSubjectWorkflowRuntimeFacts(wsCwd, activeSubject),
-            onWorkflowChanged: () => {
+            onWorkflowChanged: (_wsCwd: string, workflow: any, meta?: Readonly<{ action?: string }>) => {
+              if (
+                meta?.action === 'rewind' ||
+                meta?.action === 'reset' ||
+                workflow?.stage === 'S0_DISCOVER' ||
+                workflow?.stage === 'S1_PROBE' ||
+                workflow?.stage === 'S2_AUTHOR'
+              ) {
+                supersedePendingApprovals(activeSubject, 'workflow-rewound');
+              }
               notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
             },
             ...(shouldRegisterNativeCommandTool

@@ -68,6 +68,8 @@ import {
 export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
 export const workshopWorkflowTool = 'worknerve_workshop_workflow';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
+export const workshopProbeSourceTool = 'worknerve_workshop_probe_source';
+export const workshopRequestProbeCredentialTool = 'worknerve_workshop_request_probe_credential';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
 export const workshopProbeBrowserTool = 'worknerve_workshop_probe_browser';
 export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
@@ -79,6 +81,8 @@ export const workshopEvolveTool = 'worknerve_workshop_evolve';
 export const WORKSHOP_TOOL_NAMES = Object.freeze([
   workshopWorkflowTool,
   workshopDiscoverTool,
+  workshopProbeSourceTool,
+  workshopRequestProbeCredentialTool,
   workshopProbePortalTool,
   workshopProbeBrowserTool,
   workshopAssembleAdapterTool,
@@ -203,6 +207,45 @@ export type WorkshopToolsDeps = Readonly<{
   }>) => void;
   getCustomModulesSourceByDigest?: (digest: string) => Readonly<Record<string, string>> | undefined;
   requestInlineApproval?: (registration: WorkshopInlineApprovalRegistration) => string;
+  emitCredentialPrompt?: (input: Readonly<{
+    isCandidateProbe: true;
+    promptId?: string;
+    sourceInstanceId: string;
+    originHost: string;
+    label: string;
+    authMode: 'token' | 'basic' | 'bearer';
+    platformHint: string;
+    placeholder?: string;
+    reason?: string;
+  }>) => Readonly<{ promptId: string; originHost: string }>;
+  hasCandidateProbeCredential?: (originHost: string) => boolean;
+  fetchCandidateSourceGet?: (req: Readonly<{
+    url: string;
+    platformHint?: string;
+    useStoredCredential?: boolean;
+    timeoutMs?: number;
+  }>) => Promise<Readonly<{
+    ok: boolean;
+    status: number;
+    contentType: string;
+    bodyText: string;
+    finalUrl: string;
+    headers: Readonly<Record<string, string>>;
+    usedCredential: boolean;
+    hasStoredCredential: boolean;
+    redirectedCrossHost?: boolean;
+    error?: string;
+  }>>;
+  upsertWorkflowTarget?: (
+    workspaceCwd: string,
+    target: Readonly<{
+      label: string;
+      platform?: string;
+      baseUrl?: string;
+      status: 'selected' | 'auth-required' | 'probed' | 'excluded';
+    }>,
+    options?: Readonly<{ stage?: string; note?: string; advanceOnly?: boolean }>
+  ) => void;
   runBrowserProbe?: (input: WorkshopPortalProbeInput) => Promise<Readonly<Record<string, unknown>>>;
   onLocalCookieCaptured?: (host: string, cookie: CdpCapturedHostCookies) => void;
   hasLocalCookieForHost?: (host: string) => boolean;
@@ -258,7 +301,11 @@ export type WorkshopToolsDeps = Readonly<{
   assertWorkspaceAllowed?: (exec: any) => WorkshopWorkspaceGuardResult;
   defaultWorkshopCwd?: string;
   getWorkflowFacts?: (workspaceCwd: string) => WorkshopWorkflowFacts;
-  onWorkflowChanged?: (workspaceCwd: string, workflow: ReconciledWorkshopWorkflowState) => void;
+  onWorkflowChanged?: (
+    workspaceCwd: string,
+    workflow: ReconciledWorkshopWorkflowState,
+    meta?: Readonly<{ action?: string }>
+  ) => void;
 }>;
 
 export type DshWorkshopToolDefinition = Readonly<{
@@ -417,10 +464,64 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         hasManifestOnDisk: facts.hasManifestOnDisk
       });
       const reconciled = reconcileWorkshopWorkflowState(persisted, readWorkflowFactsForCwd(cwd));
-      deps.onWorkflowChanged?.(cwd, reconciled);
+      deps.onWorkflowChanged?.(cwd, reconciled, { action: mutation.action });
     } catch {
       /* auto-checkpoint is non-fatal if synthetic test workspace is read-only */
     }
+  };
+
+  const upsertTargetCheckpoint = (
+    target: Readonly<{
+      label: string;
+      platform?: string;
+      baseUrl?: string;
+      status: 'selected' | 'auth-required' | 'probed' | 'excluded';
+    }>,
+    note: string
+  ): void => {
+    const cwd = resolveActiveWorkflowCwd();
+    if (!cwd || !existsSync(cwd)) return;
+    if (deps.upsertWorkflowTarget) {
+      deps.upsertWorkflowTarget(cwd, target, { stage: 'S1_PROBE', advanceOnly: true, note });
+      return;
+    }
+    autoCheckpointWorkflow({
+      action: 'update',
+      stage: 'S1_PROBE',
+      advanceOnly: true,
+      mergeTargets: true,
+      selectedTargets: [
+        {
+          label: target.label,
+          ...(target.platform ? { platform: target.platform } : {}),
+          ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
+          status: target.status === 'auth-required' ? 'selected' : target.status
+        }
+      ],
+      note
+    });
+  };
+
+  const didBrowserProbeObserveBusinessData = (summary: Readonly<Record<string, unknown>>): boolean => {
+    if (summary.ok === false) return false;
+    if (summary.loginRequired === true || summary.detectedLoginForm === true || summary.authRequired === true) {
+      return false;
+    }
+    const candOps = Array.isArray(summary.candidateOperations) ? summary.candidateOperations.length : 0;
+    const l1Count =
+      typeof summary.l1Probes === 'number'
+        ? summary.l1Probes
+        : Array.isArray(summary.l1ProbedEndpoints)
+          ? summary.l1ProbedEndpoints.length
+          : 0;
+    const l0List = Array.isArray(summary.l0ObservedRequests) ? summary.l0ObservedRequests : [];
+    const l0HasData = l0List.some(r => {
+      const rec = asRecord(r);
+      const st = typeof rec?.status === 'number' ? rec.status : 0;
+      const keys = Array.isArray(rec?.sampleKeys) ? rec.sampleKeys.length : 0;
+      return st >= 200 && st < 300 && (rec?.isQueryLike === true || keys > 0);
+    });
+    return candOps > 0 || l1Count > 0 || l0HasData;
   };
 
   // 0. `worknerve_workshop_workflow`
@@ -451,7 +552,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
               label: { type: 'string' },
               platform: { type: 'string' },
               baseUrl: { type: 'string' },
-              status: { type: 'string', enum: ['selected', 'probed', 'excluded'] }
+              status: { type: 'string', enum: ['selected', 'auth-required', 'probed', 'excluded'] }
             },
             required: ['label'],
             additionalProperties: false
@@ -614,7 +715,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         });
 
         const reconciled = reconcileWorkshopWorkflowState(persisted, readWorkflowFactsForCwd(cwd));
-        deps.onWorkflowChanged?.(cwd, reconciled);
+        deps.onWorkflowChanged?.(cwd, reconciled, { action });
         recordMetric(workshopWorkflowTool, startedAt, true, `${action} -> ${reconciled.stage}`);
         return JSON.stringify({
           ok: true,
@@ -661,8 +762,12 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
       const payload = {
         sdkVersion: ADAPTER_SDK_VERSION,
         protocolVersion: '1.0.0-rc.2',
+        assumeNothing: true,
+        guidance:
+          '不要向用户预设或罗列要接入哪些平台；直接询问用户第一个想接入的平台网址，拿到地址后立刻进入认证/登录。',
         starterBaseTemplate: BASE_ENTERPRISE_ADAPTER_TEMPLATE,
         currentInstalledAdapter: deps.getInstalledAdapterDetails(),
+        internalSupportedPlugins: plugins,
         plugins,
         sdkEnums: {
           entityKinds: WORKSHOP_ENTITY_KIND_ENUM,
@@ -724,6 +829,602 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     }
   });
 
+  const defaultAuthModeForPlatform = (platform: string): 'token' | 'basic' | 'bearer' => {
+    if (platform === 'jenkins') return 'basic';
+    if (platform === 'github' || platform === 'mattermost') return 'bearer';
+    return 'token';
+  };
+
+  const defaultPlaceholderForPlatform = (platform: string, authMode: string): string => {
+    if (platform === 'gitlab') return 'GitLab 只读 PAT（glpat-...，需 read_api 权限）';
+    if (platform === 'jenkins' || authMode === 'basic') return '格式：用户名:API Token（仅需只读权限）';
+    if (platform === 'github') return 'GitHub 只读 PAT（ghp_... / github_pat_...）';
+    if (platform === 'confluence') return 'Confluence 只读 API Token 或 用户名:Token';
+    if (platform === 'mattermost') return 'Mattermost 只读 Personal Access Token';
+    return '请输入平台只读 Access Token（仅存本机隔离凭据库）';
+  };
+
+  const normalizeOriginHostArg = (raw: string | undefined): string | undefined => {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed || /\s/.test(trimmed)) return undefined;
+    try {
+      const u = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+      return u.host.toLowerCase();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const parseIcalSummary = (icsText: string) => {
+    const lines = icsText.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
+    const sampleEvents: Array<Readonly<{ summary: string; dtstart?: string; dtend?: string }>> = [];
+    let eventCount = 0;
+    let inEvent = false;
+    let summary = '';
+    let dtstart: string | undefined;
+    let dtend: string | undefined;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed === 'BEGIN:VEVENT') {
+        inEvent = true;
+        eventCount += 1;
+        summary = '';
+        dtstart = undefined;
+        dtend = undefined;
+      } else if (trimmed === 'END:VEVENT' && inEvent) {
+        inEvent = false;
+        if (sampleEvents.length < 15) {
+          sampleEvents.push(Object.freeze({
+            summary: summary || '(untitled event)',
+            ...(dtstart ? { dtstart } : {}),
+            ...(dtend ? { dtend } : {})
+          }));
+        }
+      } else if (inEvent) {
+        if (trimmed.startsWith('SUMMARY')) {
+          const idx = trimmed.indexOf(':');
+          if (idx > 0) summary = trimmed.slice(idx + 1).trim().slice(0, 120);
+        } else if (trimmed.startsWith('DTSTART')) {
+          const idx = trimmed.indexOf(':');
+          if (idx > 0) dtstart = trimmed.slice(idx + 1).trim().slice(0, 40);
+        } else if (trimmed.startsWith('DTEND')) {
+          const idx = trimmed.indexOf(':');
+          if (idx > 0) dtend = trimmed.slice(idx + 1).trim().slice(0, 40);
+        }
+      }
+    }
+    return Object.freeze({ eventCount, sampleEvents: Object.freeze(sampleEvents) });
+  };
+
+  const tryParseJson = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const fallbackReadOnlyGet = async (
+    url: string,
+    timeoutMs = 6_000
+  ): Promise<Readonly<{
+    ok: boolean;
+    status: number;
+    contentType: string;
+    bodyText: string;
+    finalUrl: string;
+    headers: Readonly<Record<string, string>>;
+    usedCredential: boolean;
+    hasStoredCredential: boolean;
+    redirectedCrossHost?: boolean;
+    error?: string;
+  }>> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(6_000, timeoutMs));
+    if (typeof timer.unref === 'function') timer.unref();
+    try {
+      const res = await fetch(url, { method: 'GET', redirect: 'manual', signal: controller.signal });
+      const headers: Record<string, string> = {};
+      for (const h of ['content-type', 'x-jenkins', 'x-gitlab-meta', 'x-confluence-request-time', 'x-version-id', 'www-authenticate', 'server', 'location']) {
+        const val = res.headers.get(h);
+        if (val) headers[h] = val.slice(0, 200);
+      }
+      const bodyText = (await res.text().catch(() => '')).slice(0, 128 * 1024);
+      return Object.freeze({
+        ok: res.ok,
+        status: res.status,
+        contentType: headers['content-type'] ?? '',
+        bodyText,
+        finalUrl: sanitizeWorkflowBaseUrl(url) ?? url,
+        headers: Object.freeze(headers),
+        usedCredential: false,
+        hasStoredCredential: false
+      });
+    } catch (err) {
+      return Object.freeze({
+        ok: false,
+        status: 0,
+        contentType: '',
+        bodyText: '',
+        finalUrl: sanitizeWorkflowBaseUrl(url) ?? url,
+        headers: Object.freeze({}),
+        usedCredential: false,
+        hasStoredCredential: false,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // 1b. `worknerve_workshop_request_probe_credential`
+  const requestProbeCredentialDef: DshWorkshopToolDefinition = Object.freeze({
+    name: workshopRequestProbeCredentialTool,
+    host: 'independent',
+    description:
+      'Immediately open a native zero-echo masked credential card in DSH during Stage A probing (even before any Adapter is installed) when a platform URL returns 401/403. Credentials are stored strictly in host memory/SQLite and NEVER enter chat or LLM context.',
+    parameters: {
+      type: 'object',
+      properties: {
+        originHost: { type: 'string', description: 'Target platform host[:port] or URL (e.g. gitlab.corp.internal or 127.0.0.1:8080).' },
+        label: { type: 'string', description: 'Human-readable platform name shown on the masked credential card.' },
+        platformHint: {
+          type: 'string',
+          enum: ['gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal', 'unknown'],
+          description: 'Detected or hinted platform type.'
+        },
+        authMode: {
+          type: 'string',
+          enum: ['token', 'basic', 'bearer'],
+          description: 'Suggested credential mode (defaults to basic for Jenkins, bearer for GitHub/Mattermost, token otherwise).'
+        },
+        placeholder: { type: 'string', description: 'Optional masked input placeholder text.' },
+        reason: { type: 'string', description: 'Short reason shown to the user on the credential card.' }
+      },
+      required: ['originHost'],
+      additionalProperties: false
+    },
+    output: {
+      schema: { type: 'string' },
+      render: renderStringToolOutput
+    },
+    async execute(args: unknown) {
+      const startedAt = Date.now();
+      const rec = asRecord(args);
+      const rawHost = asNonEmptyString(rec?.originHost);
+      const originHost = normalizeOriginHostArg(rawHost);
+      if (!originHost) {
+        recordMetric(workshopRequestProbeCredentialTool, startedAt, false, 'invalid originHost');
+        return JSON.stringify({ ok: false, error: 'Valid originHost (host[:port] or http(s) URL) is required' });
+      }
+      const platformHint = asNonEmptyString(rec?.platformHint) ?? 'unknown';
+      const rawAuth = asNonEmptyString(rec?.authMode);
+      const authMode: 'token' | 'basic' | 'bearer' =
+        rawAuth === 'basic' || rawAuth === 'bearer' || rawAuth === 'token'
+          ? rawAuth
+          : defaultAuthModeForPlatform(platformHint);
+      const label = asNonEmptyString(rec?.label) ?? originHost;
+      const placeholder = asNonEmptyString(rec?.placeholder) ?? defaultPlaceholderForPlatform(platformHint, authMode);
+      const reason =
+        asNonEmptyString(rec?.reason) ??
+        `需要只读凭据以自动发现 ${label} 可访问的项目、任务或空间（凭据仅存本机，不进入聊天记录）`;
+      const promptId = `cand-cred-${globalThis.crypto.randomUUID()}`;
+      const emitted = deps.emitCredentialPrompt
+        ? deps.emitCredentialPrompt({
+            isCandidateProbe: true,
+            promptId,
+            sourceInstanceId: `candidate:${originHost}`,
+            originHost,
+            label,
+            authMode,
+            platformHint,
+            placeholder,
+            reason
+          })
+        : Object.freeze({ promptId, originHost });
+
+      upsertTargetCheckpoint(
+        {
+          label,
+          ...(platformHint !== 'unknown' ? { platform: platformHint } : {}),
+          ...(rawHost && /^https?:\/\//i.test(rawHost) && sanitizeWorkflowBaseUrl(rawHost)
+            ? { baseUrl: sanitizeWorkflowBaseUrl(rawHost)! }
+            : { baseUrl: `https://${originHost}` }),
+          status: 'auth-required'
+        },
+        `Requested masked probe credential for ${originHost}`
+      );
+      recordMetric(workshopRequestProbeCredentialTool, startedAt, true, `${platformHint}:${originHost}`);
+      return JSON.stringify({
+        ok: true,
+        status: 'awaiting-user-credential',
+        promptId: emitted.promptId,
+        originHost: emitted.originHost,
+        nextStepNote:
+          '已在界面弹出安全掩码凭据卡，请等待用户输入；严禁让用户在聊天里粘贴 Token 或去终端设环境变量。'
+      });
+    }
+  });
+
+  // 1c. `worknerve_workshop_probe_source`
+  const probeSourceDef: DshWorkshopToolDefinition = Object.freeze({
+    name: workshopProbeSourceTool,
+    host: 'independent',
+    description:
+      'Unified strict GET read-only REST/API platform prober (6s timeout, zero-echo). Automatically attaches any saved Stage-A candidate probe credential for the target host, detects platform & 401/403 auth state, and discovers accessible GitLab projects, Jenkins jobs, Confluence spaces, Mattermost teams, GitHub repos, or iCal events.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Target platform URL (http:// or https://).' },
+        platformHint: {
+          type: 'string',
+          enum: ['auto', 'gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal'],
+          description: 'Optional platform hint (defaults to auto).'
+        },
+        label: { type: 'string', description: 'Optional human-readable target label.' }
+      },
+      required: ['url'],
+      additionalProperties: false
+    },
+    output: {
+      schema: { type: 'string' },
+      render: renderStringToolOutput
+    },
+    async execute(args: unknown) {
+      const startedAt = Date.now();
+      const rec = asRecord(args);
+      const rawUrl = asNonEmptyString(rec?.url);
+      if (!rawUrl) {
+        recordMetric(workshopProbeSourceTool, startedAt, false, 'missing url');
+        return JSON.stringify({ ok: false, error: 'url is required' });
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Invalid protocol');
+      } catch {
+        recordMetric(workshopProbeSourceTool, startedAt, false, 'invalid url');
+        return JSON.stringify({ ok: false, error: 'url must be a valid http:// or https:// URL' });
+      }
+
+      const origin = parsed.origin;
+      const originHost = parsed.host.toLowerCase();
+      const sanitizedUrl = sanitizeWorkflowBaseUrl(parsed.toString()) ?? origin;
+      const label = asNonEmptyString(rec?.label) ?? originHost;
+      const rawHint = asNonEmptyString(rec?.platformHint) ?? 'auto';
+      const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+      const hasStoredCred = deps.hasCandidateProbeCredential?.(originHost) ?? false;
+
+      const doGet = (targetUrl: string, hint: string) =>
+        deps.fetchCandidateSourceGet
+          ? deps.fetchCandidateSourceGet({ url: targetUrl, platformHint: hint, useStoredCredential: true, timeoutMs: 6_000 })
+          : fallbackReadOnlyGet(targetUrl, 6_000);
+
+      const inferFromUrl = (): string => {
+        if (rawHint !== 'auto') return rawHint;
+        const lower = `${originHost}${basePath}`.toLowerCase();
+        if (lower.endsWith('.ics') || /\/(?:ical|calendar)[^/]*\.ics$/.test(lower)) return 'ical';
+        if (lower.includes('gitlab')) return 'gitlab';
+        if (lower.includes('jenkins')) return 'jenkins';
+        if (parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'api.github.com' || lower.includes('github')) return 'github';
+        if (lower.includes('confluence') || lower.includes('/wiki')) return 'confluence';
+        if (lower.includes('mattermost')) return 'mattermost';
+        return 'auto';
+      };
+
+      const inferFromHttp = (res: Awaited<ReturnType<typeof doGet>>): string => {
+        if (res.contentType.toLowerCase().includes('text/calendar') || res.bodyText.includes('BEGIN:VCALENDAR')) return 'ical';
+        if (res.headers['x-jenkins']) return 'jenkins';
+        if (res.headers['x-gitlab-meta']) return 'gitlab';
+        if (res.headers['x-confluence-request-time']) return 'confluence';
+        if (res.headers['x-version-id'] && res.bodyText.toLowerCase().includes('mattermost')) return 'mattermost';
+        const sample = res.bodyText.slice(0, 4096).toLowerCase();
+        if (sample.includes('gitlab')) return 'gitlab';
+        if (sample.includes('jenkins')) return 'jenkins';
+        if (sample.includes('confluence')) return 'confluence';
+        if (sample.includes('mattermost')) return 'mattermost';
+        return 'unknown';
+      };
+
+      const returnAuthRequired = (platform: string, httpStatus: number, usedCred: boolean) => {
+        const detectedPlatform = platform === 'auto' ? 'unknown' : platform;
+        const suggestedAuthMode = defaultAuthModeForPlatform(detectedPlatform);
+        upsertTargetCheckpoint(
+          {
+            label,
+            ...(detectedPlatform !== 'unknown' ? { platform: detectedPlatform } : {}),
+            baseUrl: sanitizedUrl,
+            status: 'auth-required'
+          },
+          `Probe ${originHost} (${detectedPlatform}) returned HTTP ${httpStatus}; auth required`
+        );
+        recordMetric(workshopProbeSourceTool, startedAt, false, `${detectedPlatform}:${originHost} HTTP ${httpStatus}`);
+        return JSON.stringify({
+          ok: false,
+          authRequired: true,
+          originHost,
+          detectedPlatform,
+          suggestedAuthMode,
+          httpStatus,
+          ...(usedCred ? { credentialRejected: true } : {}),
+          nextAction:
+            '请立刻调用 worknerve_workshop_request_probe_credential 为用户弹出原位掩码凭据卡，不要先让用户手背项目路径或设置环境变量。'
+        });
+      };
+
+      let detected = inferFromUrl();
+      let rootRes: Awaited<ReturnType<typeof doGet>> | undefined;
+      if (detected === 'auto') {
+        rootRes = await doGet(parsed.toString(), 'auto');
+        if (rootRes.status === 0 && rootRes.error) {
+          recordMetric(workshopProbeSourceTool, startedAt, false, `unreachable ${originHost}`);
+          return JSON.stringify({ ok: false, unreachable: true, originHost, error: rootRes.error });
+        }
+        const fromHttp = inferFromHttp(rootRes);
+        if (fromHttp !== 'unknown') detected = fromHttp;
+      }
+
+      const probePlatform = async (platform: string): Promise<string | undefined> => {
+        if (platform === 'ical') {
+          const res = rootRes ?? (await doGet(parsed.toString(), 'ical'));
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('ical', res.status, res.usedCredential);
+          if (res.ok && (res.contentType.toLowerCase().includes('text/calendar') || res.bodyText.includes('BEGIN:VCALENDAR'))) {
+            const summary = parseIcalSummary(res.bodyText);
+            upsertTargetCheckpoint(
+              { label, platform: 'ical', baseUrl: sanitizedUrl, status: 'probed' },
+              `Probed iCal ${originHost} (${summary.eventCount} events)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `ical:${originHost} (${summary.eventCount} events)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'ical',
+              eventCount: summary.eventCount,
+              sampleEvents: summary.sampleEvents,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'gitlab') {
+          const verRes = await doGet(`${origin}/api/v4/version`, 'gitlab');
+          if (verRes.status === 401 || verRes.status === 403) {
+            return returnAuthRequired('gitlab', verRes.status, verRes.usedCredential);
+          }
+          const verJson = asRecord(tryParseJson(verRes.bodyText));
+          if (verRes.ok && verJson && typeof verJson.version === 'string') {
+            let projRes = await doGet(`${origin}/api/v4/projects?membership=true&per_page=20`, 'gitlab');
+            let projList = Array.isArray(tryParseJson(projRes.bodyText)) ? (tryParseJson(projRes.bodyText) as unknown[]) : [];
+            if (!projRes.ok || projList.length === 0) {
+              const pubRes = await doGet(`${origin}/api/v4/projects?per_page=20`, 'gitlab');
+              if (pubRes.ok) {
+                const pubJson = tryParseJson(pubRes.bodyText);
+                if (Array.isArray(pubJson)) {
+                  projRes = pubRes;
+                  projList = pubJson;
+                }
+              }
+            }
+            const discoveredProjects = projList
+              .map(p => asRecord(p))
+              .filter((p): p is Readonly<Record<string, unknown>> => Boolean(p && asNonEmptyString(p.path_with_namespace)))
+              .slice(0, 20)
+              .map(p => ({
+                pathWithNamespace: asNonEmptyString(p.path_with_namespace)!,
+                name: asNonEmptyString(p.name) ?? asNonEmptyString(p.path_with_namespace)!,
+                defaultBranch: asNonEmptyString(p.default_branch) ?? 'main'
+              }));
+            upsertTargetCheckpoint(
+              { label, platform: 'gitlab', baseUrl: origin, status: 'probed' },
+              `Probed GitLab ${originHost} v${verJson.version} (${discoveredProjects.length} projects)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `gitlab:${originHost} (${discoveredProjects.length} projects)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'gitlab',
+              serverVersion: verJson.version,
+              discoveredProjects,
+              usedStoredCredential: verRes.usedCredential || projRes.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'jenkins') {
+          const apiUrl = `${origin}${basePath}/api/json?tree=jobs[name,url,color]`;
+          const res = await doGet(apiUrl, 'jenkins');
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('jenkins', res.status, res.usedCredential);
+          const json = asRecord(tryParseJson(res.bodyText));
+          if (res.ok && json && Array.isArray(json.jobs)) {
+            const discoveredJobs = json.jobs
+              .map(j => asRecord(j))
+              .filter((j): j is Readonly<Record<string, unknown>> => Boolean(j && asNonEmptyString(j.name)))
+              .slice(0, 30)
+              .map(j => ({
+                name: asNonEmptyString(j.name)!,
+                color: asNonEmptyString(j.color) ?? 'notbuilt'
+              }));
+            upsertTargetCheckpoint(
+              { label, platform: 'jenkins', baseUrl: `${origin}${basePath}`, status: 'probed' },
+              `Probed Jenkins ${originHost} (${discoveredJobs.length} jobs)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `jenkins:${originHost} (${discoveredJobs.length} jobs)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'jenkins',
+              ...(res.headers['x-jenkins'] ? { serverVersion: res.headers['x-jenkins'] } : {}),
+              discoveredJobs,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'confluence') {
+          let res = await doGet(`${origin}${basePath}/rest/api/space?limit=20`, 'confluence');
+          if (res.status === 404 && !basePath.endsWith('/wiki')) {
+            res = await doGet(`${origin}/wiki/rest/api/space?limit=20`, 'confluence');
+          }
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('confluence', res.status, res.usedCredential);
+          const json = asRecord(tryParseJson(res.bodyText));
+          if (res.ok && json && Array.isArray(json.results)) {
+            const discoveredSpaces = json.results
+              .map(s => asRecord(s))
+              .filter((s): s is Readonly<Record<string, unknown>> => Boolean(s && asNonEmptyString(s.key)))
+              .slice(0, 20)
+              .map(s => ({
+                key: asNonEmptyString(s.key)!,
+                name: asNonEmptyString(s.name) ?? asNonEmptyString(s.key)!,
+                ...(asNonEmptyString(s.type) ? { type: asNonEmptyString(s.type)! } : {})
+              }));
+            upsertTargetCheckpoint(
+              { label, platform: 'confluence', baseUrl: `${origin}${basePath}`, status: 'probed' },
+              `Probed Confluence ${originHost} (${discoveredSpaces.length} spaces)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `confluence:${originHost} (${discoveredSpaces.length} spaces)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'confluence',
+              discoveredSpaces,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'mattermost') {
+          const res = await doGet(`${origin}/api/v4/users/me/teams`, 'mattermost');
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('mattermost', res.status, res.usedCredential);
+          const json = tryParseJson(res.bodyText);
+          if (res.ok && Array.isArray(json)) {
+            const discoveredTeams = json
+              .map(t => asRecord(t))
+              .filter((t): t is Readonly<Record<string, unknown>> => Boolean(t && asNonEmptyString(t.name)))
+              .slice(0, 20)
+              .map(t => ({
+                id: asNonEmptyString(t.id) ?? '',
+                name: asNonEmptyString(t.name)!,
+                displayName: asNonEmptyString(t.display_name) ?? asNonEmptyString(t.name)!
+              }));
+            upsertTargetCheckpoint(
+              { label, platform: 'mattermost', baseUrl: origin, status: 'probed' },
+              `Probed Mattermost ${originHost} (${discoveredTeams.length} teams)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `mattermost:${originHost} (${discoveredTeams.length} teams)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'mattermost',
+              discoveredTeams,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'github') {
+          const apiBase =
+            parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'api.github.com'
+              ? 'https://api.github.com'
+              : `${origin}/api/v3`;
+          const res = await doGet(`${apiBase}/user/repos?per_page=20&sort=updated`, 'github');
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('github', res.status, res.usedCredential);
+          const json = tryParseJson(res.bodyText);
+          if (res.ok && Array.isArray(json)) {
+            const discoveredRepos = json
+              .map(r => asRecord(r))
+              .filter((r): r is Readonly<Record<string, unknown>> => Boolean(r && asNonEmptyString(r.full_name)))
+              .slice(0, 20)
+              .map(r => ({
+                fullName: asNonEmptyString(r.full_name)!,
+                name: asNonEmptyString(r.name) ?? asNonEmptyString(r.full_name)!,
+                defaultBranch: asNonEmptyString(r.default_branch) ?? 'main'
+              }));
+            upsertTargetCheckpoint(
+              { label, platform: 'github', baseUrl: origin, status: 'probed' },
+              `Probed GitHub ${originHost} (${discoveredRepos.length} repos)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `github:${originHost} (${discoveredRepos.length} repos)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              originHost,
+              detectedPlatform: 'github',
+              discoveredRepos,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        return undefined;
+      };
+
+      if (detected !== 'auto' && detected !== 'portal') {
+        const direct = await probePlatform(detected);
+        if (direct) return direct;
+      }
+
+      if (detected === 'auto') {
+        for (const cand of ['gitlab', 'jenkins', 'confluence', 'mattermost'] as const) {
+          const hit = await probePlatform(cand);
+          if (hit) return hit;
+        }
+      }
+
+      const finalRes = rootRes ?? (await doGet(parsed.toString(), detected));
+      if (finalRes.status === 0 && finalRes.error) {
+        recordMetric(workshopProbeSourceTool, startedAt, false, `unreachable ${originHost}`);
+        return JSON.stringify({ ok: false, unreachable: true, originHost, error: finalRes.error });
+      }
+      if (finalRes.status === 401 || finalRes.status === 403) {
+        return returnAuthRequired(detected === 'auto' ? 'portal' : detected, finalRes.status, finalRes.usedCredential);
+      }
+
+      const looksLikeLogin =
+        finalRes.redirectedCrossHost === true ||
+        /login|signin|sso|auth/i.test(finalRes.headers.location ?? '') ||
+        /<input[^>]+type=["']?password["']?/i.test(finalRes.bodyText);
+      const fallbackPlatform = detected === 'auto' ? 'portal' : detected;
+      upsertTargetCheckpoint(
+        {
+          label,
+          platform: fallbackPlatform,
+          baseUrl: sanitizedUrl,
+          status: 'auth-required'
+        },
+        looksLikeLogin
+          ? `Detected login gate on ${originHost}; browser SSO or credential required`
+          : `Reached ${originHost} (HTTP ${finalRes.status}); no REST API auto-discovered`
+      );
+      recordMetric(workshopProbeSourceTool, startedAt, true, `${fallbackPlatform}:${originHost} HTTP ${finalRes.status}`);
+      return JSON.stringify({
+        ok: false,
+        authRequired: looksLikeLogin,
+        ...(looksLikeLogin ? { loginRequired: true } : {}),
+        originHost,
+        detectedPlatform: fallbackPlatform,
+        httpStatus: finalRes.status,
+        hasStoredCredential: hasStoredCred,
+        contentType: finalRes.contentType,
+        nextAction: looksLikeLogin
+          ? '检测到网页登录门禁，请告知用户并确认后使用 worknerve_workshop_probe_portal（浏览器登录探测），或若该平台支持 API Token 请调用 worknerve_workshop_request_probe_credential。'
+          : '未自动识别到标准 REST 平台接口；若为自建 Web 门户，请调用 worknerve_workshop_probe_portal 进行只读 L0/L1 探测。'
+      });
+    }
+  });
+
   // 2. `worknerve_workshop_probe_portal`
   const probePortalDef: DshWorkshopToolDefinition = Object.freeze({
     name: workshopProbePortalTool,
@@ -774,21 +1475,16 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           ...(rec?.headed === true ? { headed: true } : {})
         });
         const probeHost = String(summary.targetOriginHost ?? sanitizeWorkflowBaseUrl(url) ?? 'portal');
-        autoCheckpointWorkflow({
-          action: 'update',
-          stage: 'S1_PROBE',
-          advanceOnly: true,
-          mergeTargets: true,
-          selectedTargets: [
-            {
-              label: asNonEmptyString(rec?.label) ?? probeHost,
-              platform: 'portal',
-              ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
-              status: 'probed'
-            }
-          ],
-          note: `Probed portal ${probeHost}`
-        });
+        const observedData = didBrowserProbeObserveBusinessData(summary);
+        upsertTargetCheckpoint(
+          {
+            label: asNonEmptyString(rec?.label) ?? probeHost,
+            platform: 'portal',
+            ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
+            status: observedData ? 'probed' : 'auth-required'
+          },
+          observedData ? `Probed portal ${probeHost}` : `Portal ${probeHost} requires authentication`
+        );
         recordMetric(workshopProbePortalTool, startedAt, true, String(summary.targetOriginHost ?? url));
         return JSON.stringify(summary);
       } catch (error) {
@@ -838,21 +1534,16 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           headed: rec?.mode === 'headed-login'
         });
         const probeHost = String(summary.targetOriginHost ?? sanitizeWorkflowBaseUrl(url) ?? 'browser-target');
-        autoCheckpointWorkflow({
-          action: 'update',
-          stage: 'S1_PROBE',
-          advanceOnly: true,
-          mergeTargets: true,
-          selectedTargets: [
-            {
-              label: probeHost,
-              platform: 'browser-portal',
-              ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
-              status: 'probed'
-            }
-          ],
-          note: `Probed browser target ${probeHost}`
-        });
+        const observedData = didBrowserProbeObserveBusinessData(summary);
+        upsertTargetCheckpoint(
+          {
+            label: probeHost,
+            platform: 'portal',
+            ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
+            status: observedData ? 'probed' : 'auth-required'
+          },
+          observedData ? `Probed browser target ${probeHost}` : `Browser target ${probeHost} requires authentication`
+        );
         recordMetric(workshopProbeBrowserTool, startedAt, true, String(summary.targetOriginHost ?? url));
         return JSON.stringify(summary);
       } catch (error) {
@@ -1832,13 +2523,19 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             : (result.error.message ?? result.error.code)
         );
         return JSON.stringify(
-          result.ok && loadedL2.length > 0
+          result.ok
             ? {
                 ...result,
-                data: {
-                  ...result.data,
-                  hotLoadedL2PluginIds: loadedL2.map(item => item.pluginId)
-                }
+                nextStepNote:
+                  '候选包已校验完成但尚未安装；请展示预览摘要并等待用户人工审批，严禁在审批安装前调用 worknerve_connect_source。',
+                ...(loadedL2.length > 0
+                  ? {
+                      data: {
+                        ...result.data,
+                        hotLoadedL2PluginIds: loadedL2.map(item => item.pluginId)
+                      }
+                    }
+                  : {})
               }
             : result
         );
@@ -2386,6 +3083,8 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
   const tools: DshWorkshopToolDefinition[] = [
     workflowDef,
     discoverDef,
+    probeSourceDef,
+    requestProbeCredentialDef,
     probePortalDef,
     probeBrowserDef,
     assembleAdapterDef,

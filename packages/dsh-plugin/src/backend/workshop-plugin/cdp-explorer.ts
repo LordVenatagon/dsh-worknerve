@@ -7,11 +7,19 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectLocalBrowserExecutable } from '../enterprise-runtime/auth-b-login.ts';
+import {
+  buildWorkNerveAgentBannerScript,
+  detectLocalBrowserExecutable,
+  type WorkNerveAgentBannerOptions
+} from '../enterprise-runtime/auth-b-login.ts';
+
+export { buildWorkNerveAgentBannerScript, type WorkNerveAgentBannerOptions };
 
 export type CdpBrowserProbeOptions = Readonly<{
   url: string;
   mode: 'headless-explore' | 'headed-login';
+  label?: string;
+  postLoginUrl?: string;
   timeoutMs?: number;
   maxRequests?: number;
   allowedReadOnlyPaths?: readonly string[];
@@ -52,6 +60,12 @@ export type CdpBlockedMutation = Readonly<{
 
 export type CdpBrowserProbeResult = Readonly<{
   ok: boolean;
+  timedOut?: boolean;
+  browserClosed?: boolean;
+  detectedLoginForm?: boolean;
+  loginRequired?: boolean;
+  httpStatus?: number;
+  redirectLocation?: string;
   browserPath?: string;
   finalUrl?: string;
   pageTitle?: string;
@@ -106,8 +120,11 @@ type TrackedRequest = {
   method: string;
   url: string;
   sanitizedUrl: string;
+  resourceType?: string;
   status?: number;
   contentType?: string;
+  startedAt: number;
+  finishedAt?: number;
   finished: boolean;
   isQueryLike?: boolean;
   sampleKeys?: readonly string[];
@@ -195,6 +212,70 @@ const SECRET_KEY_NAMES = new Set([
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REQUESTS = 100;
 const DEFAULT_SESSION_COOKIE_TTL_MS = 8 * 60 * 60 * 1000;
+const POST_LOGIN_CAPTURE_DWELL_MS = 10_000;
+const POST_LOGIN_NETWORK_IDLE_MS = 2_000;
+const LOGIN_PAGE_URL_RE = /(?:login|signin|sign-in|sso|(?:^|[/?#&._-])o?auth2?(?:$|[/?#&._-])|authenticate)/i;
+
+const HEADLESS_LOGIN_DETECTED_HINT =
+  '检测到登录页或未认证状态（SSO/表单登录）；请先在对话中向用户说明将弹出带 [WorkNerve Agent] 标识条的只读浏览器窗口供其手动完成登录，待用户确认后再开启有头登录（headed=true / mode="headed-login"）。严禁自动填密或点击登录，严禁调用 pwsh、chrome-devtools 或 cua 访问目标系统。';
+
+const HEADED_LOGIN_TIMEOUT_HINT =
+  '有头登录窗口已超时关闭且未捕获登录态；请先向用户说明并询问是否重新打开，严禁静默重试或调用 cua/chrome-devtools/pwsh。';
+
+const HEADED_LOGIN_CLOSED_HINT =
+  '有头登录窗口已关闭且未捕获登录态；请先向用户说明并询问是否重新打开，严禁静默重试或调用 cua/chrome-devtools/pwsh。';
+
+function stripWorkNerveTitlePrefix(rawTitle: string): string {
+  return String(rawTitle || '').replace(/^\[WorkNerve Agent\]\s*/i, '');
+}
+
+function isLoginPageUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return LOGIN_PAGE_URL_RE.test(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+  } catch {
+    return LOGIN_PAGE_URL_RE.test(rawUrl);
+  }
+}
+
+function derivePortalOperationKeyFromPath(rawPath: string, fallbackIndex: number): string {
+  const tokens = splitRpcPathTokens(rawPath);
+  if (tokens.some(t => t === 'req' || t === 'reqs' || t === 'requirement' || t === 'requirements' || t === 'story' || t === 'stories' || t === 'demand' || t === 'demands')) {
+    return 'portal.req.query';
+  }
+  if (tokens.some(t => t === 'todo' || t === 'todos' || t === 'task' || t === 'tasks')) {
+    return 'portal.todo.list';
+  }
+  const meaningful = tokens
+    .filter(t => !['api', 'rest', 'rpc', 'v1', 'v2', 'v3', 'v4', 'portal', 'pms'].includes(t))
+    .map(t => t.replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+  if (meaningful.length >= 2) {
+    return `portal.${meaningful.slice(0, 2).join('.')}`;
+  }
+  if (meaningful.length === 1) {
+    return `portal.${meaningful[0]}.query`;
+  }
+  return `portal.query.${fallbackIndex}`;
+}
+
+function derivePortalPluginSlug(label: string | undefined, hostname: string): string {
+  const fromLabel = typeof label === 'string'
+    ? label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    : '';
+  if (fromLabel.length >= 2 && !['portal', 'http', 'https', 'localhost'].includes(fromLabel)) {
+    return fromLabel.slice(0, 24);
+  }
+  const lowerHost = hostname.trim().toLowerCase();
+  if (lowerHost && lowerHost !== '127.0.0.1' && lowerHost !== 'localhost' && !/^\d+\.\d+\.\d+\.\d+$/.test(lowerHost)) {
+    const hostSeg = (lowerHost.split('.')[0] ?? '').replace(/[^a-z0-9-]+/g, '').replace(/^-+|-+$/g, '');
+    if (hostSeg.length >= 2 && hostSeg !== 'portal' && hostSeg !== 'www') {
+      return hostSeg.slice(0, 24);
+    }
+  }
+  return 'custom';
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolvePromise => setTimeout(resolvePromise, ms));
@@ -772,6 +853,7 @@ export async function exploreTargetWithCdp(
   }
 
   const isHeadless = options.mode === 'headless-explore';
+  const launchHeadlessWindow = isHeadless || process.env.WORKNERVE_CDP_FORCE_HEADLESS === '1';
   const args = [
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
@@ -784,7 +866,7 @@ export async function exploreTargetWithCdp(
     '--disable-sync',
     '--metrics-recording-only',
     '--mute-audio',
-    ...(isHeadless ? ['--headless=new', '--disable-gpu'] : []),
+    ...(launchHeadlessWindow ? ['--headless=new', '--disable-gpu'] : []),
     'about:blank'
   ];
 
@@ -810,7 +892,7 @@ export async function exploreTargetWithCdp(
     child = spawn(browserPath, args, {
       env: browserEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: isHeadless
+      windowsHide: launchHeadlessWindow
     });
 
     const { port, browserWsUrl } = await waitForDevToolsEndpoint(child, userDataDir, deadlineMs);
@@ -820,6 +902,10 @@ export async function exploreTargetWithCdp(
     const trackedById = new Map<string, TrackedRequest>();
     const trackedOrder: TrackedRequest[] = [];
     const interceptedNetworkReqIds = new Set<string>();
+    let lastNetworkActivityAt = Date.now();
+    let mainDocumentHttpStatus: number | undefined;
+    let firstDocumentRedirectStatus: number | undefined;
+    let firstDocumentRedirectLocation: string | undefined;
 
     if (isHeadless) {
       cdp.on('Fetch.requestPaused', (params) => {
@@ -883,6 +969,25 @@ export async function exploreTargetWithCdp(
       if (!/^https?:\/\//i.test(req.url)) return;
       if (interceptedNetworkReqIds.has(requestId)) return;
 
+      lastNetworkActivityAt = Date.now();
+      const resourceType = typeof params.type === 'string' ? params.type : undefined;
+
+      const redirectRes = params.redirectResponse;
+      if (redirectRes && (resourceType === 'Document' || firstDocumentRedirectLocation === undefined)) {
+        if (typeof redirectRes.status === 'number' && firstDocumentRedirectStatus === undefined) {
+          firstDocumentRedirectStatus = redirectRes.status;
+        }
+        const rawLoc = redirectRes.headers?.location ?? redirectRes.headers?.Location;
+        if (typeof rawLoc === 'string' && rawLoc.trim() && firstDocumentRedirectLocation === undefined) {
+          try {
+            const resolvedLoc = new URL(rawLoc.trim(), typeof redirectRes.url === 'string' ? redirectRes.url : req.url);
+            firstDocumentRedirectLocation = sanitizeUrlForLog(resolvedLoc.toString());
+          } catch {
+            firstDocumentRedirectLocation = sanitizeUrlForLog(rawLoc.trim());
+          }
+        }
+      }
+
       const method = typeof req.method === 'string' ? req.method.toUpperCase() : 'GET';
       const sanitizedUrl = sanitizeUrlForLog(req.url);
 
@@ -895,13 +1000,25 @@ export async function exploreTargetWithCdp(
         return;
       }
 
-      if (trackedOrder.length >= maxRequests && !trackedById.has(requestId)) return;
+      const existing = trackedById.get(requestId);
+      if (existing) {
+        // Redirected request reuses requestId; update URL to final target
+        existing.method = method;
+        existing.url = req.url;
+        existing.sanitizedUrl = sanitizedUrl;
+        if (resourceType) existing.resourceType = resourceType;
+        return;
+      }
+
+      if (trackedOrder.length >= maxRequests) return;
 
       const entry: TrackedRequest = {
         requestId,
         method,
         url: req.url,
         sanitizedUrl,
+        ...(resourceType ? { resourceType } : {}),
+        startedAt: Date.now(),
         finished: false
       };
       trackedById.set(requestId, entry);
@@ -911,9 +1028,15 @@ export async function exploreTargetWithCdp(
     cdp.on('Network.responseReceived', (params) => {
       const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
       if (!requestId) return;
+      lastNetworkActivityAt = Date.now();
+      const response = params.response;
+      const resourceType = typeof params.type === 'string' ? params.type : undefined;
+      if (resourceType === 'Document' && response && typeof response.status === 'number') {
+        mainDocumentHttpStatus = response.status;
+      }
       const entry = trackedById.get(requestId);
       if (!entry) return;
-      const response = params.response;
+      if (resourceType && !entry.resourceType) entry.resourceType = resourceType;
       if (response && typeof response.status === 'number') {
         entry.status = response.status;
       }
@@ -925,8 +1048,23 @@ export async function exploreTargetWithCdp(
     cdp.on('Network.loadingFinished', (params) => {
       const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
       if (!requestId) return;
+      lastNetworkActivityAt = Date.now();
       const entry = trackedById.get(requestId);
-      if (entry) entry.finished = true;
+      if (entry) {
+        entry.finished = true;
+        entry.finishedAt = Date.now();
+      }
+    });
+
+    cdp.on('Network.loadingFailed', (params) => {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
+      if (!requestId) return;
+      lastNetworkActivityAt = Date.now();
+      const entry = trackedById.get(requestId);
+      if (entry) {
+        entry.finished = true;
+        entry.finishedAt = Date.now();
+      }
     });
 
     let loadFired = false;
@@ -948,10 +1086,41 @@ export async function exploreTargetWithCdp(
     await cdp.send('Page.enable', {});
     await cdp.send('Runtime.enable', {});
 
+    let bannerScriptId: string | undefined;
+    let bannerLoggedInActive = false;
+    const syncHeadedAgentBanner = async (loggedIn: boolean): Promise<void> => {
+      if (isHeadless || !cdp) return;
+      const script = buildWorkNerveAgentBannerScript({
+        mode: 'workshop-explore',
+        ...(options.label ? { label: options.label } : {}),
+        loggedIn
+      });
+      if (bannerLoggedInActive !== loggedIn || !bannerScriptId) {
+        if (bannerScriptId) {
+          await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: bannerScriptId }).catch(() => undefined);
+          bannerScriptId = undefined;
+        }
+        const added = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: script }).catch(() => undefined);
+        if (typeof added?.identifier === 'string') {
+          bannerScriptId = added.identifier;
+        }
+        bannerLoggedInActive = loggedIn;
+      }
+      await cdp.send('Runtime.evaluate', { expression: script }).catch(() => undefined);
+    };
+
+    if (!isHeadless) {
+      await syncHeadedAgentBanner(false);
+    }
+
     await cdp.send('Page.navigate', { url: options.url }, Math.max(2_000, deadlineMs - Date.now()));
 
     const loadBudgetMs = Math.max(1_000, Math.min(deadlineMs - Date.now(), 10_000));
     await Promise.race([loadPromise, delay(loadBudgetMs)]);
+
+    if (!isHeadless) {
+      await syncHeadedAgentBanner(false);
+    }
 
     const settleDeadline = Math.min(deadlineMs, Date.now() + (loadFired ? 1_200 : 800));
     await delay(250);
@@ -961,22 +1130,283 @@ export async function exploreTargetWithCdp(
       await delay(100);
     }
 
-    let finalUrl = options.url;
-    let pageTitle = '';
-    try {
-      const metaEval = await cdp.send('Runtime.evaluate', {
-        expression: 'JSON.stringify({ href: String(location.href || ""), title: String(document.title || "") })',
-        returnByValue: true
-      });
-      const rawValue = metaEval?.result?.value;
-      if (typeof rawValue === 'string') {
-        const parsed = JSON.parse(rawValue) as { href?: string; title?: string };
-        if (parsed.href) finalUrl = sanitizeUrlForLog(parsed.href);
-        if (typeof parsed.title === 'string') pageTitle = parsed.title;
+    const inspectPageDomState = async (): Promise<{
+      href: string;
+      title: string;
+      hasPasswordInput: boolean;
+      hasForm: boolean;
+      captureDone: boolean;
+    }> => {
+      try {
+        const metaEval = await cdp!.send('Runtime.evaluate', {
+          expression: `(() => {
+            const pw = Array.from(document.querySelectorAll('input[type="password"]')).some((el) => {
+              try {
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden';
+              } catch {
+                return true;
+              }
+            });
+            return JSON.stringify({
+              href: String(location.href || ''),
+              title: String(document.title || ''),
+              hasPasswordInput: pw,
+              hasForm: Boolean(document.querySelector('form')),
+              captureDone: Boolean(window.__worknerveCaptureDone)
+            });
+          })()`,
+          returnByValue: true
+        }, 2_500);
+        const rawValue = metaEval?.result?.value;
+        if (typeof rawValue === 'string') {
+          const parsed = JSON.parse(rawValue) as {
+            href?: string;
+            title?: string;
+            hasPasswordInput?: boolean;
+            hasForm?: boolean;
+            captureDone?: boolean;
+          };
+          return {
+            href: parsed.href ? sanitizeUrlForLog(parsed.href) : options.url,
+            title: typeof parsed.title === 'string' ? stripWorkNerveTitlePrefix(parsed.title) : '',
+            hasPasswordInput: parsed.hasPasswordInput === true,
+            hasForm: parsed.hasForm === true,
+            captureDone: parsed.captureDone === true
+          };
+        }
+      } catch {
+        /* ignore metadata read failure */
       }
+      return {
+        href: options.url,
+        title: '',
+        hasPasswordInput: false,
+        hasForm: false,
+        captureDone: false
+      };
+    };
+
+    const initialDom = await inspectPageDomState();
+    let finalUrl = initialDom.href;
+    let pageTitle = initialDom.title;
+    let detectedLoginForm = initialDom.hasPasswordInput;
+    let activeBaseUrl = targetUrl;
+    try {
+      activeBaseUrl = new URL(finalUrl);
     } catch {
-      /* ignore metadata read failure */
+      activeBaseUrl = targetUrl;
     }
+
+    let capturedCookieHeader: string | undefined;
+    let capturedCookieExpiresAt: string | undefined;
+    let capturedCookiesByHost: Readonly<Record<string, CdpCapturedHostCookies>> | undefined;
+    let headedTimedOut = false;
+    let headedLoginCompleted = false;
+
+    const shouldCaptureCookies =
+      options.mode === 'headed-login' ||
+      usePersistentProfile ||
+      validAdditionalUrls.length > 0 ||
+      Boolean(options.cookieDomainFilter) ||
+      Boolean(options.waitForCookieNames && options.waitForCookieNames.length > 0);
+
+    const readCurrentCookies = async (): Promise<CdpCookie[]> => {
+      const urlsToQuery = [activeBaseUrl.toString(), options.url];
+      if (options.postLoginUrl && !urlsToQuery.includes(options.postLoginUrl)) {
+        urlsToQuery.push(options.postLoginUrl);
+      }
+      try {
+        const res = await cdp!.send('Network.getCookies', { urls: urlsToQuery }, 3_000);
+        if (Array.isArray(res?.cookies) && res.cookies.length > 0) {
+          return res.cookies as CdpCookie[];
+        }
+        const allRes = await cdp!.send('Network.getAllCookies', {}, 3_000).catch(() => undefined);
+        if (Array.isArray(allRes?.cookies)) {
+          return allRes.cookies as CdpCookie[];
+        }
+      } catch {
+        /* ignore transient CDP cookie error */
+      }
+      return [];
+    };
+
+    if (!isHeadless) {
+      // Headed manual SSO login + post-login business XHR capture dwell!
+      const waitNames = options.waitForCookieNames;
+      const startedOnLoginPage =
+        initialDom.hasPasswordInput || isLoginPageUrl(initialDom.href) || isLoginPageUrl(options.url);
+      let initialPreLoginCookieSig: string | undefined;
+
+      while (true) {
+        const domState = await inspectPageDomState();
+        if (domState.href) {
+          finalUrl = domState.href;
+          try {
+            activeBaseUrl = new URL(finalUrl);
+          } catch {
+            /* keep previous activeBaseUrl */
+          }
+        }
+        if (domState.title) pageTitle = domState.title;
+        detectedLoginForm = domState.hasPasswordInput;
+
+        const allCookies = await readCurrentCookies();
+        const domainFilter = options.cookieDomainFilter ?? activeBaseUrl.hostname;
+        const selection = selectCookiesAndExpiry(allCookies, domainFilter, waitNames);
+        if (startedOnLoginPage && initialPreLoginCookieSig === undefined) {
+          initialPreLoginCookieSig = selection.cookieHeader ?? '';
+        }
+
+        const explicitWaitSatisfied =
+          Boolean(waitNames && waitNames.length > 0) && selection.satisfiedRequired;
+        const stillOnUnauthenticatedLoginUi =
+          domState.hasPasswordInput ||
+          (startedOnLoginPage &&
+            isLoginPageUrl(domState.href) &&
+            domState.hasForm &&
+            (selection.cookieHeader ?? '') === (initialPreLoginCookieSig ?? ''));
+        const navigatedAwayFromLogin =
+          startedOnLoginPage &&
+          !isLoginPageUrl(domState.href) &&
+          !domState.hasPasswordInput &&
+          /^https?:\/\//i.test(domState.href);
+
+        if (
+          (selection.satisfiedRequired && (explicitWaitSatisfied || !stillOnUnauthenticatedLoginUi)) ||
+          navigatedAwayFromLogin
+        ) {
+          if (selection.cookieHeader) {
+            capturedCookieHeader = selection.cookieHeader;
+            capturedCookieExpiresAt = selection.expiresAt;
+          }
+          headedLoginCompleted = true;
+          break;
+        }
+
+        if (Date.now() >= deadlineMs) {
+          headedTimedOut = true;
+          break;
+        }
+        await delay(300);
+      }
+
+      if (headedLoginCompleted) {
+        await syncHeadedAgentBanner(true);
+        const offPostLoginLoad = cdp.on('Page.loadEventFired', () => {
+          void syncHeadedAgentBanner(true);
+        });
+        try {
+          // If caller passed a separate postLoginUrl (e.g. loginUrl=/login, url=/portal)
+          // and the login page did not redirect to postLoginUrl on its own after a brief settle,
+          // navigate to postLoginUrl so its business XHRs can be recorded.
+          if (options.postLoginUrl && options.postLoginUrl !== options.url && Date.now() < deadlineMs - 1_500) {
+            await delay(500);
+            const postLoginCheck = await inspectPageDomState();
+            let alreadyOnTarget = false;
+            try {
+              const curParsed = new URL(postLoginCheck.href);
+              const wantParsed = new URL(options.postLoginUrl);
+              alreadyOnTarget =
+                curParsed.origin === wantParsed.origin &&
+                curParsed.pathname.replace(/\/+$/, '') === wantParsed.pathname.replace(/\/+$/, '');
+            } catch {
+              /* ignore */
+            }
+            const hasInFlight = trackedOrder.some(r => !r.finished);
+            if (!alreadyOnTarget && !hasInFlight && isLoginPageUrl(postLoginCheck.href)) {
+              await cdp.send(
+                'Page.navigate',
+                { url: options.postLoginUrl },
+                Math.max(1_500, Math.min(8_000, deadlineMs - Date.now()))
+              ).catch(() => undefined);
+            }
+          }
+
+          const dwellStartedAt = Date.now();
+          const dwellDeadline = Math.min(deadlineMs, dwellStartedAt + POST_LOGIN_CAPTURE_DWELL_MS);
+
+          while (Date.now() < dwellDeadline) {
+            const domState = await inspectPageDomState();
+            if (domState.href) {
+              finalUrl = domState.href;
+              try {
+                activeBaseUrl = new URL(finalUrl);
+              } catch {
+                /* ignore */
+              }
+            }
+            if (domState.title) pageTitle = domState.title;
+            detectedLoginForm = domState.hasPasswordInput;
+
+            const allCookies = await readCurrentCookies();
+            const domainFilter = options.cookieDomainFilter ?? activeBaseUrl.hostname;
+            const selection = selectCookiesAndExpiry(allCookies, domainFilter, options.waitForCookieNames);
+            if (selection.cookieHeader) {
+              capturedCookieHeader = selection.cookieHeader;
+              capturedCookieExpiresAt = selection.expiresAt;
+            }
+
+            if (domState.captureDone) {
+              break;
+            }
+
+            const hasCompletedBusinessXhr = trackedOrder.some(
+              r =>
+                r.finished &&
+                !isAuthLoginPath(r.url) &&
+                r.status !== 401 &&
+                r.status !== 403 &&
+                (r.resourceType === 'XHR' ||
+                  r.resourceType === 'Fetch' ||
+                  isQueryLikeRequest(r.method, r.url, r.contentType))
+            );
+            const anyInFlight = trackedOrder.some(r => !r.finished);
+            const idleDurationMs = Date.now() - Math.max(dwellStartedAt, lastNetworkActivityAt);
+            if (hasCompletedBusinessXhr && !anyInFlight && idleDurationMs >= POST_LOGIN_NETWORK_IDLE_MS) {
+              break;
+            }
+
+            await delay(250);
+          }
+        } finally {
+          offPostLoginLoad();
+        }
+      }
+    } else if (shouldCaptureCookies) {
+      const domainFilter = options.cookieDomainFilter ?? activeBaseUrl.hostname;
+      const waitNames = options.waitForCookieNames;
+      const cookieWaitDeadline = Math.min(
+        deadlineMs,
+        Date.now() + (waitNames && waitNames.length > 0 ? 3_000 : 500)
+      );
+
+      while (true) {
+        const allCookies = await readCurrentCookies();
+        const selection = selectCookiesAndExpiry(allCookies, domainFilter, waitNames);
+        if (selection.cookieHeader) {
+          capturedCookieHeader = selection.cookieHeader;
+          capturedCookieExpiresAt = selection.expiresAt;
+        }
+        if (selection.satisfiedRequired || Date.now() >= cookieWaitDeadline) {
+          break;
+        }
+        await delay(300);
+      }
+    }
+
+    // Refresh final DOM metadata before extracting L0 bodies & running L1 probes
+    const settledDom = await inspectPageDomState();
+    if (settledDom.href) {
+      finalUrl = settledDom.href;
+      try {
+        activeBaseUrl = new URL(finalUrl);
+      } catch {
+        activeBaseUrl = targetUrl;
+      }
+    }
+    if (settledDom.title) pageTitle = settledDom.title;
+    detectedLoginForm = settledDom.hasPasswordInput;
 
     const l0ObservedRequests: CdpObservedRequest[] = [];
     const observedByPath = new Map<string, TrackedRequest>();
@@ -985,7 +1415,9 @@ export async function exploreTargetWithCdp(
       req.isQueryLike = queryLike;
       try {
         const pathname = new URL(req.url).pathname;
-        if (!observedByPath.has(pathname)) observedByPath.set(pathname, req);
+        if (!observedByPath.has(pathname) || (req.status && req.status < 400)) {
+          observedByPath.set(pathname, req);
+        }
       } catch {
         /* ignore */
       }
@@ -1018,173 +1450,134 @@ export async function exploreTargetWithCdp(
     }
 
     const l1ProbedEndpoints: CdpProbedEndpoint[] = [];
-    let activeBaseUrl = targetUrl;
-    try {
-      activeBaseUrl = new URL(finalUrl);
-    } catch {
-      activeBaseUrl = targetUrl;
-    }
-
-    for (const rawProbe of options.allowedReadOnlyPaths ?? []) {
-      const parsedSpec = parseReadOnlyProbeSpec(rawProbe, activeBaseUrl, observedByPath);
-      if (parsedSpec.blocked) {
-        l2BlockedMutations.push(Object.freeze({
-          method: parsedSpec.method,
-          url: parsedSpec.url,
-          reason: parsedSpec.reason
-        }));
-        continue;
-      }
-
-      try {
-        const probeExpression = `(async () => {
-          const method = ${JSON.stringify(parsedSpec.method)};
-          const url = ${JSON.stringify(parsedSpec.url)};
-          const init = {
-            method,
-            credentials: 'same-origin',
-            headers: method === 'POST' ? { 'Content-Type': 'application/json', 'Accept': 'application/json' } : { 'Accept': 'application/json' },
-            ...(method === 'POST' ? { body: '{}' } : {})
-          };
-          const res = await fetch(url, init);
-          const text = await res.text();
-          let keys = [];
-          try {
-            const json = JSON.parse(text);
-            if (Array.isArray(json) && json.length > 0 && json[0] && typeof json[0] === 'object') {
-              keys = Object.keys(json[0]);
-            } else if (json && typeof json === 'object' && !Array.isArray(json)) {
-              keys = Object.keys(json);
-            }
-          } catch {}
-          return JSON.stringify({ status: res.status, keys });
-        })()`;
-
-        const evalRes = await cdp.send('Runtime.evaluate', {
-          expression: probeExpression,
-          awaitPromise: true,
-          returnByValue: true
-        }, Math.max(2_000, Math.min(8_000, deadlineMs - Date.now())));
-
-        const rawJson = evalRes?.result?.value;
-        if (typeof rawJson === 'string') {
-          const parsed = JSON.parse(rawJson) as { status?: number; keys?: unknown };
-          const status = typeof parsed.status === 'number' ? parsed.status : 0;
-          const rawKeys = Array.isArray(parsed.keys) ? parsed.keys : [];
-          const safeKeys = rawKeys
-            .filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 80 && !isSensitiveKeyName(k))
-            .slice(0, 32);
-          l1ProbedEndpoints.push(Object.freeze({
+    if (isHeadless || headedLoginCompleted) {
+      for (const rawProbe of options.allowedReadOnlyPaths ?? []) {
+        const parsedSpec = parseReadOnlyProbeSpec(rawProbe, activeBaseUrl, observedByPath);
+        if (parsedSpec.blocked) {
+          l2BlockedMutations.push(Object.freeze({
             method: parsedSpec.method,
-            url: sanitizeUrlForLog(parsedSpec.url),
-            status,
-            sampleKeys: Object.freeze(safeKeys)
+            url: parsedSpec.url,
+            reason: parsedSpec.reason
           }));
+          continue;
         }
-      } catch {
-        /* individual L1 probe failure stays non-fatal */
-      }
-    }
 
-    let capturedCookieHeader: string | undefined;
-    let capturedCookieExpiresAt: string | undefined;
-    let capturedCookiesByHost: Readonly<Record<string, CdpCapturedHostCookies>> | undefined;
-    const shouldCaptureCookies =
-      options.mode === 'headed-login' ||
-      usePersistentProfile ||
-      validAdditionalUrls.length > 0 ||
-      Boolean(options.cookieDomainFilter) ||
-      Boolean(options.waitForCookieNames && options.waitForCookieNames.length > 0);
-
-    if (shouldCaptureCookies) {
-      const domainFilter = options.cookieDomainFilter ?? activeBaseUrl.hostname;
-      const waitNames = options.waitForCookieNames;
-      const cookieWaitDeadline = options.mode === 'headed-login'
-        ? deadlineMs
-        : Math.min(deadlineMs, Date.now() + (waitNames && waitNames.length > 0 ? 3_000 : 500));
-
-      while (true) {
-        let allCookies: CdpCookie[] = [];
         try {
-          const res = await cdp.send('Network.getCookies', { urls: [activeBaseUrl.toString(), options.url] }, 3_000);
-          if (Array.isArray(res?.cookies)) {
-            allCookies = res.cookies as CdpCookie[];
-          }
-          if (allCookies.length === 0) {
-            const allRes = await cdp.send('Network.getAllCookies', {}, 3_000).catch(() => undefined);
-            if (Array.isArray(allRes?.cookies)) {
-              allCookies = allRes.cookies as CdpCookie[];
-            }
+          const probeExpression = `(async () => {
+            const method = ${JSON.stringify(parsedSpec.method)};
+            const url = ${JSON.stringify(parsedSpec.url)};
+            const init = {
+              method,
+              credentials: 'same-origin',
+              headers: method === 'POST' ? { 'Content-Type': 'application/json', 'Accept': 'application/json' } : { 'Accept': 'application/json' },
+              ...(method === 'POST' ? { body: '{}' } : {})
+            };
+            const res = await fetch(url, init);
+            const text = await res.text();
+            let keys = [];
+            try {
+              const json = JSON.parse(text);
+              if (Array.isArray(json) && json.length > 0 && json[0] && typeof json[0] === 'object') {
+                keys = Object.keys(json[0]);
+              } else if (json && typeof json === 'object' && !Array.isArray(json)) {
+                keys = Object.keys(json);
+              }
+            } catch {}
+            return JSON.stringify({ status: res.status, keys });
+          })()`;
+
+          const evalRes = await cdp.send('Runtime.evaluate', {
+            expression: probeExpression,
+            awaitPromise: true,
+            returnByValue: true
+          }, Math.max(2_000, Math.min(8_000, deadlineMs - Date.now())));
+
+          const rawJson = evalRes?.result?.value;
+          if (typeof rawJson === 'string') {
+            const parsed = JSON.parse(rawJson) as { status?: number; keys?: unknown };
+            const status = typeof parsed.status === 'number' ? parsed.status : 0;
+            const rawKeys = Array.isArray(parsed.keys) ? parsed.keys : [];
+            const safeKeys = rawKeys
+              .filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 80 && !isSensitiveKeyName(k))
+              .slice(0, 32);
+            l1ProbedEndpoints.push(Object.freeze({
+              method: parsedSpec.method,
+              url: sanitizeUrlForLog(parsedSpec.url),
+              status,
+              sampleKeys: Object.freeze(safeKeys)
+            }));
           }
         } catch {
-          /* ignore transient CDP cookie error */
+          /* individual L1 probe failure stays non-fatal */
         }
-
-        const selection = selectCookiesAndExpiry(allCookies, domainFilter, waitNames);
-        if (selection.cookieHeader) {
-          capturedCookieHeader = selection.cookieHeader;
-          capturedCookieExpiresAt = selection.expiresAt;
-        }
-        if (selection.satisfiedRequired || Date.now() >= cookieWaitDeadline) {
-          break;
-        }
-        await delay(300);
       }
     }
 
     const visitedTargets: Array<{ requested: URL; finalHref?: string }> = [
       { requested: targetUrl, finalHref: activeBaseUrl.toString() }
     ];
-
-    for (const extraUrl of validAdditionalUrls) {
-      if (Date.now() >= deadlineMs - 400) break;
-      let extraLoadFired = false;
-      let resolveExtraLoad: (() => void) | undefined;
-      const extraLoadPromise = new Promise<void>((resolvePromise) => {
-        resolveExtraLoad = resolvePromise;
-      });
-      const offExtraLoad = cdp.on('Page.loadEventFired', () => {
-        extraLoadFired = true;
-        resolveExtraLoad?.();
-      });
+    if (options.postLoginUrl) {
       try {
-        await cdp.send(
-          'Page.navigate',
-          { url: extraUrl.toString() },
-          Math.max(1_500, Math.min(10_000, deadlineMs - Date.now()))
-        );
-        const extraLoadBudgetMs = Math.max(500, Math.min(deadlineMs - Date.now(), 6_000));
-        await Promise.race([extraLoadPromise, delay(extraLoadBudgetMs)]);
-      } catch {
-        /* non-fatal navigation failure on chained URL */
-      } finally {
-        offExtraLoad();
-      }
-
-      const extraSettleDeadline = Math.min(deadlineMs, Date.now() + (extraLoadFired ? 900 : 500));
-      await delay(200);
-      while (Date.now() < extraSettleDeadline) {
-        const inFlight = trackedOrder.some(r => !r.finished);
-        if (!inFlight) break;
-        await delay(80);
-      }
-
-      let extraFinalHref: string | undefined;
-      try {
-        const hrefEval = await cdp.send('Runtime.evaluate', {
-          expression: 'String(location.href || "")',
-          returnByValue: true
-        }, 2_000);
-        if (typeof hrefEval?.result?.value === 'string' && hrefEval.result.value) {
-          extraFinalHref = sanitizeUrlForLog(hrefEval.result.value);
+        const postParsed = new URL(options.postLoginUrl);
+        if (!visitedTargets.some(v => v.requested.host.toLowerCase() === postParsed.host.toLowerCase())) {
+          visitedTargets.push({ requested: postParsed, finalHref: activeBaseUrl.toString() });
         }
       } catch {
         /* ignore */
       }
-      visitedTargets.push({ requested: extraUrl, finalHref: extraFinalHref });
     }
 
-    if (shouldCaptureCookies) {
+    if (isHeadless || headedLoginCompleted) {
+      for (const extraUrl of validAdditionalUrls) {
+        if (Date.now() >= deadlineMs - 400) break;
+        let extraLoadFired = false;
+        let resolveExtraLoad: (() => void) | undefined;
+        const extraLoadPromise = new Promise<void>((resolvePromise) => {
+          resolveExtraLoad = resolvePromise;
+        });
+        const offExtraLoad = cdp.on('Page.loadEventFired', () => {
+          extraLoadFired = true;
+          resolveExtraLoad?.();
+        });
+        try {
+          await cdp.send(
+            'Page.navigate',
+            { url: extraUrl.toString() },
+            Math.max(1_500, Math.min(10_000, deadlineMs - Date.now()))
+          );
+          const extraLoadBudgetMs = Math.max(500, Math.min(deadlineMs - Date.now(), 6_000));
+          await Promise.race([extraLoadPromise, delay(extraLoadBudgetMs)]);
+        } catch {
+          /* non-fatal navigation failure on chained URL */
+        } finally {
+          offExtraLoad();
+        }
+
+        const extraSettleDeadline = Math.min(deadlineMs, Date.now() + (extraLoadFired ? 900 : 500));
+        await delay(200);
+        while (Date.now() < extraSettleDeadline) {
+          const inFlight = trackedOrder.some(r => !r.finished);
+          if (!inFlight) break;
+          await delay(80);
+        }
+
+        let extraFinalHref: string | undefined;
+        try {
+          const hrefEval = await cdp.send('Runtime.evaluate', {
+            expression: 'String(location.href || "")',
+            returnByValue: true
+          }, 2_000);
+          if (typeof hrefEval?.result?.value === 'string' && hrefEval.result.value) {
+            extraFinalHref = sanitizeUrlForLog(hrefEval.result.value);
+          }
+        } catch {
+          /* ignore */
+        }
+        visitedTargets.push({ requested: extraUrl, finalHref: extraFinalHref });
+      }
+    }
+
+    if (shouldCaptureCookies && (isHeadless || headedLoginCompleted)) {
       const byHost: Record<string, CdpCapturedHostCookies> = {};
       for (const visited of visitedTargets) {
         const queryUrls = [visited.requested.origin + '/', visited.requested.toString()];
@@ -1262,8 +1655,56 @@ export async function exploreTargetWithCdp(
       /* fallback to child termination in finally */
     }
 
+    const effectiveHttpStatus = mainDocumentHttpStatus ?? firstDocumentRedirectStatus;
+    const redirectedToLogin = Boolean(
+      firstDocumentRedirectLocation && isLoginPageUrl(firstDocumentRedirectLocation)
+    );
+    const redirectedFromNonLoginToLogin = !isLoginPageUrl(options.url) && isLoginPageUrl(finalUrl);
+    const hasCookieNow = Boolean(capturedCookieHeader && capturedCookieHeader.trim().length > 0);
+    const allQueriesUnauthorized =
+      !hasCookieNow &&
+      l0ObservedRequests.some(r => r.isQueryLike && (r.status === 401 || r.status === 403)) &&
+      !l0ObservedRequests.some(r => r.isQueryLike && typeof r.status === 'number' && r.status >= 200 && r.status < 400);
+
+    const loginRequired = !isHeadless
+      ? !headedLoginCompleted || (!hasCookieNow && (detectedLoginForm || isLoginPageUrl(finalUrl)))
+      : Boolean(
+          detectedLoginForm ||
+          effectiveHttpStatus === 401 ||
+          effectiveHttpStatus === 403 ||
+          redirectedToLogin ||
+          redirectedFromNonLoginToLogin ||
+          (isLoginPageUrl(finalUrl) && !hasCookieNow) ||
+          allQueriesUnauthorized
+        );
+
+    if (!isHeadless && headedTimedOut && !hasCookieNow) {
+      return Object.freeze({
+        ok: false,
+        timedOut: true,
+        browserClosed: true,
+        detectedLoginForm,
+        loginRequired: true,
+        ...(effectiveHttpStatus !== undefined ? { httpStatus: effectiveHttpStatus } : {}),
+        ...(firstDocumentRedirectLocation ? { redirectLocation: firstDocumentRedirectLocation } : {}),
+        browserPath,
+        finalUrl,
+        pageTitle,
+        l0ObservedRequests: Object.freeze(l0ObservedRequests),
+        l1ProbedEndpoints: Object.freeze(l1ProbedEndpoints),
+        l2BlockedMutations: Object.freeze(l2BlockedMutations),
+        error: HEADED_LOGIN_TIMEOUT_HINT
+      });
+    }
+
     return Object.freeze({
       ok: true,
+      ...(headedTimedOut ? { timedOut: true } : {}),
+      browserClosed: true,
+      detectedLoginForm,
+      loginRequired,
+      ...(effectiveHttpStatus !== undefined ? { httpStatus: effectiveHttpStatus } : {}),
+      ...(firstDocumentRedirectLocation ? { redirectLocation: firstDocumentRedirectLocation } : {}),
       browserPath,
       finalUrl,
       pageTitle,
@@ -1275,13 +1716,18 @@ export async function exploreTargetWithCdp(
       ...(capturedCookiesByHost ? { capturedCookiesByHost } : {})
     });
   } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    const isWindowClosed = !isHeadless && /WebSocket closed|session closed|Browser exited/i.test(errMsg);
     return Object.freeze({
       ok: false,
+      ...(Date.now() >= deadlineMs - 250 && !isHeadless ? { timedOut: true } : {}),
+      browserClosed: true,
+      ...(!isHeadless && isWindowClosed ? { loginRequired: true } : {}),
       browserPath,
       l0ObservedRequests: Object.freeze([]),
       l1ProbedEndpoints: Object.freeze([]),
       l2BlockedMutations: Object.freeze(l2BlockedMutations),
-      error: error instanceof Error ? error.message : String(error)
+      error: errMsg
     });
   } finally {
     cdp?.close();
@@ -1337,11 +1783,14 @@ export async function summarizeWorkshopPortalProbe(
   const entryUrl = input.loginUrl ?? input.url;
   const entryParsed = new URL(entryUrl);
 
+  const isHeaded = input.headed === true;
   const cdpRes = await exploreTargetWithCdp({
     url: entryUrl,
-    mode: input.headed === true ? 'headed-login' : 'headless-explore',
-    timeoutMs: input.timeoutMs ?? (input.headed === true ? 180_000 : 12_000),
-    maxRequests: 40,
+    mode: isHeaded ? 'headed-login' : 'headless-explore',
+    ...(input.label ? { label: input.label } : {}),
+    ...(input.loginUrl && input.loginUrl !== input.url ? { postLoginUrl: input.url } : {}),
+    timeoutMs: input.timeoutMs ?? (isHeaded ? 180_000 : 12_000),
+    maxRequests: 60,
     ...(browserPath ? { executablePath: browserPath } : {}),
     ...(allowedReadOnlyPaths.length > 0 ? { allowedReadOnlyPaths } : {}),
     ...(probeMutationUrls.length > 0 ? { probeMutationUrls } : {}),
@@ -1350,7 +1799,7 @@ export async function summarizeWorkshopPortalProbe(
     cookieDomainFilter: entryParsed.hostname
   });
 
-  if (!cdpRes.ok) {
+  if (!cdpRes.ok && !(isHeaded && (cdpRes.timedOut === true || cdpRes.loginRequired === true))) {
     throw new Error(cdpRes.error || 'Pure-CDP browser probe failed');
   }
 
@@ -1375,8 +1824,10 @@ export async function summarizeWorkshopPortalProbe(
     }
   }
 
-  // Headless same-origin HTML form SSO fallback (when loginUrl renders a local HTML login form)
-  if (!cookieCaptured && input.loginUrl && input.headed !== true && entryParsed.host === parsed.host) {
+  const detectedLoginForm = cdpRes.detectedLoginForm === true;
+
+  // Headless same-origin HTML form SSO fallback (only for mock zero-password button forms when loginUrl is explicitly provided)
+  if (!cookieCaptured && !detectedLoginForm && input.loginUrl && !isHeaded && entryParsed.host === parsed.host) {
     try {
       const extractSetCookies = (res: Response): string[] => {
         const hdrs = res.headers as unknown as { getSetCookie?: () => string[]; get(n: string): string | null };
@@ -1394,7 +1845,8 @@ export async function summarizeWorkshopPortalProbe(
       let rawCookies = extractSetCookies(getRes);
       if (rawCookies.length === 0) {
         const html = await getRes.text();
-        const formMatch = /<form\b([^>]*)>/i.exec(html);
+        const hasPwField = /<input\b[^>]*type\s*=\s*["']?password["']?/i.test(html);
+        const formMatch = !hasPwField ? /<form\b([^>]*)>/i.exec(html) : null;
         if (formMatch && /method\s*=\s*["']?post["']?/i.test(formMatch[1] ?? '')) {
           const actionMatch = /action\s*=\s*["']([^"']+)["']/i.exec(formMatch[1] ?? '');
           const actionUrl = new URL(actionMatch?.[1] ?? entryParsed.pathname, entryParsed.origin);
@@ -1404,7 +1856,9 @@ export async function summarizeWorkshopPortalProbe(
               redirect: 'manual',
               signal: AbortSignal.timeout(5_000)
             });
-            rawCookies = extractSetCookies(postRes);
+            if (postRes.status < 400) {
+              rawCookies = extractSetCookies(postRes);
+            }
           }
         }
       }
@@ -1421,43 +1875,182 @@ export async function summarizeWorkshopPortalProbe(
     }
   }
 
-  const candidateOps = [
-    ...cdpRes.l0ObservedRequests
-      .filter(r => r.isQueryLike)
-      .map((r, idx) => {
-        let p = r.url;
-        try { p = new URL(r.url).pathname; } catch { /* keep raw */ }
-        return {
-          key: `l0.query.${idx + 1}`,
-          method: r.method,
-          path: p,
-          responseFieldKeys: r.sampleKeys ? [...r.sampleKeys].slice(0, 12) : []
-        };
-      }),
-    ...cdpRes.l1ProbedEndpoints.map((ep, idx) => {
-      let p = ep.url;
-      try { p = new URL(ep.url).pathname; } catch { /* keep raw */ }
-      return {
-        key: `l1.probe.${idx + 1}`,
-        method: ep.method,
-        path: p,
-        status: ep.status,
-        responseFieldKeys: [...ep.sampleKeys].slice(0, 12)
-      };
+  const usedOpKeys = new Set<string>();
+  const allocateUniqueOpKey = (pathname: string, fallbackIndex: number): string => {
+    const base = derivePortalOperationKeyFromPath(pathname, fallbackIndex);
+    if (!usedOpKeys.has(base)) {
+      usedOpKeys.add(base);
+      return base;
+    }
+    const lastToken = (splitRpcPathTokens(pathname).at(-1) ?? '').replace(/[^a-z0-9]/g, '');
+    if (lastToken) {
+      const prefix = base.split('.').slice(0, 2).join('.');
+      const candidate = `${prefix}.${lastToken}`;
+      if (!usedOpKeys.has(candidate)) {
+        usedOpKeys.add(candidate);
+        return candidate;
+      }
+    }
+    let seq = 2;
+    while (usedOpKeys.has(`${base}.${seq}`)) seq += 1;
+    const numbered = `${base}.${seq}`;
+    usedOpKeys.add(numbered);
+    return numbered;
+  };
+
+  const candidateByMethodPath = new Map<string, {
+    key: string;
+    method: string;
+    path: string;
+    status?: number;
+    readOnly: true;
+    responseFieldKeys: string[];
+  }>();
+
+  const registerCandidate = (
+    method: string,
+    rawUrl: string,
+    status: number | undefined,
+    sampleKeys: readonly string[] | undefined
+  ) => {
+    if (status !== undefined && (status < 200 || status >= 400)) return;
+    let pathname = rawUrl;
+    try {
+      pathname = new URL(rawUrl).pathname;
+    } catch {
+      pathname = rawUrl.split('?')[0] ?? rawUrl;
+    }
+    if (!pathname || isAuthLoginPath(pathname) || hasMutationPathVerb(pathname)) return;
+    const upperMethod = method.toUpperCase();
+    if (MUTATING_METHODS.has(upperMethod)) return;
+
+    const dedupeKey = `${upperMethod} ${pathname}`;
+    const existing = candidateByMethodPath.get(dedupeKey);
+    const incomingKeys = sampleKeys ? [...sampleKeys].slice(0, 16) : [];
+    if (existing) {
+      for (const k of incomingKeys) {
+        if (existing.responseFieldKeys.length >= 16) break;
+        if (!existing.responseFieldKeys.includes(k)) existing.responseFieldKeys.push(k);
+      }
+      if (existing.status === undefined && status !== undefined) {
+        existing.status = status;
+      }
+      return;
+    }
+    candidateByMethodPath.set(dedupeKey, {
+      key: allocateUniqueOpKey(pathname, candidateByMethodPath.size + 1),
+      method: upperMethod,
+      path: pathname,
+      ...(status !== undefined ? { status } : {}),
+      readOnly: true,
+      responseFieldKeys: incomingKeys.slice(0, 12)
+    });
+  };
+
+  for (const req of cdpRes.l0ObservedRequests) {
+    if (!req.isQueryLike) continue;
+    registerCandidate(req.method, req.url, req.status, req.sampleKeys);
+  }
+  for (const ep of cdpRes.l1ProbedEndpoints) {
+    registerCandidate(ep.method, ep.url, ep.status, ep.sampleKeys);
+  }
+
+  const candidateOps = [...candidateByMethodPath.values()].map(op =>
+    Object.freeze({
+      ...op,
+      responseFieldKeys: Object.freeze([...op.responseFieldKeys])
     })
-  ];
+  );
 
   const blocked = cdpRes.l2BlockedMutations.map(
     b => `${b.method} ${b.url} (${b.reason})`
   );
 
+  const resolvedFinalUrl = cdpRes.finalUrl ?? input.url;
+  const httpStatus = cdpRes.httpStatus;
+  const redirectLocation = cdpRes.redirectLocation;
+  const redirectedToLogin = Boolean(redirectLocation && isLoginPageUrl(redirectLocation));
+  const redirectedFromPortalToLogin = !isLoginPageUrl(input.url) && isLoginPageUrl(resolvedFinalUrl);
+
+  const recommendedPortalPlugin =
+    candidateOps.length > 0
+      ? Object.freeze({
+          pluginId: `enterprise.${derivePortalPluginSlug(input.label, parsed.hostname)}.portal`,
+          pluginVersion: '1.0.0',
+          authMode: cookieCaptured ? 'browser-session' : 'public',
+          allowedOperations: Object.freeze([...new Set(candidateOps.map(op => op.key))]),
+          observedEndpoints: Object.freeze(
+            candidateOps.map(op =>
+              Object.freeze({
+                operation: op.key,
+                method: op.method,
+                path: op.path,
+                responseFieldKeys: op.responseFieldKeys
+              })
+            )
+          )
+        })
+      : null;
+
+  if (isHeaded && !cookieCaptured && (cdpRes.timedOut === true || cdpRes.ok === false || cdpRes.loginRequired === true || detectedLoginForm)) {
+    const timedOut = cdpRes.timedOut === true;
+    return Object.freeze({
+      ok: false,
+      timedOut,
+      browserClosed: true,
+      engine: 'pure-cdp',
+      mode: 'headed-manual-sso',
+      targetOriginHost: parsed.host,
+      finalUrl: resolvedFinalUrl,
+      ...(cdpRes.pageTitle ? { pageTitle: cdpRes.pageTitle } : {}),
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(redirectLocation ? { redirectLocation } : {}),
+      detectedLoginForm,
+      loginRequired: true,
+      authMode: 'browser-session',
+      cookieCapturedLocally: false,
+      verifiedZeroSecrets: true,
+      nextActionHint: timedOut ? HEADED_LOGIN_TIMEOUT_HINT : HEADED_LOGIN_CLOSED_HINT,
+      l0Exchanges: cdpRes.l0ObservedRequests.length,
+      l1Probes: cdpRes.l1ProbedEndpoints.length,
+      l2Blocked: cdpRes.l2BlockedMutations.length,
+      l0ObservedRequests: cdpRes.l0ObservedRequests,
+      l1ProbedEndpoints: cdpRes.l1ProbedEndpoints,
+      l2BlockedMutations: cdpRes.l2BlockedMutations,
+      blockedWriteEndpoints: blocked,
+      candidateOperations: candidateOps,
+      recommendedPortalPlugin
+    });
+  }
+
+  const loginRequired = isHeaded
+    ? Boolean(!cookieCaptured && (cdpRes.loginRequired === true || detectedLoginForm || isLoginPageUrl(resolvedFinalUrl)))
+    : Boolean(
+        detectedLoginForm ||
+        httpStatus === 401 ||
+        httpStatus === 403 ||
+        ((redirectedToLogin || redirectedFromPortalToLogin || isLoginPageUrl(resolvedFinalUrl)) && !cookieCaptured) ||
+        (!cookieCaptured && cdpRes.loginRequired === true)
+      );
+
+  const nextActionHint = !isHeaded && loginRequired
+    ? HEADLESS_LOGIN_DETECTED_HINT
+    : undefined;
+
   return Object.freeze({
     ok: true,
+    ...(cdpRes.timedOut === true ? { timedOut: true } : {}),
+    browserClosed: cdpRes.browserClosed !== false,
     engine: 'pure-cdp',
-    mode: input.headed === true ? 'headed-manual-sso' : 'headless',
+    mode: isHeaded ? 'headed-manual-sso' : 'headless',
     targetOriginHost: parsed.host,
-    finalUrl: cdpRes.finalUrl ?? input.url,
+    finalUrl: resolvedFinalUrl,
     ...(cdpRes.pageTitle ? { pageTitle: cdpRes.pageTitle } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(redirectLocation ? { redirectLocation } : {}),
+    detectedLoginForm,
+    loginRequired,
+    ...(nextActionHint ? { nextActionHint } : {}),
     authMode: 'browser-session',
     cookieCapturedLocally: cookieCaptured,
     verifiedZeroSecrets: true,
@@ -1469,11 +2062,6 @@ export async function summarizeWorkshopPortalProbe(
     l2BlockedMutations: cdpRes.l2BlockedMutations,
     blockedWriteEndpoints: blocked,
     candidateOperations: candidateOps,
-    recommendedPortalPlugin: {
-      pluginId: 'enterprise.acme.portal',
-      pluginVersion: '1.0.0',
-      authMode: 'browser-session',
-      allowedOperations: ['portal.req.query', 'portal.todo.list']
-    }
+    recommendedPortalPlugin
   });
 }

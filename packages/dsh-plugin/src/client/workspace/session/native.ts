@@ -359,7 +359,8 @@ function populateActiveComposerElement(prompt: string): HTMLElement | null {
       return el.value === cleaned ? el : null;
     }
     if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
-      const probe = cleaned.slice(0, Math.min(12, cleaned.length));
+      const firstLine = cleaned.split(/\r?\n/)[0]?.trim() || cleaned;
+      const probe = firstLine.slice(0, Math.min(12, firstLine.length));
       const lex = (el as any).__lexicalEditor;
       const isLexical = el.getAttribute('data-lexical-editor') === 'true' || Boolean(lex);
       el.focus();
@@ -501,8 +502,9 @@ function scheduleComposerFrame(cb: () => void): void {
   }
 }
 
-function submitPopulatedComposer(initialEl: HTMLElement, maxFrames = 4): void {
+function submitPopulatedComposer(initialEl: HTMLElement, maxFrames = 4, retryUntilIdleMs = 0): void {
   let attempt = 0;
+  const deadline = retryUntilIdleMs > 0 ? Date.now() + retryUntilIdleMs : 0;
   const step = () => {
     attempt += 1;
     const liveEl = initialEl.isConnected ? initialEl : findActiveComposerElement();
@@ -514,6 +516,10 @@ function submitPopulatedComposer(initialEl: HTMLElement, maxFrames = 4): void {
     }
     if (attempt < maxFrames) {
       scheduleComposerFrame(step);
+      return;
+    }
+    if (deadline > 0 && Date.now() < deadline) {
+      setTimeout(step, 120);
       return;
     }
     try {
@@ -533,6 +539,8 @@ export type ExtractedTurnChoice = Readonly<{
   id: string;
   num: string;
   label: string;
+  cleanLabel: string;
+  description?: string;
   title: string;
   prompt: string;
   mode: WorkshopPromptDispatchMode;
@@ -599,7 +607,7 @@ function parseNumberedChoicesFromText(text: string): readonly ExtractedTurnChoic
   }
   if (currentGroup.length > 0) groups.push(currentGroup);
 
-  const validGroups = groups.filter(g => g[0]?.num === 1 && g.length >= 2 && g.length <= 4);
+  const validGroups = groups.filter(g => g[0]?.num === 1 && g.length >= 2 && g.length <= 8);
   if (validGroups.length === 0) return [];
   const chosen = validGroups[validGroups.length - 1];
 
@@ -614,27 +622,30 @@ function parseNumberedChoicesFromText(text: string): readonly ExtractedTurnChoic
     const recommended = /(?:\(|（|\[)\s*(?:推荐|Recommended)\s*(?:\)|）|\])|(?:—|-|·)\s*推荐/i.test(cleanFull);
     const withoutRec = cleanFull
       .replace(/\s*(?:(?:\(|（|\[)\s*(?:推荐|Recommended)\s*(?:\)|）|\])|(?:—|-|·)\s*推荐)\s*/gi, ' ')
+      .replace(/\s+([：:])/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
 
-    let shortPhrase = withoutRec || cleanFull;
-    const sepMatch = /^(.{2,}?)(?:[：:]|\s+(?:—|--|-)\s+)/.exec(shortPhrase);
+    let headPhrase = withoutRec || cleanFull;
+    let tailDesc = '';
+    const sepMatch = /^(.{2,}?)(?:[：:]|\s+(?:—|--|-)\s+)(.*)$/.exec(headPhrase);
     if (sepMatch && sepMatch[1].trim().length >= 2) {
-      shortPhrase = sepMatch[1].trim();
+      headPhrase = sepMatch[1].trim();
+      tailDesc = (sepMatch[2] ?? '').trim();
     }
     const prefix = `${item.num}. `;
     const maxBodyLen = Math.max(8, 28 - prefix.length);
-    if (shortPhrase.length > maxBodyLen) {
-      const parenMatch = /^(.{3,}?)\s*(?:（[^）]*）|\([^)]*\))\s*$/.exec(shortPhrase);
-      if (parenMatch && parenMatch[1].trim().length >= 3) {
-        shortPhrase = parenMatch[1].trim();
-      }
+    const parenMatch = /^(.{3,}?)\s*(?:（([^）]*)）|\(([^)]*)\))\s*$/.exec(headPhrase);
+    if (parenMatch && parenMatch[1].trim().length >= 3 && (headPhrase.length > maxBodyLen || !tailDesc)) {
+      headPhrase = parenMatch[1].trim();
+      if (!tailDesc) tailDesc = (parenMatch[2] ?? parenMatch[3] ?? '').trim();
     }
-    const promptPhrase = shortPhrase;
-    if (shortPhrase.length > maxBodyLen) {
-      shortPhrase = shortPhrase.slice(0, maxBodyLen - 1).trimEnd() + '…';
-    }
-    const chipLabel = truncateChipLabel(`${prefix}${shortPhrase}`, 28);
+    const promptPhrase = headPhrase;
+    const cleanLabel = `${prefix}${promptPhrase || withoutRec}`;
+    const shortDisplay = headPhrase.length > maxBodyLen
+      ? headPhrase.slice(0, maxBodyLen - 1).trimEnd() + '…'
+      : headPhrase;
+    const chipLabel = truncateChipLabel(`${prefix}${shortDisplay}`, 28);
     const fullTitle = `${prefix}${cleanFull}`;
     const isPasteUrlChoice =
       /(?:输入|贴出|粘贴|提供|填写|补充|给出).*(?:地址|链接|URL|域名|端点|endpoint)/i.test(cleanFull) ||
@@ -642,11 +653,13 @@ function parseNumberedChoicesFromText(text: string): readonly ExtractedTurnChoic
     const mode: WorkshopPromptDispatchMode = isPasteUrlChoice ? 'fill' : 'send';
     const prompt = isPasteUrlChoice
       ? `${item.num}. 平台地址：`
-      : `${item.num}. ${promptPhrase || withoutRec}`;
+      : cleanLabel;
 
     return {
       num: String(item.num),
       label: chipLabel,
+      cleanLabel,
+      ...(tailDesc ? { description: tailDesc } : {}),
       title: fullTitle,
       prompt,
       mode,
@@ -660,6 +673,8 @@ function parseNumberedChoicesFromText(text: string): readonly ExtractedTurnChoic
     id: `turn-choice-${d.num}`,
     num: d.num,
     label: d.label,
+    cleanLabel: d.cleanLabel,
+    ...(d.description ? { description: d.description } : {}),
     title: d.title,
     prompt: d.prompt,
     mode: d.mode,
@@ -710,17 +725,21 @@ export function extractNumberedTurnChoices(nodes: unknown, turnIndex: number): r
   assistantEntries.sort((a, b) => a.order - b.order);
   for (let idx = assistantEntries.length - 1; idx >= 0; idx -= 1) {
     const parsed = parseNumberedChoicesFromText(assistantEntries[idx].text);
-    if (parsed.length >= 2 && parsed.length <= 4) return parsed;
+    if (parsed.length >= 2 && parsed.length <= 8) return parsed;
   }
   if (assistantEntries.length > 1) {
     const combined = parseNumberedChoicesFromText(assistantEntries.map(e => e.text).join('\n'));
-    if (combined.length >= 2 && combined.length <= 4) return combined;
+    if (parsedLenValid(combined)) return combined;
   }
   if (tailFallbackText) {
     const parsedTail = parseNumberedChoicesFromText(tailFallbackText);
-    if (parsedTail.length >= 2 && parsedTail.length <= 4) return parsedTail;
+    if (parsedLenValid(parsedTail)) return parsedTail;
   }
   return [];
+}
+
+function parsedLenValid(items: readonly ExtractedTurnChoice[]): boolean {
+  return items.length >= 2 && items.length <= 8;
 }
 
 function makeSnoozeKey(targetId: string, revision: string | number): string {
@@ -979,27 +998,30 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function dispatchWorkshopPrompt(
     prompt: string,
-    opts?: { mode?: WorkshopPromptDispatchMode; workspaceId?: string }
-  ) {
+    opts?: { mode?: WorkshopPromptDispatchMode; workspaceId?: string; retryUntilIdleMs?: number }
+  ): boolean {
     const cleaned = prompt.trim();
-    if (!cleaned) return;
+    if (!cleaned) return false;
     const mode: WorkshopPromptDispatchMode = opts?.mode ?? inferWorkshopPromptMode(cleaned);
+    const retryMs = opts?.retryUntilIdleMs ?? 0;
     const composerEl = populateActiveComposerElement(cleaned);
     if (composerEl) {
       if (mode === 'send') {
-        submitPopulatedComposer(composerEl);
+        submitPopulatedComposer(composerEl, 4, retryMs);
       }
-      return;
+      return true;
     }
     if (opts?.workspaceId) {
       ctx.uiWorkspace?.startSession?.(opts.workspaceId, { prompt: cleaned, whenDraftExists: 'replace' });
       if (mode === 'send') {
         setTimeout(() => {
           const mounted = findActiveComposerElement();
-          if (mounted) submitPopulatedComposer(mounted);
+          if (mounted) submitPopulatedComposer(mounted, 4, retryMs);
         }, 60);
       }
+      return true;
     }
+    return false;
   }
 
   function openOrFocusWorkshopBriefDrawer(
@@ -2342,9 +2364,9 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           visibleTargets.map(target =>
             h('span', {
               key: `${target.label}:${target.platform ?? ''}`,
-              className: 'wn-wf-target-tag' + (target.status === 'probed' ? ' probed' : ''),
+              className: 'wn-wf-target-tag' + (target.status === 'probed' ? ' probed' : target.status === 'auth-required' ? ' auth-required' : ''),
               'data-workshop-target-tag': target.label
-            }, target.label + (target.status === 'probed' ? ` · ${msg('已探测')}` : ''))))),
+            }, target.label + (target.status === 'probed' ? ` · ${msg('已探测')}` : target.status === 'auth-required' ? ` · ${tr('待认证', 'Auth required')}` : ''))))),
       dryRun && h('div', { className: 'wn-brief-block', 'data-workshop-dry-run': dryRun.ok ? 'ok' : 'warn' },
         h('small', { className: 'wn-brief-muted' },
           `${msg('试跑预览')} · ${dryRun.ok ? msg('通过') : msg('待调整')} (${dryRun.requirementCount} ${msg('需求')} · ${dryRun.taskCount} ${msg('任务')} · ${dryRun.documentCount} ${msg('文档')})`)),
@@ -2781,14 +2803,26 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }
 
   type CredPrompt = {
-    requestId: string;
-    sourceInstanceId: string;
-    label: string;
-    pluginId: string;
-    authMode: string;
-    authChannel: string;
-    allowedHosts: string[];
+    requestId?: string;
+    promptId?: string;
+    sourceInstanceId?: string;
+    label?: string;
+    pluginId?: string;
+    authMode?: string;
+    authChannel?: string;
+    allowedHosts?: string[];
     reason?: string;
+    isCandidateProbe?: boolean;
+    originHost?: string;
+    platformHint?: string;
+    placeholder?: string;
+  };
+
+  type ApprovalResolvedPayload = {
+    type?: 'approval-resolved';
+    approvalId?: string;
+    approved?: boolean;
+    decision?: string;
   };
 
   type ApprovalPrompt = {
@@ -2818,6 +2852,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
     const [credVal, setCredVal] = React.useState('');
     const [credBusy, setCredBusy] = React.useState(false);
+    const [credError, setCredError] = React.useState<string | null>(null);
     const [approvalPrompt, setApprovalPrompt] = React.useState<ApprovalPrompt | null>(null);
     const [approvalBusy, setApprovalBusy] = React.useState(false);
     const [approverName, setApproverName] = React.useState('');
@@ -2910,30 +2945,93 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       return () => { controller?.abort(); unsubPanel?.(); };
     }, [sessionId]);
 
+    const prevWorkflowStageRef = React.useRef<string | undefined>(activeWorkflow?.stage);
+    React.useEffect(() => {
+      const prevStage = prevWorkflowStageRef.current;
+      const nextStage = activeWorkflow?.stage;
+      prevWorkflowStageRef.current = nextStage;
+      if (
+        approvalPrompt &&
+        prevStage &&
+        nextStage &&
+        prevStage !== nextStage &&
+        (nextStage === 'S0_DISCOVER' || nextStage === 'S1_PROBE' || nextStage === 'S2_AUTHOR')
+      ) {
+        setApprovalPrompt(null);
+        setApproverName('');
+        try { approvalDialog.current?.close(); } catch { /* ignore */ }
+      }
+    }, [activeWorkflow?.stage, approvalPrompt]);
+
     // Auto-claim any pending bind created from Workbench `startSession`, AND subscribe to
     // conversational `credential-request` & `approval-request` SSE events for lightweight inline dialogs!
     React.useEffect(() => {
-      if (!enabled || !sessionId) return;
-      const wsList = spaces.getSnapshot();
-      const wsMatch = wsList?.phase === 'ready'
-        ? wsList.items.find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId))
-        : undefined;
-      if (wsMatch?.workspaceId) {
-        void fetch(base + '/claim-pending-bind', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-          cache: 'no-store',
-          body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
-        }).catch(() => {});
+      if ((!enabled && !hasActiveWorkflow) || !sessionId) return;
+      if (enabled) {
+        const wsList = spaces.getSnapshot();
+        const wsMatch = wsList?.phase === 'ready'
+          ? wsList.items.find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId))
+          : undefined;
+        if (wsMatch?.workspaceId) {
+          void fetch(base + '/claim-pending-bind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+            cache: 'no-store',
+            body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
+          }).catch(() => {});
+        }
       }
+      const resolveCredId = (p?: Partial<CredPrompt> | null): string =>
+        (typeof p?.promptId === 'string' && p.promptId) ||
+        (typeof p?.requestId === 'string' && p.requestId) ||
+        (p?.isCandidateProbe === true && typeof p?.originHost === 'string' && p.originHost ? `candidate:${p.originHost}` : '');
+      const openCred = (payload: CredPrompt) => {
+        if (!payload || !resolveCredId(payload)) return;
+        setCredVal('');
+        setCredError(null);
+        setCredBusy(false);
+        setCredPrompt(payload);
+        setTimeout(() => {
+          try { if (credDialog.current && !credDialog.current.open) credDialog.current.showModal(); } catch { /* ignore */ }
+        }, 0);
+      };
+      const closeCredIfMatches = (payload?: Partial<CredPrompt> | null) => {
+        setCredPrompt(prev => {
+          if (!prev) return null;
+          const prevId = resolveCredId(prev);
+          const incomingPromptId = typeof payload?.promptId === 'string' ? payload.promptId : '';
+          const incomingReqId = typeof payload?.requestId === 'string' ? payload.requestId : '';
+          const incomingHost = typeof payload?.originHost === 'string' ? payload.originHost : '';
+          const matched =
+            !payload ||
+            (!incomingPromptId && !incomingReqId && !incomingHost) ||
+            (incomingPromptId !== '' && (prev.promptId === incomingPromptId || prev.requestId === incomingPromptId || prevId === incomingPromptId)) ||
+            (incomingReqId !== '' && (prev.requestId === incomingReqId || prev.promptId === incomingReqId || prevId === incomingReqId)) ||
+            (incomingHost !== '' && prev.isCandidateProbe === true && prev.originHost === incomingHost);
+          if (matched) {
+            setCredVal('');
+            setCredError(null);
+            try { credDialog.current?.close(); } catch { /* ignore */ }
+            return null;
+          }
+          return prev;
+        });
+      };
       const openApproval = (payload: ApprovalPrompt) => {
         if (!payload?.approvalId) return;
+        setApprovalBusy(false);
         setApprovalPrompt(payload);
-        setTimeout(() => { try { approvalDialog.current?.showModal(); } catch { /* ignore */ } }, 0);
+        setTimeout(() => {
+          try { if (approvalDialog.current && !approvalDialog.current.open) approvalDialog.current.showModal(); } catch { /* ignore */ }
+        }, 0);
       };
-      const closeApprovalIfMatches = (approvalId?: string) => {
+      const closeApprovalIfMatches = (payload?: ApprovalResolvedPayload | null) => {
         setApprovalPrompt(prev => {
-          if (prev && (!approvalId || prev.approvalId === approvalId)) {
+          if (
+            prev &&
+            (payload?.decision === 'superseded' || !payload?.approvalId || prev.approvalId === payload.approvalId)
+          ) {
+            setApproverName('');
             try { approvalDialog.current?.close(); } catch { /* ignore */ }
             return null;
           }
@@ -2942,45 +3040,28 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       };
       const es = new EventSource(base + '/events?bindings=1');
       es.addEventListener('credential-request', (ev: any) => {
-        try {
-          const payload = JSON.parse(ev.data) as CredPrompt;
-          if (payload?.requestId) {
-            setCredVal('');
-            setCredPrompt(payload);
-            setTimeout(() => { try { credDialog.current?.showModal(); } catch { /* ignore */ } }, 0);
-          }
-        } catch { /* ignore */ }
+        try { openCred(JSON.parse(ev.data) as CredPrompt); } catch { /* ignore */ }
       });
       es.addEventListener('credential-resolved', (ev: any) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          setCredPrompt(prev => {
-            if (prev && prev.requestId === payload?.requestId) {
-              try { credDialog.current?.close(); } catch { /* ignore */ }
-              return null;
-            }
-            return prev;
-          });
-        } catch { /* ignore */ }
+        try { closeCredIfMatches(JSON.parse(ev.data)); } catch { /* ignore */ }
       });
       es.addEventListener('approval-request', (ev: any) => {
         try { openApproval(JSON.parse(ev.data) as ApprovalPrompt); } catch { /* ignore */ }
       });
       es.addEventListener('approval-resolved', (ev: any) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          closeApprovalIfMatches(payload?.approvalId);
-        } catch { /* ignore */ }
+        try { closeApprovalIfMatches(JSON.parse(ev.data) as ApprovalResolvedPayload); } catch { /* ignore */ }
       });
       es.onmessage = (ev: any) => {
         try {
           const payload = JSON.parse(ev.data);
-          if (payload?.type === 'approval-request') openApproval(payload as ApprovalPrompt);
-          else if (payload?.type === 'approval-resolved') closeApprovalIfMatches(payload?.approvalId);
+          if (payload?.type === 'credential-request') openCred(payload as CredPrompt);
+          else if (payload?.type === 'credential-resolved') closeCredIfMatches(payload);
+          else if (payload?.type === 'approval-request') openApproval(payload as ApprovalPrompt);
+          else if (payload?.type === 'approval-resolved') closeApprovalIfMatches(payload as ApprovalResolvedPayload);
         } catch { /* ignore */ }
       };
       return () => es.close();
-    }, [enabled, sessionId]);
+    }, [enabled, hasActiveWorkflow, sessionId]);
 
     async function submitInlineApproval(approved: boolean) {
       if (!approvalPrompt || approvalBusy) return;
@@ -3006,25 +3087,75 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }
 
     async function submitInlineCred() {
-      if (!credPrompt || !credVal.trim() || credBusy) return;
+      const secretValue = credVal.trim();
+      if (!credPrompt || !secretValue || credBusy) return;
+      const active = credPrompt;
       setCredBusy(true);
+      setCredError(null);
       try {
-        const isCookie = credPrompt.authMode === 'browser-session';
+        if (active.isCandidateProbe === true) {
+          const resolvedPromptId = active.promptId ?? active.requestId;
+          const originHost = active.originHost ?? active.allowedHosts?.[0] ?? '';
+          const res = await fetch('/__worknerve_enterprise/workshop/probe-credential', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-worknerve-control': '1',
+              'x-worknerve-owner-action': '1'
+            },
+            body: JSON.stringify({
+              ...(resolvedPromptId ? { promptId: resolvedPromptId, requestId: active.requestId ?? resolvedPromptId } : {}),
+              originHost,
+              ...(active.label ? { label: active.label } : {}),
+              ...(active.platformHint ? { platformHint: active.platformHint } : {}),
+              ...(active.authMode ? { authMode: active.authMode } : {}),
+              secretValue
+            })
+          });
+          if (res.ok) {
+            const targetName = active.label || originHost || tr('目标平台', 'Target platform');
+            setCredVal('');
+            setCredError(null);
+            setCredPrompt(null);
+            try { credDialog.current?.close(); } catch { /* ignore */ }
+            const resumePrompt = tr(
+              `已完成 ${targetName} 只读凭据安全录入，请立即只读探测可用项目与字段。`,
+              `Read-only credential for ${targetName} saved securely. Please immediately probe accessible projects and fields.`
+            );
+            setTimeout(() => {
+              dispatchWorkshopPrompt(resumePrompt, {
+                mode: 'send',
+                workspaceId: wfWorkspaceId,
+                retryUntilIdleMs: 4000
+              });
+            }, 20);
+          } else {
+            setCredError(tr('凭据提交失败，请确认本机连接授权后重试。', 'Failed to save credential. Please check authorization and retry.'));
+          }
+          return;
+        }
+        const isCookie = active.authMode === 'browser-session';
         const res = await fetch('/__worknerve_enterprise/owner/credential', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
           body: JSON.stringify(
             isCookie
-              ? { sourceInstanceId: credPrompt.sourceInstanceId, mode: 'browser-session', cookieHeader: credVal.trim(), requestId: credPrompt.requestId }
-              : { sourceInstanceId: credPrompt.sourceInstanceId, mode: 'token', secret: credVal.trim(), requestId: credPrompt.requestId }
+              ? { sourceInstanceId: active.sourceInstanceId, mode: 'browser-session', cookieHeader: secretValue, requestId: active.requestId }
+              : { sourceInstanceId: active.sourceInstanceId, mode: 'token', secret: secretValue, requestId: active.requestId }
           )
         });
         if (res.ok) {
           setCredVal('');
+          setCredError(null);
           setCredPrompt(null);
-          credDialog.current?.close();
+          try { credDialog.current?.close(); } catch { /* ignore */ }
+        } else {
+          setCredError(tr('保存凭据失败，请重试。', 'Failed to save credential. Please retry.'));
         }
+      } catch {
+        setCredError(tr('本机凭据服务暂时不可用，请重试。', 'Local credential service unavailable. Please retry.'));
       } finally {
         setCredBusy(false);
       }
@@ -3033,14 +3164,20 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     async function cancelInlineCred() {
       const active = credPrompt;
       setCredVal('');
+      setCredError(null);
       setCredPrompt(null);
       try { credDialog.current?.close(); } catch { /* ignore */ }
       if (active) {
+        const resolvedId = active.promptId ?? active.requestId;
+        const resolvedSource = active.sourceInstanceId ?? (active.originHost ? `candidate:${active.originHost}` : '');
         await fetch('/__worknerve_enterprise/owner/credential-cancel', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
-          body: JSON.stringify({ requestId: active.requestId, sourceInstanceId: active.sourceInstanceId })
+          body: JSON.stringify({
+            ...(resolvedId ? { requestId: resolvedId, promptId: resolvedId } : {}),
+            sourceInstanceId: resolvedSource
+          })
         }).catch(() => {});
       }
     }
@@ -3053,6 +3190,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const isWorkshopInstalled = wfData?.installed === true || wfData?.workflow?.facts?.installed === true;
     const hideBusinessLink = Boolean(activeWorkflow) || (wfData?.trusted === true && !isWorkshopInstalled);
     const showBusinessLink = enabled && !hideBusinessLink;
+    const isCandidateCred = credPrompt?.isCandidateProbe === true;
+    const credTargetTitle = credPrompt
+      ? (credPrompt.label || credPrompt.originHost || credPrompt.sourceInstanceId || tr('目标平台', 'Target platform'))
+      : '';
+    const candidatePlaceholder = credPrompt?.placeholder || (
+      credPrompt?.platformHint === 'jenkins'
+        ? tr('Jenkins 格式：用户名:API Token', 'Jenkins format: username:API Token')
+        : credPrompt?.platformHint === 'gitlab'
+          ? tr('GitLab 只读 PAT（glpat-...）', 'GitLab read-only PAT (glpat-...)')
+          : tr('输入只读 PAT / API Token…', 'Enter read-only PAT / API Token…')
+    );
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
       activeWorkflow && h('span', {
@@ -3078,37 +3226,67 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))),
       h('dialog', {
         ref: credDialog,
-        'aria-label': msg('安全配置本机凭据'),
-        'data-inline-cred-dialog': credPrompt?.sourceInstanceId ?? '',
+        'aria-label': isCandidateCred
+          ? `${tr('安全录入只读凭据', 'Enter read-only credential securely')} · ${credTargetTitle}`
+          : msg('安全配置本机凭据'),
+        'data-inline-cred-dialog': isCandidateCred
+          ? (credPrompt?.originHost || credPrompt?.sourceInstanceId || 'candidate-probe')
+          : (credPrompt?.sourceInstanceId ?? ''),
+        ...(isCandidateCred ? { 'data-candidate-probe-cred': credPrompt?.originHost || 'true' } : {}),
         className: 'wn-link-dialog',
         onCancel: (e: any) => { e.preventDefault(); void cancelInlineCred(); }
       },
         credPrompt && h('div', { className: 'wn-link-body' },
           h('div', { className: 'wn-link-caption' },
-            h('strong', null, `${msg('安全配置本机凭据')} · ${credPrompt.label}`),
+            h('strong', null, isCandidateCred
+              ? `${tr('安全录入只读凭据', 'Enter read-only credential securely')} · ${credTargetTitle}`
+              : `${msg('安全配置本机凭据')} · ${credTargetTitle}`),
             button(msg('取消'), () => void cancelInlineCred(), { 'data-inline-cred-cancel': '' })),
-          h('small', null, `${msg('平台 ')}${credPrompt.pluginId}${msg(' · 允许主机 ')}${credPrompt.allowedHosts.join(', ')}`),
+          isCandidateCred
+            ? (credPrompt.originHost && credPrompt.label && credPrompt.label !== credPrompt.originHost &&
+                h('small', null, `${tr('目标主机 ', 'Target host ')}${credPrompt.originHost}`))
+            : h('small', null, `${msg('平台 ')}${credPrompt.pluginId ?? ''}${msg(' · 允许主机 ')}${(credPrompt.allowedHosts ?? []).join(', ')}`),
           credPrompt.reason && h('p', null, term(credPrompt.reason)),
-          h('div', { className: 'wn-auto-ctx' },
-            h('span', { className: 'wn-auto-ctx-badge' }, msg('✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型'))),
+          h('div', { className: 'wn-auto-ctx', 'data-zero-echo-notice': '' },
+            h('span', { className: 'wn-auto-ctx-badge' }, isCandidateCred
+              ? tr('凭据仅存入本机隔离凭据库，绝不进入聊天记录或模型上下文', 'Stored strictly in isolated local credential vault — never enters chat history or model context')
+              : msg('✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型'))),
           h('input', {
             type: 'password',
+            autoComplete: 'off',
             value: credVal,
-            'aria-label': `${credPrompt.label} ${msg('个人只读凭据')}`,
-            placeholder: credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…'),
+            'aria-label': isCandidateCred
+              ? tr('只读凭据', 'Read-only credential')
+              : `${credTargetTitle} ${msg('个人只读凭据')}`,
+            placeholder: isCandidateCred
+              ? candidatePlaceholder
+              : (credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…')),
             'data-inline-cred-input': '',
+            ...(isCandidateCred ? { 'data-probe-cred-input': '' } : {}),
             className: 'wn-picker-input',
-            onChange: (e: any) => setCredVal(e.target.value),
-            onKeyDown: (e: any) => { if (e.key === 'Enter') { e.preventDefault(); void submitInlineCred(); } }
+            onChange: (e: any) => {
+              setCredVal(e.target.value);
+              if (credError) setCredError(null);
+            },
+            onKeyDown: (e: any) => {
+              if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                void submitInlineCred();
+              }
+            }
           }),
+          credError && h('small', { className: 'wn-anomaly-err', role: 'alert', 'data-inline-cred-error': '' }, credError),
           h('div', { className: 'wn-link-actions' },
             h('button', {
               type: 'button',
               className: 'wn-new-sess-btn',
               disabled: credBusy || !credVal.trim(),
               'data-inline-cred-submit': '',
+              ...(isCandidateCred ? { 'data-probe-cred-submit': '' } : {}),
               onClick: () => void submitInlineCred()
-            }, credBusy ? msg('保存中…') : msg('保存并测试连通')),
+            }, isCandidateCred
+              ? (credBusy ? tr('提交中…', 'Submitting…') : tr('安全提交并探测', 'Submit securely & probe'))
+              : (credBusy ? msg('保存中…') : msg('保存并测试连通'))),
             button(msg('取消'), () => void cancelInlineCred())))),
       h('dialog', {
         ref: approvalDialog,
@@ -3294,8 +3472,30 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     });
 
     const { workspaceId: wfWorkspaceId, data: wfData, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
+    const [selectedId, setSelectedId] = React.useState<string | null>(null);
+    const [customSelected, setCustomSelected] = React.useState(false);
+    const [supplement, setSupplement] = React.useState('');
+    const [submittedTurnKey, setSubmittedTurnKey] = React.useState('');
+    const supplementInputRef = React.useRef<HTMLInputElement | null>(null);
 
-    if (!turnClosed || sessionRunning || !chatStateKey || !wfData?.trusted || !activeWorkflow || activeWorkflow.stage === 'COMPLETED') {
+    const turnInstanceKey = `${sessionId ?? ''}:${turnNumber}`;
+    const prevTurnKeyRef = React.useRef(turnInstanceKey);
+    if (prevTurnKeyRef.current !== turnInstanceKey) {
+      prevTurnKeyRef.current = turnInstanceKey;
+      if (selectedId !== null) setSelectedId(null);
+      if (customSelected) setCustomSelected(false);
+      if (supplement !== '') setSupplement('');
+    }
+
+    if (
+      !turnClosed ||
+      sessionRunning ||
+      submittedTurnKey === turnInstanceKey ||
+      !chatStateKey ||
+      !wfData?.trusted ||
+      !activeWorkflow ||
+      activeWorkflow.stage === 'COMPLETED'
+    ) {
       return null;
     }
 
@@ -3303,19 +3503,25 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     type FollowupChipRenderItem = Readonly<{
       id: string;
       label: string;
+      cleanLabel: string;
+      description?: string;
       title: string;
       primary: boolean;
+      recommended: boolean;
       kind: 'open-map' | 'prompt';
       prompt?: string;
       mode?: WorkshopPromptDispatchMode;
     }>;
 
-    const renderItems: readonly FollowupChipRenderItem[] = extracted.length >= 2 && extracted.length <= 4
+    const renderItems: readonly FollowupChipRenderItem[] = extracted.length >= 2 && extracted.length <= 8
       ? extracted.map(c => ({
           id: c.id,
           label: c.label,
+          cleanLabel: c.cleanLabel || c.label,
+          ...(c.description ? { description: c.description } : {}),
           title: c.title,
           primary: c.primary,
+          recommended: c.recommended,
           kind: 'prompt' as const,
           prompt: c.prompt,
           mode: c.mode
@@ -3325,14 +3531,60 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           return {
             id: c.id,
             label: truncateChipLabel(fullLabel, 28),
+            cleanLabel: fullLabel,
             title: fullLabel,
             primary: c.primary,
+            recommended: c.primary,
             kind: c.kind,
             ...(c.prompt ? { prompt: c.prompt, mode: inferWorkshopPromptMode(c.prompt) } : {})
           };
         });
 
     if (renderItems.length === 0) return null;
+
+    const selectedOption = renderItems.find(item => item.id === selectedId) ?? null;
+    const trimmedSupplement = supplement.trim();
+    const canSubmit = Boolean(selectedOption) || trimmedSupplement.length > 0;
+
+    const formatFollowupReply = (opt: FollowupChipRenderItem | null, extraText: string): string => {
+      const optLabel = (opt?.cleanLabel || opt?.label || '').trim();
+      const baseNoColon = optLabel.replace(/[：:]\s*$/, '').trim();
+      if (opt && extraText) {
+        if (opt.mode === 'fill') {
+          return `${baseNoColon || optLabel}：${extraText}`;
+        }
+        return `${optLabel}\n补充说明：${extraText}`;
+      }
+      if (opt) {
+        const rawPrompt = (opt.prompt || '').trim();
+        if (opt.mode === 'fill' && /[：:]\s*$/.test(rawPrompt)) {
+          return baseNoColon || optLabel;
+        }
+        return rawPrompt || optLabel;
+      }
+      return extraText;
+    };
+
+    const submitReply = (overrideOption?: FollowupChipRenderItem | null) => {
+      const targetOpt = overrideOption !== undefined ? overrideOption : selectedOption;
+      if (targetOpt?.kind === 'open-map') {
+        setSubmittedTurnKey(turnInstanceKey);
+        ctx.layout.selectPanel('worknerve');
+        return;
+      }
+      const finalText = formatFollowupReply(targetOpt, trimmedSupplement);
+      if (!finalText) return;
+      const sent = dispatchWorkshopPrompt(finalText, {
+        mode: 'send',
+        workspaceId: wfWorkspaceId
+      });
+      if (sent) {
+        setSubmittedTurnKey(turnInstanceKey);
+        setSelectedId(null);
+        setCustomSelected(false);
+        setSupplement('');
+      }
+    };
 
     return h('div', {
       className: 'wn-native wn-turn-followups',
@@ -3342,24 +3594,85 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       'data-workshop-followup-turn': String(turnNumber)
     },
       h('style', null, styles),
-      renderItems.map(item =>
+      h('div', { className: 'wn-grill-options' },
+        renderItems.map(item => {
+          const isSelected = selectedOption?.id === item.id;
+          return h('button', {
+            key: item.id,
+            type: 'button',
+            className: 'wn-followup-chip' + (item.primary ? ' wn-followup-chip-primary' : '') + (isSelected ? ' is-selected' : ''),
+            title: item.title,
+            'aria-pressed': isSelected,
+            'data-workshop-followup-chip': item.id,
+            'data-workshop-followup-mode': item.kind === 'open-map' ? 'open-map' : (item.mode ?? 'send'),
+            ...(item.primary ? { 'data-workshop-primary-chip': '' } : {}),
+            onClick: () => {
+              if (item.kind === 'open-map') {
+                ctx.layout.selectPanel('worknerve');
+                return;
+              }
+              if (selectedId === item.id) {
+                if (trimmedSupplement.length === 0) {
+                  submitReply(item);
+                } else {
+                  setSelectedId(null);
+                }
+                return;
+              }
+              setSelectedId(item.id);
+              setCustomSelected(false);
+              if (item.mode === 'fill') {
+                setTimeout(() => { supplementInputRef.current?.focus(); }, 0);
+              }
+            }
+          },
+            h('span', { className: 'wn-grill-check', 'aria-hidden': 'true' }, isSelected ? '✓' : ''),
+            h('span', { className: 'wn-grill-opt-body' },
+              h('span', { className: 'wn-grill-opt-label' }, item.cleanLabel),
+              item.recommended && h('span', { className: 'wn-grill-rec' }, tr('推荐', 'Recommended')),
+              item.description && h('span', { className: 'wn-grill-opt-desc' }, item.description)));
+        }),
         h('button', {
-          key: item.id,
           type: 'button',
-          className: item.primary ? 'wn-followup-chip wn-followup-chip-primary' : 'wn-followup-chip',
-          title: item.title,
-          'data-workshop-followup-chip': item.id,
-          'data-workshop-followup-mode': item.kind === 'open-map' ? 'open-map' : (item.mode ?? 'send'),
-          ...(item.primary ? { 'data-workshop-primary-chip': '' } : {}),
+          className: 'wn-grill-custom' + (customSelected ? ' is-selected' : ''),
+          'aria-pressed': customSelected,
+          'data-workshop-followup-custom': '',
           onClick: () => {
-            if (item.kind === 'open-map') {
-              ctx.layout.selectPanel('worknerve');
-            } else if (item.prompt) {
-              dispatchWorkshopPrompt(item.prompt, { mode: item.mode, workspaceId: wfWorkspaceId });
+            if (customSelected) {
+              setCustomSelected(false);
+            } else {
+              setSelectedId(null);
+              setCustomSelected(true);
+              setTimeout(() => { supplementInputRef.current?.focus(); }, 0);
             }
           }
         },
-          h('span', { className: 'wn-wf-pill-text' }, item.label))));
+          h('span', { className: 'wn-grill-check', 'aria-hidden': 'true' }, customSelected ? '✓' : ''),
+          h('span', { className: 'wn-grill-opt-label' }, tr('其他 / 自定义', 'Other / Custom')))),
+      h('div', { className: 'wn-grill-supplement-row' },
+        h('input', {
+          ref: supplementInputRef,
+          type: 'text',
+          className: 'wn-grill-input',
+          value: supplement,
+          placeholder: tr('补充说明、平台地址或筛选范围（可选）', 'Additional notes, platform URL, or filter scope (optional)'),
+          'aria-label': tr('补充说明', 'Additional notes'),
+          'data-workshop-followup-input': '',
+          onChange: (e: any) => setSupplement(e.target.value),
+          onKeyDown: (e: any) => {
+            if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              if (canSubmit) submitReply();
+            }
+          }
+        }),
+        h('button', {
+          type: 'button',
+          className: 'wn-grill-submit',
+          disabled: !canSubmit,
+          'data-workshop-followup-submit': '',
+          onClick: () => { if (canSubmit) submitReply(); }
+        }, tr('发送回复', 'Send reply'))));
   }
 
   ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
@@ -3416,10 +3729,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 }
 
 const styles = `
-.wn-native,.wn-brief { --wn-accent:var(--accent,#0b7a6b); --wn-on-accent:var(--on-accent,#ffffff) }
-[data-theme="dark"] .wn-native,[data-theme="dark"] .wn-brief,.dark .wn-native,.dark .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22) }
+.wn-native,.wn-brief { --wn-accent:var(--accent,#0b7a6b); --wn-on-accent:var(--on-accent,#ffffff); --wn-fg:var(--text,#0f172a) }
+[data-theme="dark"] .wn-native,[data-theme="dark"] .wn-brief,.dark .wn-native,.dark .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22); --wn-fg:var(--text,#e6edf3) }
 @media (prefers-color-scheme:dark) {
-  :root:not([data-theme="light"]) .wn-native,:root:not([data-theme="light"]) .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22) }
+  :root:not([data-theme="light"]):not(:has(body[data-theme="light"])) .wn-native,:root:not([data-theme="light"]):not(:has(body[data-theme="light"])) .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22); --wn-fg:var(--text,#e6edf3) }
 }
 .wn-native { display:flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; max-width:100% }
 .wn-wf-bar,.wn-draft-bar { display:inline-flex; align-items:center; flex:0 1 auto; min-width:0; max-width:100%; padding:0; border:0; background:transparent }
@@ -3437,6 +3750,7 @@ const styles = `
 .wn-wf-targets { display:flex; flex-wrap:wrap; gap:5px }
 .wn-wf-target-tag { display:inline-flex; align-items:center; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:2px 7px; border-radius:5px; font-size:11px; font-weight:550; background:color-mix(in srgb,currentColor 7%,transparent) }
 .wn-wf-target-tag.probed { background:color-mix(in srgb,var(--wn-accent) 11%,transparent); color:var(--wn-accent) }
+.wn-wf-target-tag.auth-required { background:color-mix(in srgb,var(--warning,#b45309) 12%,transparent); color:var(--warning,#b45309) }
 .wn-wf-choices { display:grid; gap:5px }
 .wn-wf-btn { width:100%; box-sizing:border-box; padding:5px 9px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 11%,transparent); background:transparent; color:color-mix(in srgb,currentColor 82%,transparent); cursor:pointer; text-align:left; font-family:inherit; font-size:12px; font-weight:450; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:background .14s ease,border-color .14s ease,color .14s ease }
 .wn-wf-btn:hover:not(:disabled) { background:color-mix(in srgb,currentColor 5.5%,transparent); border-color:color-mix(in srgb,currentColor 17%,transparent); color:inherit }
@@ -3448,7 +3762,11 @@ const styles = `
 .wn-link-panel { margin:4px 0 12px; }
 .wn .wn-binding { background:var(--accent-bg); color:var(--text); padding:10px; border-radius:10px; }
 .wn-binding,.wn-native .wn-link-dialog { font-size:13px; font-weight:400; line-height:1.5; overflow-wrap:anywhere; white-space:normal }
-.wn-native .wn-link-dialog { margin:auto; padding:18px; width:min(420px,94vw); max-height:85dvh; background:Canvas; color:CanvasText; border:1px solid color-mix(in srgb,currentColor 12%,transparent); border-radius:12px; box-shadow:0 12px 40px #0002; }
+.wn-native .wn-link-dialog { margin:auto; padding:18px; width:min(420px,94vw); max-height:85dvh; box-sizing:border-box; background:var(--paper,Canvas); color:var(--text,CanvasText); border:1px solid color-mix(in srgb,currentColor 14%,transparent); border-radius:12px; box-shadow:0 12px 40px #0003; }
+[data-theme="dark"] .wn-native .wn-link-dialog,.dark .wn-native .wn-link-dialog { background:var(--paper,#161b22); color:var(--text,#e6edf3) }
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]) .wn-native .wn-link-dialog { background:var(--paper,#161b22); color:var(--text,#e6edf3) }
+}
 .wn-link-dialog::backdrop { background:#0f172a38 }
 .wn-link-body { display:grid; gap:7px; margin:6px 0 }
 .wn-binding p { margin:2px 0 }
@@ -3457,24 +3775,40 @@ const styles = `
 .wn-link-caption strong { font-size:15px; font-weight:600 }
 .wn-binding .wn-link-item { display:grid; gap:3px; margin-top:7px; padding-block:7px; border-top:1px solid color-mix(in srgb,currentColor 10%,transparent) }
 .wn-binding small { font-size:12px; opacity:.74; padding-left:8px }
-.wn-binding .wn-link-actions button:first-child { background:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)) }
+.wn-binding .wn-link-actions button:first-child { background:var(--wn-accent); color:var(--wn-on-accent) }
 .wn-native button:hover,.wn .wn-binding button:hover { background:color-mix(in srgb,currentColor 7%,transparent) }
 .wn-native button.wn-wf-status-pill,.wn-native button.wn-draft-ghost-chip { display:inline-flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; box-sizing:border-box; border-radius:999px; font-size:12px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 12.5%,transparent); background:color-mix(in srgb,currentColor 2.8%,transparent); color:color-mix(in srgb,currentColor 74%,transparent); transition:background .14s ease,border-color .14s ease,color .14s ease }
 .wn-native button.wn-wf-status-pill { max-width:260px; height:26px; padding:0 10px }
 .wn-native button.wn-draft-ghost-chip { max-width:240px; height:28px; padding:0 11px }
 .wn-native button.wn-wf-status-pill:hover,.wn-native button.wn-draft-ghost-chip:hover { background:color-mix(in srgb,currentColor 6.5%,transparent); border-color:color-mix(in srgb,currentColor 19%,transparent); color:color-mix(in srgb,currentColor 92%,transparent) }
 .wn-native button.wn-wf-status-pill:focus-visible,.wn-native button.wn-draft-ghost-chip:focus-visible { outline:2px solid color-mix(in srgb,currentColor 26%,transparent); outline-offset:1px }
-.wn-turn-followups { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:2px 0 6px; padding:0; width:100% }
-.wn-native button.wn-followup-chip { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto; min-width:0; max-width:280px; height:28px; padding:0 11px; box-sizing:border-box; border-radius:999px; font-size:12px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:color-mix(in srgb,currentColor 3.2%,transparent); color:color-mix(in srgb,currentColor 84%,transparent); transition:background .14s ease,border-color .14s ease,color .14s ease }
-.wn-native button.wn-followup-chip:hover:not(:disabled) { background:color-mix(in srgb,currentColor 7%,transparent); border-color:color-mix(in srgb,currentColor 22%,transparent); color:inherit }
-.wn-native button.wn-followup-chip-primary { border-color:color-mix(in srgb,var(--wn-accent) 34%,transparent); background:color-mix(in srgb,var(--wn-accent) 10%,transparent); color:color-mix(in srgb,var(--wn-accent) 88%,currentColor); font-weight:600 }
-.wn-native button.wn-followup-chip-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-accent) 16%,transparent); border-color:color-mix(in srgb,var(--wn-accent) 46%,transparent); color:color-mix(in srgb,var(--wn-accent) 92%,currentColor) }
-.wn-native button.wn-followup-chip:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 42%,currentColor); outline-offset:1px }
-.wn-binding .wn-link-actions button:first-child:hover { background:var(--accent,#0b7a6b); filter:brightness(.93) }
+.wn-native.wn-turn-followups { display:grid; gap:8px; width:100%; max-width:640px; min-width:0; box-sizing:border-box; overflow:hidden; margin:4px 0 8px; padding:10px 11px; border-radius:10px; color:var(--wn-fg); border:1px solid color-mix(in srgb,var(--wn-fg) 13%,transparent); background:color-mix(in srgb,var(--wn-fg) 2.2%,transparent) }
+.wn-grill-options { display:grid; gap:6px; min-width:0; max-width:100% }
+.wn-native button.wn-followup-chip,.wn-native button.wn-grill-custom { display:flex; align-items:flex-start; gap:8px; width:100%; min-width:0; max-width:100%; height:auto; min-height:34px; padding:7px 10px; box-sizing:border-box; border-radius:8px; font-size:12.5px; font-weight:500; line-height:1.42; font-variant-numeric:tabular-nums; text-align:left; white-space:normal; overflow-wrap:anywhere; border:1px solid color-mix(in srgb,var(--wn-fg) 15%,transparent); background:color-mix(in srgb,var(--wn-fg) 1.8%,transparent); color:var(--wn-fg); transition:background .12s ease,border-color .12s ease }
+.wn-native button.wn-grill-custom { min-height:30px; padding:5px 10px; font-size:12px; border-style:dashed; color:color-mix(in srgb,var(--wn-fg) 82%,transparent) }
+.wn-native button.wn-followup-chip:hover:not(:disabled),.wn-native button.wn-grill-custom:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-fg) 5.5%,transparent); border-color:color-mix(in srgb,var(--wn-fg) 24%,transparent); color:var(--wn-fg) }
+.wn-native button.wn-followup-chip-primary:not([aria-pressed="true"]) { border-color:color-mix(in srgb,var(--wn-accent) 28%,var(--wn-fg) 12%); background:color-mix(in srgb,var(--wn-accent) 4.5%,transparent) }
+.wn-native button.wn-followup-chip[aria-pressed="true"],.wn-native button.wn-grill-custom[aria-pressed="true"] { border-style:solid; border-color:color-mix(in srgb,var(--wn-accent) 64%,transparent); background:color-mix(in srgb,var(--wn-accent) 11%,transparent); color:var(--wn-fg) }
+.wn-native button.wn-followup-chip:focus-visible,.wn-native button.wn-grill-custom:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 48%,var(--wn-fg)); outline-offset:1px }
+.wn-grill-check { flex:none; width:16px; height:16px; margin-top:1px; box-sizing:border-box; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:700; line-height:1; border:1.5px solid color-mix(in srgb,var(--wn-fg) 32%,transparent); background:transparent; color:transparent; transition:background .12s ease,border-color .12s ease,color .12s ease }
+.wn-native button[aria-pressed="true"] .wn-grill-check { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-grill-opt-body { flex:1 1 auto; min-width:0; display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 7px }
+.wn-grill-opt-label { font-weight:560; min-width:0; overflow-wrap:anywhere }
+.wn-grill-rec { flex:none; display:inline-flex; align-items:center; padding:0 6px; border-radius:999px; font-size:10.5px; font-weight:600; line-height:16px; background:color-mix(in srgb,var(--wn-accent) 14%,transparent); color:var(--wn-accent) }
+.wn-grill-opt-desc { flex:1 1 100%; min-width:0; font-size:11.5px; font-weight:450; line-height:1.4; color:color-mix(in srgb,var(--wn-fg) 74%,transparent); overflow-wrap:anywhere }
+.wn-grill-supplement-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; max-width:100%; padding-top:2px }
+.wn-grill-input { flex:1 1 180px; min-width:0; max-width:100%; height:32px; box-sizing:border-box; padding:0 10px; border-radius:7px; border:1px solid color-mix(in srgb,var(--wn-fg) 20%,transparent); background:transparent; color:var(--wn-fg); font-family:inherit; font-size:12.5px; line-height:30px }
+.wn-grill-input::placeholder { color:color-mix(in srgb,var(--wn-fg) 60%,transparent) }
+.wn-grill-input:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 44%,transparent); outline-offset:0; border-color:var(--wn-accent) }
+.wn-native button.wn-grill-submit { flex:0 0 auto; height:32px; padding:0 13px; box-sizing:border-box; border-radius:7px; border:1px solid transparent; background:var(--wn-accent); color:var(--wn-on-accent); font-size:12.5px; font-weight:600; line-height:30px; text-align:center; white-space:nowrap; transition:filter .12s ease,opacity .12s ease }
+.wn-native button.wn-grill-submit:hover:not(:disabled) { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.93) }
+.wn-native button.wn-grill-submit:disabled { background:color-mix(in srgb,var(--wn-fg) 9%,transparent); color:color-mix(in srgb,var(--wn-fg) 52%,transparent); cursor:not-allowed }
+.wn-native button.wn-grill-submit:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 52%,currentColor); outline-offset:1px }
+.wn-binding .wn-link-actions button:first-child:hover { background:var(--wn-accent); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.55; cursor:wait }
-.wn-auto-ctx { margin-top:6px; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,var(--accent,#0b7a6b) 8%,transparent); border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 18%,transparent); display:grid; gap:5px }
+.wn-auto-ctx { margin-top:6px; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,var(--wn-accent) 9%,transparent); border:1px solid color-mix(in srgb,var(--wn-accent) 22%,transparent); display:grid; gap:5px }
 .wn-auto-ctx-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
-.wn-auto-ctx-badge { font-weight:600; color:var(--accent,#0b7a6b); font-size:12px }
+.wn-auto-ctx-badge { font-weight:600; color:var(--wn-accent); font-size:12px }
 .wn-ctx-pre { margin:4px 0 0; padding:8px 10px; max-height:220px; overflow:auto; font-size:11.5px; line-height:1.45; white-space:pre-wrap; word-break:break-word; background:color-mix(in srgb,currentColor 3%,transparent); border:1px solid color-mix(in srgb,currentColor 9%,transparent); border-radius:8px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace }
 .wn-picker { margin-top:8px; padding-top:8px; border-top:1px solid color-mix(in srgb,currentColor 10%,transparent); display:grid; gap:6px }
 .wn-picker-body { display:grid; gap:5px; max-height:260px; overflow:auto }
@@ -3483,12 +3817,12 @@ const styles = `
 .wn-picker-meta { display:grid; gap:2px }
 .wn-picker-meta strong { font-size:12.5px; font-weight:560 }
 .wn-picker-meta small { padding-left:0 !important; opacity:.72; font-size:11.5px }
-.wn-picker-tag { display:inline-block; width:fit-content; padding:1px 6px; border-radius:5px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--accent,#0b7a6b) 11%,transparent); color:var(--accent,#0b7a6b) }
+.wn-picker-tag { display:inline-block; width:fit-content; padding:1px 6px; border-radius:5px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
 .wn-new-sess { margin-top:8px; padding:10px; border-radius:9px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2%,transparent); display:grid; gap:6px; font-size:12.5px }
 .wn-new-sess-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap }
 .wn-new-sess-head small { opacity:.7; font-size:11.5px }
 .wn-new-sess-row { display:flex; gap:6px; align-items:center }
-.wn-new-sess-btn { flex:none; padding:5px 10px !important; border-radius:7px !important; border:0 !important; background:var(--accent,#0b7a6b) !important; color:var(--on-accent,var(--paper,#fff)) !important; cursor:pointer; font-size:12px; font-weight:560 }
+.wn-new-sess-btn { flex:none; padding:5px 10px !important; border-radius:7px !important; border:0 !important; background:var(--wn-accent) !important; color:var(--wn-on-accent) !important; cursor:pointer; font-size:12px; font-weight:560 }
 .wn-new-sess-btn:disabled { opacity:.5; cursor:not-allowed }
 
 /* Right-sidebar Business Brief — serene native DSH Environment panel cadence */

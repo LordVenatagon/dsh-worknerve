@@ -23,7 +23,29 @@ export type PersonalLayerHttpSummaryItem = Readonly<{
   hitCount: number;
   sampleTitles: readonly string[];
 }>;
-export type CredentialPromptPayload = Readonly<{ requestId: string; sourceInstanceId: string; label: string; pluginId: string; authMode: string; authChannel: string; allowedHosts: readonly string[]; reason?: string }>;
+export type CandidateProbeAuthMode = 'token' | 'basic' | 'bearer';
+export type CandidateProbeCredentialEntry = Readonly<{
+  originHost: string;
+  platformHint: string;
+  authMode: CandidateProbeAuthMode;
+  secretValue: string;
+  updatedAt: string;
+}>;
+export type CredentialPromptPayload = Readonly<{
+  requestId: string;
+  promptId?: string;
+  sourceInstanceId: string;
+  label: string;
+  pluginId: string;
+  authMode: string;
+  authChannel: string;
+  allowedHosts: readonly string[];
+  reason?: string;
+  isCandidateProbe?: boolean;
+  originHost?: string;
+  platformHint?: string;
+  placeholder?: string;
+}>;
 export type ApprovalRequestPayload = Readonly<{ type: 'approval-request'; approvalId: string; packageId: string; packageVersion: string; digest: string; validationReport?: AdapterValidationReport; topologyCount: number; standardsCount: number; customModulesCount: number; limitations: readonly string[] }>;
 export type EnterpriseBridgeEvent =
   | Readonly<{
@@ -34,7 +56,13 @@ export type EnterpriseBridgeEvent =
   | Readonly<{ kind: 'credential-request'; subject: string; prompt: CredentialPromptPayload }>
   | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>
   | Readonly<{ kind: 'approval-request'; subject: string; request: ApprovalRequestPayload }>
-  | Readonly<{ kind: 'approval-resolved'; subject: string; approvalId: string; approved: boolean }>;
+  | Readonly<{
+      kind: 'approval-resolved';
+      subject: string;
+      approvalId: string;
+      approved: boolean;
+      decision?: 'approved' | 'rejected' | 'superseded' | 'expired';
+    }>;
 
 export type ViewerIdentityCandidateHttpItem = Readonly<{
   id: string;
@@ -264,6 +292,19 @@ export type EnterpriseHttpRouterDeps = Readonly<{
     input: EverydayFeedbackReportHttpInput
   ) => EverydayFeedbackReportHttpResult;
   resetLocalDataForSubject: (subject: string) => Promise<ResetLocalDataHttpResult>;
+  storeCandidateProbeCredential: (
+    subject: string,
+    input: Readonly<{
+      promptId?: string;
+      originHost: string;
+      label?: string;
+      platformHint?: string;
+      authMode?: CandidateProbeAuthMode;
+      secretValue: string;
+    }>
+  ) =>
+    | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -788,6 +829,56 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     sendJson(res, outcome, 200);
   });
 
+  registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/probe-credential`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) {
+      return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    }
+    const promptId = asNonEmptyString(body.promptId) ?? asNonEmptyString(body.requestId);
+    const originHost = asNonEmptyString(body.originHost);
+    const label = asNonEmptyString(body.label);
+    const platformHint = asNonEmptyString(body.platformHint);
+    const rawAuthMode = asNonEmptyString(body.authMode);
+    if (rawAuthMode && rawAuthMode !== 'token' && rawAuthMode !== 'basic' && rawAuthMode !== 'bearer') {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'authMode must be "token", "basic", or "bearer"' } },
+        400
+      );
+    }
+    const secretValue =
+      typeof body.secretValue === 'string'
+        ? body.secretValue.trim()
+        : typeof body.secret === 'string'
+          ? body.secret.trim()
+          : typeof body.token === 'string'
+            ? body.token.trim()
+            : '';
+    if (!originHost || !secretValue) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'originHost and secretValue are required' } },
+        400
+      );
+    }
+    const outcome = deps.storeCandidateProbeCredential(subject, {
+      ...(promptId ? { promptId } : {}),
+      originHost,
+      ...(label ? { label } : {}),
+      ...(platformHint ? { platformHint } : {}),
+      ...(rawAuthMode ? { authMode: rawAuthMode as CandidateProbeAuthMode } : {}),
+      secretValue
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    sendJson(
+      res,
+      { ok: true, originHost: outcome.originHost, authMode: outcome.authMode, configured: true },
+      200
+    );
+  });
+
   registerEnterprisePostRoute(`${enterpriseBasePath}/perception-rules/delete`, async (body, res, subject) => {
     const grant = deps.getActiveGrant(subject);
     if (!grant) return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
@@ -1133,9 +1224,15 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       for (const a of deps.pendingApprovalRequests.values()) write('approval-request', a.request);
       const unsub = (ev: EnterpriseBridgeEvent) => {
         if (ev.kind === 'credential-request') write('credential-request', ev.prompt);
-        else if (ev.kind === 'credential-resolved') write('credential-resolved', { requestId: ev.requestId });
+        else if (ev.kind === 'credential-resolved') write('credential-resolved', { requestId: ev.requestId, promptId: ev.requestId });
         else if (ev.kind === 'approval-request') write('approval-request', ev.request);
-        else if (ev.kind === 'approval-resolved') write('approval-resolved', { approvalId: ev.approvalId, approved: ev.approved });
+        else if (ev.kind === 'approval-resolved') {
+          write('approval-resolved', {
+            approvalId: ev.approvalId,
+            approved: ev.approved,
+            ...(ev.decision ? { decision: ev.decision } : {})
+          });
+        }
         else if (ev.kind === 'seen') write('seen', { subject: ev.subject, receipt: ev.receipt });
         else write(ev.kind, { subject: ev.subject });
       };

@@ -521,6 +521,12 @@ export async function apply(ctx) {
   if (await wsPicker.isVisible().catch(() => false)) {
     await wsPicker.click();
     await page.locator('[role="menu"], [role="listbox"]').getByText('pay-core').first().click();
+    await expect(wsPicker).toContainText('pay-core', { timeout: 5_000 });
+    await page.waitForFunction(() => {
+      const items = Array.from(document.querySelectorAll('[role="treeitem"]'));
+      const payIdx = items.findIndex(el => (el.textContent || '').trim() === 'pay-core');
+      return payIdx >= 0 && items[payIdx]?.getAttribute('aria-expanded') === 'true' && items[payIdx + 1]?.getAttribute('aria-selected') === 'true';
+    }, undefined, { timeout: 5_000 });
   }
   await expect(composer).toBeVisible({ timeout: 10_000 });
   assert.equal(await page.locator('[data-workshop-draft-chip], [data-workshop-draft-bar]').count(), 0, 'pay-core draft must have 0 workshop DOM nodes');
@@ -562,7 +568,9 @@ export async function apply(ctx) {
 
   await expect(page.getByText('已完成本机环境与可用平台扫描').first()).toBeVisible({ timeout: 15_000 });
   const wsTurn1Call = (await getCtrl()).calls.at(-1);
-  assert.equal(wsTurn1Call.workshopToolNames.length, 9, `Workshop must expose all 9 workshop tools, got ${wsTurn1Call.workshopToolNames.length}`);
+  assert.equal(wsTurn1Call.workshopToolNames.length, 11, `Workshop must expose all 11 workshop tools, got ${wsTurn1Call.workshopToolNames.length}`);
+  assert.equal(wsTurn1Call.workshopToolNames.includes('worknerve_workshop_probe_source'), true, 'Workshop must expose worknerve_workshop_probe_source');
+  assert.equal(wsTurn1Call.workshopToolNames.includes('worknerve_workshop_request_probe_credential'), true, 'Workshop must expose worknerve_workshop_request_probe_credential');
   assert.equal(wsTurn1Call.hasWorkshopContext, true, 'Workshop must inject <worknerve-workshop-context>');
 
   // Verify right-side `Adapter 初始化引导` panel auto-opened ONCE (mutually exclusive title, NOT `需求简要`) & `业务关联` hidden!
@@ -583,29 +591,46 @@ export async function apply(ctx) {
   const autoKeys = await page.evaluate(() => Object.keys(window.sessionStorage).filter(k => k.startsWith('wn.workshopAutoOpened.') && window.sessionStorage.getItem(k) === '1'));
   assert.equal(autoKeys.length, 1, `Expected 1 wn.workshopAutoOpened key, got ${JSON.stringify(autoKeys)}`);
 
-  // Verify `[data-workshop-turn-followups]` under Turn 1: URL option uses `fill`, deterministic option auto-sends Turn 2 & cleans Turn 1 chips!
+  // Verify `[data-workshop-turn-followups]` under Turn 1 (`/grill-me`-style inline choice + supplement):
+  // Single-click selects (`aria-pressed="true"`) without premature send; typing supplement + clicking submit sends combined reply & clears card!
   const turn1Followups = page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="1"]');
   await expect(turn1Followups).toBeVisible({ timeout: 5_000 });
   const turn1Chips = turn1Followups.locator('[data-workshop-followup-chip]');
+  const turn1Input = turn1Followups.locator('[data-workshop-followup-input]');
+  const turn1Submit = turn1Followups.locator('[data-workshop-followup-submit]');
   assert.equal(await turn1Chips.count(), 3, 'Expected 3 follow-up chips under Turn 1');
   assert.equal(await turn1Chips.nth(0).getAttribute('data-workshop-followup-mode'), 'send');
   assert.equal(await turn1Chips.nth(1).getAttribute('data-workshop-followup-mode'), 'fill');
+  await expect(turn1Submit).toBeDisabled();
 
   await turn1Chips.nth(1).click();
+  await expect(turn1Chips.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(turn1Chips.nth(0)).toHaveAttribute('aria-pressed', 'false');
+  await expect(turn1Submit).toBeEnabled();
   await page.waitForTimeout(150);
-  assert.equal(((await composer.textContent()) ?? '').trim(), '2. 平台地址：', 'URL follow-up option must use fill mode');
-  assert.equal(await turn1Followups.count(), 1, 'Fill mode must NOT submit Turn 2');
+  assert.equal(await turn1Followups.count(), 1, 'Single-clicking fill option must select without prematurely submitting Turn 2');
 
-  await turn1Chips.nth(0).click(); // 1-click replaces draft & auto-sends Turn 2
+  await turn1Chips.nth(0).click();
+  await expect(turn1Chips.nth(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(turn1Chips.nth(1)).toHaveAttribute('aria-pressed', 'false');
+  await page.waitForTimeout(150);
+  assert.equal(await turn1Followups.count(), 1, 'Single-clicking send option must select without prematurely submitting Turn 2');
+
+  const turn1Supplement = '先聚焦支付核心仓';
+  await turn1Input.fill(turn1Supplement);
+  await turn1Submit.click();
   await expect(page.getByText('已完成 3 个企业数据源只读字段探测').first()).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="2"]')).toBeVisible({ timeout: 5_000 });
-  assert.equal(await page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="1"]').count(), 0, 'Turn 1 follow-up chips must vanish once Turn 2 exists');
-  assert.equal(((await getCtrl()).calls.at(-1)?.lastUserText ?? '').trim(), '1. 接入已发现平台');
+  assert.equal(await page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="1"]').count(), 0, 'Turn 1 follow-up card must clear once Turn 2 is sent');
+  assert.equal(
+    ((await getCtrl()).calls.at(-1)?.lastUserText ?? '').trim(),
+    `1. 接入已发现平台\n补充说明：${turn1Supplement}`
+  );
 
   // Close right panel manually -> confirm it stays closed across Turn 3 (once-only auto-open, zero nagging!)
   await panelToggle.click();
   await expect(panelToggle).toHaveAttribute('aria-expanded', 'false');
-  console.log(`[Act 2/4 PASS] Workshop chat UX (blank composer, 1-click draft, turnTail fill/send, mutually exclusive panel, pay-core isolation) verified (${elapsed()})`);
+  console.log(`[Act 2/4 PASS] Workshop chat UX (blank composer, 1-click draft, inline choice + supplement submit, mutually exclusive panel, pay-core isolation) verified (${elapsed()})`);
 
   // =========================================================================
   // ACT 3 · Stage B Multi-Source No-Rug-Pull & Real Self-Signed TLS CA
@@ -678,11 +703,15 @@ export async function apply(ctx) {
   const manifestPath = join(artifactDir, 'enterprise-acme-phase1-1.0.0.json');
   await writeFile(manifestPath, JSON.stringify(baseManifest, null, 2));
 
-  // Trigger Turn 3 via Turn 2 follow-up chip 1 with queued `worknerve_workshop_build_adapter` -> inline human approval!
+  // Trigger Turn 3 via Turn 2 inline choice selection + submit with queued `worknerve_workshop_build_adapter` -> inline human approval!
   await context.request.post(`${origin}/__phase1_control`, {
     data: { action: 'queue-tools', tools: [{ name: 'worknerve_workshop_build_adapter', args: { manifestPath } }] }
   });
-  await page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="2"] [data-workshop-followup-chip]').first().click();
+  const turn2Followups = page.locator('[data-workshop-turn-followups][data-workshop-followup-turn="2"]');
+  const turn2Chip0 = turn2Followups.locator('[data-workshop-followup-chip]').first();
+  await turn2Chip0.click();
+  await expect(turn2Chip0).toHaveAttribute('aria-pressed', 'true');
+  await turn2Followups.locator('[data-workshop-followup-submit]').click();
 
   const approvalDialog = page.locator('dialog[data-inline-approval-dialog]');
   await expect(approvalDialog).toBeVisible({ timeout: 15_000 });

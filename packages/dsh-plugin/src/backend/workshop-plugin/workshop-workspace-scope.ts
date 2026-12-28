@@ -407,10 +407,104 @@ export function detectAdapterRepoCandidate(cwd: string): AdapterRepoCandidateDet
   return Object.freeze({ isCandidate: false });
 }
 
+function extractEnvironmentMainDirectory(env: any): string | undefined {
+  if (!env || typeof env !== 'object') return undefined;
+  const direct =
+    asNonEmptyString(env.mainDirectory) ??
+    asNonEmptyString(env.cwd) ??
+    asNonEmptyString(env.path) ??
+    asNonEmptyString(env.root) ??
+    asNonEmptyString(env.directory);
+  if (direct) return direct;
+  if (Array.isArray(env.resources)) {
+    for (const res of env.resources) {
+      const p = asNonEmptyString(
+        typeof res === 'string' ? res : res?.path ?? res?.cwd ?? res?.directory ?? res?.root
+      );
+      if (p) return p;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a workspace entry's local directory across both DSH `0.3.x` (`entry.cwd`/`entry.path`)
+ * and DSH `0.4.0-rc.1` (`entry.defaultEnvironmentId` / `entry.record.defaultEnvironmentId` resolved
+ * via `ctx.workspaceRegistry.environments` or `ctx.environments`).
+ */
+export function extractWorkspaceEntryCwd(entry: any, ctx?: any): string | undefined {
+  if (!entry || typeof entry !== 'object') return undefined;
+
+  const directCandidates: unknown[] = [
+    entry.cwd,
+    entry.path,
+    entry.root,
+    entry.directory,
+    entry.record?.cwd,
+    entry.record?.path,
+    entry.record?.root,
+    entry.record?.directory,
+    entry.host?.cwd,
+    entry.host?.path
+  ];
+  for (const cand of directCandidates) {
+    const hit = asNonEmptyString(cand);
+    if (hit) return hit;
+  }
+
+  const inlineEnvDir =
+    extractEnvironmentMainDirectory(entry.environment) ??
+    extractEnvironmentMainDirectory(entry.defaultEnvironment);
+  if (inlineEnvDir) return inlineEnvDir;
+
+  const envId =
+    asNonEmptyString(entry.defaultEnvironmentId) ??
+    asNonEmptyString(entry.environmentId) ??
+    asNonEmptyString(entry.record?.defaultEnvironmentId) ??
+    asNonEmptyString(entry.record?.environmentId);
+
+  if (envId) {
+    const envStores: any[] = [];
+    try {
+      if (ctx?.workspaceRegistry?.environments) envStores.push(ctx.workspaceRegistry.environments);
+    } catch {
+      /* ignore unavailable workspaceRegistry.environments */
+    }
+    try {
+      const ctxEnv = typeof ctx?.get === 'function' ? ctx.get('environments') : ctx?.environments;
+      if (ctxEnv) envStores.push(ctxEnv);
+    } catch {
+      /* Cordis throws when accessing uninjected ctx properties */
+    }
+    for (const store of envStores) {
+      if (!store || typeof store !== 'object') continue;
+      if (typeof store.mainDirectory === 'function') {
+        try {
+          const mainDir = asNonEmptyString(store.mainDirectory(envId));
+          if (mainDir) return mainDir;
+        } catch {
+          /* EnvironmentUnknownError or unavailable store */
+        }
+      }
+      if (typeof store.get === 'function') {
+        try {
+          const envDir = extractEnvironmentMainDirectory(store.get(envId));
+          if (envDir) return envDir;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Resolves the workspace CWD for an agent, session, tool exec, or prompt assembly context.
  * Handles Trap 1 (first-turn `agent/created` race) by checking direct `agent`/`session` CWD
- * properties, `ctx.agents.get(sessionId)`, AND `ctx.workspaceRegistry` (`workspaceId` & `sessionIds`).
+ * properties, `ctx.agents.get(sessionId)`, AND `ctx.workspaceRegistry` (`workspaceId` & `sessionIds`),
+ * across both DSH `0.3.x` and DSH `0.4.0-rc.1`.
  */
 export function resolveAgentWorkspaceCwd(ctx: any, agentOrSession: any): string | undefined {
   if (!agentOrSession || typeof agentOrSession !== 'object') return undefined;
@@ -433,6 +527,23 @@ export function resolveAgentWorkspaceCwd(ctx: any, agentOrSession: any): string 
     if (hit) return hit;
   }
 
+  const fromInlineWorkspace =
+    extractWorkspaceEntryCwd(agentOrSession.workspace, ctx) ??
+    extractWorkspaceEntryCwd(agentOrSession.agent?.workspace, ctx);
+  if (fromInlineWorkspace) return fromInlineWorkspace;
+
+  const directEnvId =
+    asNonEmptyString(agentOrSession.environmentId) ??
+    asNonEmptyString(agentOrSession.defaultEnvironmentId) ??
+    asNonEmptyString(agentOrSession.options?.environmentId) ??
+    asNonEmptyString(agentOrSession.session?.header?.environmentId) ??
+    asNonEmptyString(agentOrSession.header?.environmentId) ??
+    asNonEmptyString(agentOrSession.agent?.environmentId);
+  if (directEnvId) {
+    const fromDirectEnv = extractWorkspaceEntryCwd({ defaultEnvironmentId: directEnvId }, ctx);
+    if (fromDirectEnv) return fromDirectEnv;
+  }
+
   const workspaceId =
     asNonEmptyString(agentOrSession.workspaceId) ??
     asNonEmptyString(agentOrSession.options?.workspaceId) ??
@@ -453,7 +564,8 @@ export function resolveAgentWorkspaceCwd(ctx: any, agentOrSession: any): string 
     const fromLiveAgent =
       asNonEmptyString(liveAgent?.cwd) ??
       asNonEmptyString(liveAgent?.options?.cwd) ??
-      asNonEmptyString(liveAgent?.session?.header?.cwd);
+      asNonEmptyString(liveAgent?.session?.header?.cwd) ??
+      extractWorkspaceEntryCwd(liveAgent?.workspace, ctx);
     if (fromLiveAgent) return fromLiveAgent;
   }
 
@@ -467,7 +579,7 @@ export function resolveAgentWorkspaceCwd(ctx: any, agentOrSession: any): string 
   const registry = ctx?.workspaceRegistry;
   if (workspaceId && typeof registry?.get === 'function') {
     const ws = registry.get(workspaceId);
-    const wsCwd = asNonEmptyString(ws?.cwd ?? ws?.path);
+    const wsCwd = extractWorkspaceEntryCwd(ws, ctx);
     if (wsCwd) return wsCwd;
   }
 
@@ -476,14 +588,19 @@ export function resolveAgentWorkspaceCwd(ctx: any, agentOrSession: any): string 
     if (Array.isArray(list)) {
       if (workspaceId) {
         const byWsId = list.find((w: any) => w && String(w.id ?? '') === workspaceId);
-        const wsCwd = asNonEmptyString(byWsId?.cwd ?? byWsId?.path);
+        const wsCwd = extractWorkspaceEntryCwd(byWsId, ctx);
         if (wsCwd) return wsCwd;
       }
       if (sessionId) {
-        const bySession = list.find(
-          (w: any) => w && Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId)
-        );
-        const wsCwd = asNonEmptyString(bySession?.cwd ?? bySession?.path);
+        const bySession = list.find((w: any) => {
+          const sids = Array.isArray(w?.sessionIds)
+            ? w.sessionIds
+            : Array.isArray(w?.record?.sessionIds)
+              ? w.record.sessionIds
+              : undefined;
+          return Boolean(sids && sids.includes(sessionId));
+        });
+        const wsCwd = extractWorkspaceEntryCwd(bySession, ctx);
         if (wsCwd) return wsCwd;
       }
     }
