@@ -8,8 +8,8 @@ Always reuse official public plugins or declarative portal mode before writing L
 
 | Plugin ID | Capabilities & Emitted Candidates | Auth Modes | Operations & `scopeConfig` Notes |
 | --- | --- | --- | --- |
-| `public.gitlab` | `code.read` -> `CodeActivityCandidate` (`code.branch`, `code.commit`, `code.merge-request`) | `token`, `public` | Operations: `gitlab.version.read`, `gitlab.branches.list`, `gitlab.commits.list`, `gitlab.merge_requests.list`. `scopeConfig`: `{ baseUrl, project \| projects[] }`. Degrades gracefully on `/api/v4/version` `403` or GitLab `<15`. |
-| `public.jenkins` | `deployments.read` -> `DeliveryRecordCandidate` (`delivery.build`, `delivery.deployment`) | `token`, `public` | Operations: `jenkins.info.read`, `jenkins.job.builds.list` (bounded `{0,20}` `tree=` slice). **Multi-instance**: bind N isolated `SourceTopologyInstance` entries (e.g. `jenkins-sit`, `jenkins-prod`). `scopeConfig`: `{ baseUrl, job \| jobs[], environment }`. Strips secret build params; credentials use `username:apiToken`. |
+| `public.gitlab` | `code.read` -> `CodeActivityCandidate` (`code.branch`, `code.commit`, `code.merge-request`) | `token`, `public` | **Demand-Driven by default**: `gitlab.version.read`, `gitlab.merge_requests.search`, `gitlab.merge_requests.mine`, `gitlab.projects.list` (plus optional project-scoped `gitlab.branches.list`, `gitlab.commits.list`, `gitlab.merge_requests.list`). `scopeConfig`: `{ baseUrl, tokenHeader? }` — `projects` / `project` / `groups` are strictly **optional** narrowing filters, NEVER required! Degrades gracefully on `/api/v4/version` `403` or GitLab `<15`. |
+| `public.jenkins` | `deployments.read` -> `DeliveryRecordCandidate` (`delivery.build`, `delivery.deployment`) | `token`, `public` | Operations: `jenkins.info.read`, `jenkins.jobs.list`, `jenkins.job.builds.list` (bounded `{0,20}` `tree=` slice). **Multi-instance**: bind N isolated `SourceTopologyInstance` entries (e.g. `jenkins-sit`, `jenkins-prod`). `scopeConfig`: `{ baseUrl, environment?, tokenHeader? }` — `jobs` / `job` are strictly **optional** narrowing filters, NEVER required (auto-discovers jobs when omitted). Strips secret build params; credentials use `username:apiToken`. |
 | `public.ical` | `calendar.read`, `calendar.subscribe` -> `CalendarCandidate` (`calendar.window`, `replace-window`) | `public`, `token` | Operation: `calendar.feed.read`. `scopeConfig`: `{ baseUrl, path, calendarRole, from, through, businessTimeZone }`. Supports RFC 5545 `DTEND`, `DURATION`, and bounded `RRULE`/`EXDATE`/`RECURRENCE-ID` expansion across `public-statutory`, `enterprise-workday`, `enterprise-freeze`, `enterprise-release`, and local-only `personal-private`. |
 | `public.github` | `requirements.read`, `code.read` -> `RequirementCandidate`, `CodeActivityCandidate` | `token`, `public` | Operations: `github.cli.check`, `github.repository.read`. `scopeConfig`: `{ repo, perPage }`. Reuses local `gh` CLI login read-only without installing binaries. |
 | `public.confluence` | `requirements.read` -> `DocumentCandidate` (`kind: 'work.document'`, `resourceType: 'confluence.page'`) | `token`, `browser-session`, `public` | Operations: `confluence.spaces.list`, `confluence.content.list`. `scopeConfig`: `{ baseUrl, spaceKey?, limit? }`. Supports Server/DC (`/rest/api`) & Cloud (`/wiki/rest/api`); never fabricates fake requirements from wiki pages. |
@@ -97,7 +97,7 @@ For internal requirement & standalone todo portals with JSON `GET`/`POST` search
 
 ### 1.2 Copy-Ready `scopeConfig` & `allowedOperations` for All 6 Public Plugins
 
-#### `public.gitlab` (`code.read`)
+#### `public.gitlab` (`code.read`, Demand-Driven — `projects` / `groups` optional)
 ```json
 {
   "pluginId": "public.gitlab",
@@ -105,39 +105,40 @@ For internal requirement & standalone todo portals with JSON `GET`/`POST` search
   "allowedHosts": ["gitlab.corp.internal"],
   "allowedOperations": [
     "gitlab.version.read",
-    "gitlab.branches.list",
-    "gitlab.commits.list",
-    "gitlab.merge_requests.list"
+    "gitlab.merge_requests.search",
+    "gitlab.merge_requests.mine",
+    "gitlab.projects.list"
   ],
   "scopeConfig": {
     "baseUrl": "https://gitlab.corp.internal",
-    "project": "group/repo-a",
-    "projects": ["group/repo-a", "group/repo-b"],
-    "resource": "all",
-    "perPage": 10,
+    "perPage": 20,
     "tokenHeader": "private-token"
   }
 }
 ```
+*(Enterprise Adapter connects GitLab with **URL + Auth + Correlation ID Rules** only: sync queries active requirement/task IDs via `gitlab.merge_requests.search` + current member's MRs via `gitlab.merge_requests.mine` + local workspace / System Adapter anchors. `projects` / `project` / `groups`—along with `gitlab.branches.list`, `gitlab.commits.list`, `gitlab.merge_requests.list`—are strictly **optional** narrowing filters, NEVER required; never ask users to hand-type `group/repo` paths.)*
 
-#### `public.jenkins` (`deployments.read`, multi-instance)
+#### `public.jenkins` (`deployments.read`, multi-instance — `jobs` optional)
 ```json
 {
   "pluginId": "public.jenkins",
   "authMode": "token",
   "environment": "sit",
   "allowedHosts": ["jenkins-sit.corp.internal"],
-  "allowedOperations": ["jenkins.info.read", "jenkins.job.builds.list"],
+  "allowedOperations": [
+    "jenkins.info.read",
+    "jenkins.jobs.list",
+    "jenkins.job.builds.list"
+  ],
   "scopeConfig": {
     "baseUrl": "https://jenkins-sit.corp.internal",
-    "job": "folder/pay-sit",
-    "jobs": ["folder/pay-sit", "folder/order-sit"],
     "environment": "sit",
     "maxBuilds": 20,
     "tokenHeader": "basic"
   }
 }
 ```
+*(Enterprise Adapter auto-discovers jobs via `jenkins.jobs.list` when `jobs` / `job` is omitted. `jobs` / `job` are strictly **optional** narrowing filters, NEVER required; never ask users to hand-type static Jenkins job names.)*
 
 #### `public.github` (`requirements.read`, `code.read`)
 ```json

@@ -110,6 +110,7 @@ export function createJenkinsPlugin(): AdapterPlugin {
       supportedAuthModes: Object.freeze(['token', 'public'] as const),
       operations: Object.freeze([
         { key: 'jenkins.info.read', method: 'GET' as const, readOnly: true as const, description: 'Probe Jenkins version and jobs' },
+        { key: 'jenkins.jobs.list', method: 'GET' as const, readOnly: true as const, description: 'Discover accessible Jenkins jobs' },
         { key: 'jenkins.job.builds.list', method: 'GET' as const, readOnly: true as const, description: 'Read job builds with narrow tree projection' }
       ]),
       capabilities: Object.freeze([
@@ -119,7 +120,7 @@ export function createJenkinsPlugin(): AdapterPlugin {
           dependsOn: Object.freeze([]),
           modes: Object.freeze(['baseline', 'incremental'] as const),
           cursorContractVersion: 'jenkins-json/1',
-          operationKeys: Object.freeze(['jenkins.info.read', 'jenkins.job.builds.list'])
+          operationKeys: Object.freeze(['jenkins.info.read', 'jenkins.jobs.list', 'jenkins.job.builds.list'])
         }
       ]),
       mapperVersion: 'jenkins-json-map/1'
@@ -144,41 +145,101 @@ export function createJenkinsPlugin(): AdapterPlugin {
         };
       },
       async readPage(ctx, req, port) {
-        const job = asString(req.query.job);
+        const explicitJob = asString(req.query.job);
+        const explicitJobs = Array.isArray(req.query.jobs)
+          ? req.query.jobs.map(j => asString(j)).filter((j): j is string => Boolean(j))
+          : [];
         const environment = asString(req.query.environment);
-        if (!job) {
-          return { ok: false, error: { code: 'invalid-data', message: 'Jenkins readPage requires query.job' } };
-        }
-        const res = await port.read('jenkins.job.builds.list', { job }, ctx.signal);
-        if (!res.ok) return res;
-        const payload = asRecord(res.value);
-        const data = asRecord(payload?.data) ?? payload;
-        const builds = Array.isArray(data?.builds) ? data.builds : [];
-        const observations: RawObservation[] = [];
-        let maxBuildNumber = 0;
 
-        for (const item of builds) {
-          const rec = asRecord(item);
-          if (!rec || typeof rec.number !== 'number' || !Number.isSafeInteger(rec.number)) continue;
-          if (rec.number > maxBuildNumber) maxBuildNumber = rec.number;
-          observations.push(Object.freeze({
-            source: Object.freeze({
-              sourceInstanceId: ctx.sourceInstanceId,
-              resourceType: 'jenkins.build',
-              externalId: `${job}#${rec.number}`,
-              resourceScope: job,
-              revision: String(rec.number)
-            }),
-            record: Object.freeze({ ...rec, _jobName: job, ...(environment ? { _environment: environment } : {}) })
-          }));
+        let targetJobs: string[];
+        let autoDiscovered = false;
+        if (explicitJob) {
+          targetJobs = [explicitJob];
+        } else if (explicitJobs.length > 0) {
+          targetJobs = [...new Set(explicitJobs)];
+        } else {
+          autoDiscovered = true;
+          let jobsRes = await port.read('jenkins.jobs.list', {}, ctx.signal);
+          if (!jobsRes.ok && (jobsRes.error.code === 'forbidden' || jobsRes.error.code === 'unsupported')) {
+            jobsRes = await port.read('jenkins.info.read', {}, ctx.signal);
+          }
+          if (!jobsRes.ok) return jobsRes;
+          const jobsPayload = asRecord(jobsRes.value);
+          const jobsData = asRecord(jobsPayload?.data) ?? jobsPayload;
+          const rawJobs = Array.isArray(jobsData?.jobs) ? jobsData.jobs : [];
+          const maxJobs = typeof req.query.maxJobs === 'number' && req.query.maxJobs > 0
+            ? Math.min(50, Math.floor(req.query.maxJobs))
+            : 20;
+          const discovered: string[] = [];
+          for (const rawJob of rawJobs) {
+            const name = asString(asRecord(rawJob)?.name);
+            if (name && !discovered.includes(name)) {
+              discovered.push(name);
+              if (discovered.length >= maxJobs) break;
+            }
+          }
+          targetJobs = discovered;
         }
+
+        if (targetJobs.length === 0) {
+          return {
+            ok: true,
+            value: Object.freeze({
+              observations: Object.freeze([]),
+              coverage: 'complete',
+              candidateCheckpoint: `jk:${ctx.sourceInstanceId}:empty:0`
+            })
+          };
+        }
+
+        const observations: RawObservation[] = [];
+        const maxBuildByJob = new Map<string, number>();
+
+        for (const jobName of targetJobs) {
+          const res = await port.read('jenkins.job.builds.list', { job: jobName }, ctx.signal);
+          if (!res.ok) {
+            if (
+              autoDiscovered &&
+              targetJobs.length > 1 &&
+              (res.error.code === 'not-found' || res.error.code === 'forbidden')
+            ) {
+              continue;
+            }
+            return res;
+          }
+          const payload = asRecord(res.value);
+          const data = asRecord(payload?.data) ?? payload;
+          const builds = Array.isArray(data?.builds) ? data.builds : [];
+          let maxBuildNumber = 0;
+
+          for (const item of builds) {
+            const rec = asRecord(item);
+            if (!rec || typeof rec.number !== 'number' || !Number.isSafeInteger(rec.number)) continue;
+            if (rec.number > maxBuildNumber) maxBuildNumber = rec.number;
+            observations.push(Object.freeze({
+              source: Object.freeze({
+                sourceInstanceId: ctx.sourceInstanceId,
+                resourceType: 'jenkins.build',
+                externalId: `${jobName}#${rec.number}`,
+                resourceScope: jobName,
+                revision: String(rec.number)
+              }),
+              record: Object.freeze({ ...rec, _jobName: jobName, ...(environment ? { _environment: environment } : {}) })
+            }));
+          }
+          maxBuildByJob.set(jobName, maxBuildNumber);
+        }
+
+        const candidateCheckpoint = targetJobs.length === 1
+          ? `jk:${ctx.sourceInstanceId}:${targetJobs[0]}:${maxBuildByJob.get(targetJobs[0]!) ?? 0}`
+          : `jk:${ctx.sourceInstanceId}:${targetJobs.map(j => `${j}@${maxBuildByJob.get(j) ?? 0}`).join(',')}`;
 
         return {
           ok: true,
           value: Object.freeze({
             observations: Object.freeze(observations),
             coverage: 'complete',
-            candidateCheckpoint: `jk:${ctx.sourceInstanceId}:${job}:${maxBuildNumber}`
+            candidateCheckpoint
           })
         };
       }

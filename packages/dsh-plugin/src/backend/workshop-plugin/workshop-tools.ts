@@ -802,8 +802,17 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           }
         },
         scopeConfigHints: {
-          'public.gitlab': { project: '<owner/repo>', projects: ['<owner/repo-a>', '<owner/repo-b>'], baseUrl: 'https://gitlab.corp.internal' },
-          'public.jenkins': { job: '<job-or-folder/job>', jobs: ['pay-sit', 'pay-prod'], baseUrl: 'https://jenkins.corp.internal' },
+          'public.gitlab': {
+            baseUrl: 'https://gitlab.corp.internal',
+            tokenHeader: 'private-token',
+            note: 'Demand-Driven by default (active requirement/task ID MR search + my MRs + local workspace/System anchors); projects/groups are strictly OPTIONAL narrowing filters, NEVER required.'
+          },
+          'public.jenkins': {
+            baseUrl: 'https://jenkins.corp.internal',
+            environment: 'sit',
+            tokenHeader: 'basic',
+            note: 'Auto-discovers jobs by default; jobs is strictly an OPTIONAL narrowing filter, NEVER required.'
+          },
           'public.confluence': { spaceKey: '<optional-space-key>', limit: 10, baseUrl: 'https://wiki.corp.internal/confluence' },
           'public.mattermost': { channelId: '<channel-id>', perPage: 20, baseUrl: 'https://mm.corp.internal' },
           'public.github': { repo: '<owner/repo>', perPage: 10 },
@@ -1053,7 +1062,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     name: workshopProbeSourceTool,
     host: 'independent',
     description:
-      'Unified strict GET read-only REST/API platform prober (6s timeout, zero-echo). Automatically attaches any saved Stage-A candidate probe credential for the target host, detects platform & 401/403 auth state, and discovers accessible GitLab projects, Jenkins jobs, Confluence spaces, Mattermost teams, GitHub repos, or iCal events.',
+      'Unified strict GET read-only REST/API platform prober (6s timeout, zero-echo). Automatically attaches any saved Stage-A candidate probe credential for the target host, detects platform & 401/403 auth state, runs Demand-Driven GitLab MR search (optional sampleQueries & projectPaths) with exact HTTP statuses, samples real Jenkins build fields automatically in one call, and discovers Confluence spaces, Mattermost teams, GitHub repos, or iCal events.',
     parameters: {
       type: 'object',
       properties: {
@@ -1063,7 +1072,19 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           enum: ['auto', 'gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal'],
           description: 'Optional platform hint (defaults to auto).'
         },
-        label: { type: 'string', description: 'Optional human-readable target label.' }
+        label: { type: 'string', description: 'Optional human-readable target label.' },
+        sampleQueries: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional known requirement/task IDs (e.g. ["REQ-501", "TODO-801"]) from an already-probed portal to verify Demand-Driven GitLab MR search.'
+        },
+        projectPaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional explicit GitLab project paths (e.g. ["group/repo"]) to additionally sample repository branches and merge requests.'
+        }
       },
       required: ['url'],
       additionalProperties: false
@@ -1096,6 +1117,79 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
       const rawHint = asNonEmptyString(rec?.platformHint) ?? 'auto';
       const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
       const hasStoredCred = deps.hasCandidateProbeCredential?.(originHost) ?? false;
+      const sampleQueries = Array.isArray(rec?.sampleQueries)
+        ? [...new Set(rec.sampleQueries.map(q => asNonEmptyString(q)).filter((q): q is string => Boolean(q)))].slice(0, 5)
+        : [];
+      const projectPaths = Array.isArray(rec?.projectPaths)
+        ? [...new Set(rec.projectPaths.map(p => asNonEmptyString(p)).filter((p): p is string => Boolean(p)))].slice(0, 5)
+        : [];
+
+      const SECRET_PARAM_NAME_RE =
+        /token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|cred|auth|cookie|bearer|cert|pem|signature|sig/i;
+      const SECRET_VALUE_RE =
+        /\b(?:glpat|ghp|gho|ghu|ghs|ghr)-[A-Za-z0-9_-]{8,}|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}|[a-z]+:\/\/[^/\s:@]+:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
+
+      const extractProjectPathFromMr = (mr: Readonly<Record<string, unknown>>, fallbackPath = ''): string => {
+        const direct = asNonEmptyString(mr.path_with_namespace) ?? asNonEmptyString(mr.project_path);
+        if (direct) return direct;
+        const refs = asRecord(mr.references);
+        const fullRef = asNonEmptyString(refs?.full);
+        if (fullRef && fullRef.includes('!')) {
+          const beforeBang = fullRef.split('!')[0]?.trim();
+          if (beforeBang) return beforeBang;
+        }
+        const webUrl = asNonEmptyString(mr.web_url);
+        if (webUrl) {
+          try {
+            const u = new URL(webUrl);
+            const clean = u.pathname.replace(/^\/+/, '');
+            const idx = clean.indexOf('/-/merge_requests/');
+            if (idx > 0) return clean.slice(0, idx);
+            const legacyIdx = clean.indexOf('/merge_requests/');
+            if (legacyIdx > 0) return clean.slice(0, legacyIdx);
+          } catch {
+            /* ignore malformed web_url */
+          }
+        }
+        return fallbackPath;
+      };
+
+      const sanitizeGitLabMr = (
+        raw: unknown,
+        options?: Readonly<{ fallbackProjectPath?: string; matchedQuery?: string }>
+      ) => {
+        const m = asRecord(raw);
+        if (!m) return undefined;
+        const iid = typeof m.iid === 'number' ? m.iid : (typeof m.id === 'number' ? m.id : undefined);
+        const rawTitle = asNonEmptyString(m.title) ?? '';
+        const title = SECRET_VALUE_RE.test(rawTitle) ? '[REDACTED]' : rawTitle.slice(0, 160);
+        const sourceBranch = asNonEmptyString(m.source_branch) ?? '';
+        const state = asNonEmptyString(m.state) ?? 'unknown';
+        const projectPath = extractProjectPathFromMr(m, options?.fallbackProjectPath ?? '');
+        if (iid === undefined && !title && !sourceBranch) return undefined;
+        return Object.freeze({
+          ...(iid !== undefined ? { iid } : {}),
+          title,
+          sourceBranch,
+          state,
+          projectPath,
+          ...(options?.matchedQuery ? { matchedQuery: options.matchedQuery } : {})
+        });
+      };
+
+      const sanitizeJenkinsParameter = (raw: unknown) => {
+        const p = asRecord(raw);
+        const name = asNonEmptyString(p?.name);
+        if (!name) return undefined;
+        const rawVal = p?.value;
+        const valStr = rawVal === null || rawVal === undefined ? '' : String(rawVal);
+        const isSecret = SECRET_PARAM_NAME_RE.test(name) || SECRET_VALUE_RE.test(valStr);
+        return Object.freeze({
+          name,
+          value: isSecret ? '[REDACTED]' : valStr.slice(0, 80),
+          ...(isSecret ? { redacted: true } : {})
+        });
+      };
 
       const doGet = (targetUrl: string, hint: string) =>
         deps.fetchCandidateSourceGet
@@ -1197,18 +1291,79 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           }
           const verJson = asRecord(tryParseJson(verRes.bodyText));
           if (verRes.ok && verJson && typeof verJson.version === 'string') {
-            let projRes = await doGet(`${origin}/api/v4/projects?membership=true&per_page=20`, 'gitlab');
-            let projList = Array.isArray(tryParseJson(projRes.bodyText)) ? (tryParseJson(projRes.bodyText) as unknown[]) : [];
-            if (!projRes.ok || projList.length === 0) {
+            let usedStoredCred = verRes.usedCredential;
+
+            // 1) Demand-Driven MR Search: global scope=all + optional requirement/task sampleQueries
+            const mrAllRes = await doGet(`${origin}/api/v4/merge_requests?scope=all&per_page=10`, 'gitlab');
+            usedStoredCred = usedStoredCred || mrAllRes.usedCredential;
+            const mergeRequestsHttpStatus = mrAllRes.status;
+            const mrAllParsed = tryParseJson(mrAllRes.bodyText);
+            let demandDrivenSearchSupported = mrAllRes.ok && Array.isArray(mrAllParsed);
+
+            const sampleMergeRequests: Array<Readonly<{
+              iid?: number;
+              title: string;
+              sourceBranch: string;
+              state: string;
+              projectPath: string;
+              matchedQuery?: string;
+            }>> = [];
+            const seenMrKeys = new Set<string>();
+            const pushSanitizedMr = (raw: unknown, matchedQuery?: string) => {
+              const sanitized = sanitizeGitLabMr(raw, matchedQuery ? { matchedQuery } : undefined);
+              if (!sanitized) return;
+              const dedupeKey = `${sanitized.projectPath}#${sanitized.iid ?? ''}#${sanitized.sourceBranch}#${sanitized.title}`;
+              if (seenMrKeys.has(dedupeKey)) return;
+              seenMrKeys.add(dedupeKey);
+              if (sampleMergeRequests.length < 15) {
+                sampleMergeRequests.push(sanitized);
+              }
+            };
+
+            if (Array.isArray(mrAllParsed)) {
+              for (const item of mrAllParsed) pushSanitizedMr(item);
+            }
+
+            const sampleQuerySummary: Array<Readonly<{ query: string; httpStatus: number; matchCount: number }>> = [];
+            for (const q of sampleQueries) {
+              const qRes = await doGet(
+                `${origin}/api/v4/merge_requests?scope=all&search=${encodeURIComponent(q)}&per_page=5`,
+                'gitlab'
+              );
+              usedStoredCred = usedStoredCred || qRes.usedCredential;
+              const qParsed = tryParseJson(qRes.bodyText);
+              const qList = qRes.ok && Array.isArray(qParsed) ? qParsed : [];
+              if (qRes.ok && Array.isArray(qParsed)) {
+                demandDrivenSearchSupported = true;
+                for (const item of qList) pushSanitizedMr(item, q);
+              }
+              sampleQuerySummary.push(Object.freeze({
+                query: q,
+                httpStatus: qRes.status,
+                matchCount: qList.length
+              }));
+            }
+
+            // 2) Probe /api/v4/projects?membership=true&per_page=20 and report EXACT projectsHttpStatus
+            //    (NEVER misleadingly conflating 404 with "0 projects / permission denied")
+            const membershipProjRes = await doGet(`${origin}/api/v4/projects?membership=true&per_page=20`, 'gitlab');
+            usedStoredCred = usedStoredCred || membershipProjRes.usedCredential;
+            const projectsHttpStatus = membershipProjRes.status;
+            const membershipParsed = tryParseJson(membershipProjRes.bodyText);
+            let projList: unknown[] =
+              membershipProjRes.ok && Array.isArray(membershipParsed) ? membershipParsed : [];
+
+            if (membershipProjRes.ok && projList.length === 0) {
               const pubRes = await doGet(`${origin}/api/v4/projects?per_page=20`, 'gitlab');
+              usedStoredCred = usedStoredCred || pubRes.usedCredential;
               if (pubRes.ok) {
                 const pubJson = tryParseJson(pubRes.bodyText);
                 if (Array.isArray(pubJson)) {
-                  projRes = pubRes;
                   projList = pubJson;
                 }
               }
             }
+
             const discoveredProjects = projList
               .map(p => asRecord(p))
               .filter((p): p is Readonly<Record<string, unknown>> => Boolean(p && asNonEmptyString(p.path_with_namespace)))
@@ -1218,19 +1373,94 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
                 name: asNonEmptyString(p.name) ?? asNonEmptyString(p.path_with_namespace)!,
                 defaultBranch: asNonEmptyString(p.default_branch) ?? 'main'
               }));
+
+            const projectsStatusNote =
+              projectsHttpStatus === 200
+                ? undefined
+                : projectsHttpStatus === 404
+                  ? 'GET /api/v4/projects returned HTTP 404 (endpoint not exposed on this server/mock; NOT a permission denial and does NOT block Demand-Driven MR search).'
+                  : projectsHttpStatus === 403
+                    ? 'GET /api/v4/projects returned HTTP 403 (project enumeration restricted; Demand-Driven MR search and local workspace/System anchors remain usable).'
+                    : `GET /api/v4/projects returned HTTP ${projectsHttpStatus}.`;
+
+            // 3) Optional explicit projectPaths sampling (branches + MRs)
+            const sampledProjectDetails: Array<Readonly<{
+              projectPath: string;
+              branchesHttpStatus: number;
+              sampleBranches: readonly Readonly<{ name: string; default?: boolean; merged?: boolean; commitSha?: string }>[];
+              mergeRequestsHttpStatus: number;
+              sampleMergeRequests: readonly Readonly<{
+                iid?: number;
+                title: string;
+                sourceBranch: string;
+                state: string;
+                projectPath: string;
+              }>[];
+            }>> = [];
+
+            for (const projectPath of projectPaths) {
+              const encoded = encodeURIComponent(projectPath);
+              const [brRes, prMrRes] = await Promise.all([
+                doGet(`${origin}/api/v4/projects/${encoded}/repository/branches?per_page=5`, 'gitlab'),
+                doGet(`${origin}/api/v4/projects/${encoded}/merge_requests?per_page=5`, 'gitlab')
+              ]);
+              usedStoredCred = usedStoredCred || brRes.usedCredential || prMrRes.usedCredential;
+              const brParsed = tryParseJson(brRes.bodyText);
+              const sampleBranches = (brRes.ok && Array.isArray(brParsed) ? brParsed : [])
+                .map(b => asRecord(b))
+                .filter((b): b is Readonly<Record<string, unknown>> => Boolean(b && asNonEmptyString(b.name)))
+                .slice(0, 5)
+                .map(b => {
+                  const commit = asRecord(b.commit);
+                  const commitSha = asNonEmptyString(commit?.short_id) ?? asNonEmptyString(commit?.id);
+                  return Object.freeze({
+                    name: asNonEmptyString(b.name)!,
+                    ...(typeof b.default === 'boolean' ? { default: b.default } : {}),
+                    ...(typeof b.merged === 'boolean' ? { merged: b.merged } : {}),
+                    ...(commitSha ? { commitSha: commitSha.slice(0, 40) } : {})
+                  });
+                });
+              const prMrParsed = tryParseJson(prMrRes.bodyText);
+              const projectMrs = (prMrRes.ok && Array.isArray(prMrParsed) ? prMrParsed : [])
+                .map(m => sanitizeGitLabMr(m, { fallbackProjectPath: projectPath }))
+                .filter((m): m is NonNullable<typeof m> => Boolean(m))
+                .slice(0, 5);
+              sampledProjectDetails.push(Object.freeze({
+                projectPath,
+                branchesHttpStatus: brRes.status,
+                sampleBranches: Object.freeze(sampleBranches),
+                mergeRequestsHttpStatus: prMrRes.status,
+                sampleMergeRequests: Object.freeze(projectMrs)
+              }));
+            }
+
             upsertTargetCheckpoint(
               { label, platform: 'gitlab', baseUrl: origin, status: 'probed' },
-              `Probed GitLab ${originHost} v${verJson.version} (${discoveredProjects.length} projects)`
+              `Probed GitLab ${originHost} v${verJson.version} (demandDriven=${demandDrivenSearchSupported}, sampleMRs=${sampleMergeRequests.length}, projectsHTTP=${projectsHttpStatus})`
             );
-            recordMetric(workshopProbeSourceTool, startedAt, true, `gitlab:${originHost} (${discoveredProjects.length} projects)`);
+            recordMetric(
+              workshopProbeSourceTool,
+              startedAt,
+              true,
+              `gitlab:${originHost} (mrSearch=${demandDrivenSearchSupported}, mrs=${sampleMergeRequests.length}, projHTTP=${projectsHttpStatus})`
+            );
             return JSON.stringify({
               ok: true,
               authenticated: true,
               originHost,
               detectedPlatform: 'gitlab',
               serverVersion: verJson.version,
+              demandDrivenSearchSupported,
+              mergeRequestsHttpStatus,
+              sampleMergeRequests,
+              ...(sampleQuerySummary.length > 0 ? { sampleQuerySummary } : {}),
+              projectsHttpStatus,
+              ...(projectsStatusNote ? { projectsStatusNote } : {}),
               discoveredProjects,
-              usedStoredCredential: verRes.usedCredential || projRes.usedCredential
+              ...(sampledProjectDetails.length > 0 ? { sampledProjectDetails } : {}),
+              architectureNote:
+                '企业级 Adapter 接入 GitLab 无需静态枚举公司所有项目或组；默认按活跃需求单号反查 MR + 本人 MR + 本地工作区锚点驱动。只需确认实例连通与单号关联规则即可。',
+              usedStoredCredential: usedStoredCred
             });
           }
           return undefined;
@@ -1242,6 +1472,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           if (res.status === 401 || res.status === 403) return returnAuthRequired('jenkins', res.status, res.usedCredential);
           const json = asRecord(tryParseJson(res.bodyText));
           if (res.ok && json && Array.isArray(json.jobs)) {
+            let usedStoredCred = res.usedCredential;
             const discoveredJobs = json.jobs
               .map(j => asRecord(j))
               .filter((j): j is Readonly<Record<string, unknown>> => Boolean(j && asNonEmptyString(j.name)))
@@ -1250,11 +1481,93 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
                 name: asNonEmptyString(j.name)!,
                 color: asNonEmptyString(j.color) ?? 'notbuilt'
               }));
+
+            // R2-08: Automatically sample 1 discovered job's latest <=3 builds so the Agent
+            // immediately observes real Jenkins build fields (number, result, timestamp, branch, sha1) in ONE call!
+            let sampledJobName: string | undefined;
+            let sampleBuildsHttpStatus: number | undefined;
+            const sampleBuilds: Array<Readonly<{
+              jobName: string;
+              number?: number;
+              result: string;
+              timestamp?: number;
+              branch?: string;
+              sha1?: string;
+              parameters?: readonly Readonly<{ name: string; value: string; redacted?: boolean }>[];
+            }>> = [];
+
+            if (discoveredJobs.length > 0) {
+              const firstJob = discoveredJobs[0]!;
+              sampledJobName = firstJob.name;
+              const encodedJobPath = firstJob.name
+                .split('/')
+                .filter(Boolean)
+                .map(seg => `job/${encodeURIComponent(seg)}`)
+                .join('/');
+              const treeParam =
+                'name,color,builds[number,result,timestamp,url,actions[lastBuiltRevision[SHA1,branch[name]],parameters[name,value]]]{0,3}';
+              const sampleUrl = `${origin}${basePath}/${encodedJobPath}/api/json?tree=${treeParam}`;
+              const sampleRes = await doGet(sampleUrl, 'jenkins');
+              usedStoredCred = usedStoredCred || sampleRes.usedCredential;
+              sampleBuildsHttpStatus = sampleRes.status;
+              const sampleJson = asRecord(tryParseJson(sampleRes.bodyText));
+              const rawBuilds = sampleRes.ok && sampleJson && Array.isArray(sampleJson.builds) ? sampleJson.builds : [];
+              for (const rawBuild of rawBuilds.slice(0, 3)) {
+                const b = asRecord(rawBuild);
+                if (!b) continue;
+                let branch: string | undefined;
+                let sha1: string | undefined;
+                const sanitizedParams: Array<Readonly<{ name: string; value: string; redacted?: boolean }>> = [];
+                if (Array.isArray(b.actions)) {
+                  for (const rawAction of b.actions) {
+                    const act = asRecord(rawAction);
+                    if (!act) continue;
+                    const rev = asRecord(act.lastBuiltRevision);
+                    if (rev) {
+                      if (!sha1) sha1 = asNonEmptyString(rev.SHA1)?.slice(0, 40);
+                      if (!branch && Array.isArray(rev.branch)) {
+                        for (const br of rev.branch) {
+                          const brName = asNonEmptyString(asRecord(br)?.name);
+                          if (brName) {
+                            branch = brName.slice(0, 120);
+                            break;
+                          }
+                        }
+                      }
+                    }
+                    if (Array.isArray(act.parameters)) {
+                      for (const rawParam of act.parameters.slice(0, 20)) {
+                        const sp = sanitizeJenkinsParameter(rawParam);
+                        if (sp) sanitizedParams.push(sp);
+                      }
+                    }
+                  }
+                }
+                const number = typeof b.number === 'number' ? b.number : undefined;
+                const result = asNonEmptyString(b.result) ?? (b.building === true ? 'BUILDING' : 'UNKNOWN');
+                const timestamp = typeof b.timestamp === 'number' ? b.timestamp : undefined;
+                sampleBuilds.push(Object.freeze({
+                  jobName: firstJob.name,
+                  ...(number !== undefined ? { number } : {}),
+                  result,
+                  ...(timestamp !== undefined ? { timestamp } : {}),
+                  ...(branch ? { branch } : {}),
+                  ...(sha1 ? { sha1 } : {}),
+                  ...(sanitizedParams.length > 0 ? { parameters: Object.freeze(sanitizedParams) } : {})
+                }));
+              }
+            }
+
             upsertTargetCheckpoint(
               { label, platform: 'jenkins', baseUrl: `${origin}${basePath}`, status: 'probed' },
-              `Probed Jenkins ${originHost} (${discoveredJobs.length} jobs)`
+              `Probed Jenkins ${originHost} (${discoveredJobs.length} jobs, ${sampleBuilds.length} sample builds)`
             );
-            recordMetric(workshopProbeSourceTool, startedAt, true, `jenkins:${originHost} (${discoveredJobs.length} jobs)`);
+            recordMetric(
+              workshopProbeSourceTool,
+              startedAt,
+              true,
+              `jenkins:${originHost} (${discoveredJobs.length} jobs, ${sampleBuilds.length} sampleBuilds)`
+            );
             return JSON.stringify({
               ok: true,
               authenticated: true,
@@ -1262,7 +1575,12 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
               detectedPlatform: 'jenkins',
               ...(res.headers['x-jenkins'] ? { serverVersion: res.headers['x-jenkins'] } : {}),
               discoveredJobs,
-              usedStoredCredential: res.usedCredential
+              ...(sampledJobName ? { sampledJobName } : {}),
+              ...(sampleBuildsHttpStatus !== undefined ? { sampleBuildsHttpStatus } : {}),
+              sampleBuilds,
+              architectureNote:
+                '企业级 Adapter 接入 Jenkins 无需用户手填静态 Job 名单；默认按需自动发现 Job 并采样构建字段，jobs 仅为可选收窄过滤项。',
+              usedStoredCredential: usedStoredCred
             });
           }
           return undefined;

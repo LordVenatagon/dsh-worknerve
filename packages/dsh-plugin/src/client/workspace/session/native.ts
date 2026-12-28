@@ -2851,6 +2851,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [expanded, expand] = React.useState(false);
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
     const [credVal, setCredVal] = React.useState('');
+    const [credRevealed, setCredRevealed] = React.useState(false);
     const [credBusy, setCredBusy] = React.useState(false);
     const [credError, setCredError] = React.useState<string | null>(null);
     const [approvalPrompt, setApprovalPrompt] = React.useState<ApprovalPrompt | null>(null);
@@ -2988,6 +2989,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       const openCred = (payload: CredPrompt) => {
         if (!payload || !resolveCredId(payload)) return;
         setCredVal('');
+        setCredRevealed(false);
         setCredError(null);
         setCredBusy(false);
         setCredPrompt(payload);
@@ -3010,6 +3012,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             (incomingHost !== '' && prev.isCandidateProbe === true && prev.originHost === incomingHost);
           if (matched) {
             setCredVal('');
+            setCredRevealed(false);
             setCredError(null);
             try { credDialog.current?.close(); } catch { /* ignore */ }
             return null;
@@ -3116,6 +3119,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           if (res.ok) {
             const targetName = active.label || originHost || tr('目标平台', 'Target platform');
             setCredVal('');
+            setCredRevealed(false);
             setCredError(null);
             setCredPrompt(null);
             try { credDialog.current?.close(); } catch { /* ignore */ }
@@ -3148,6 +3152,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         });
         if (res.ok) {
           setCredVal('');
+          setCredRevealed(false);
           setCredError(null);
           setCredPrompt(null);
           try { credDialog.current?.close(); } catch { /* ignore */ }
@@ -3164,6 +3169,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     async function cancelInlineCred() {
       const active = credPrompt;
       setCredVal('');
+      setCredRevealed(false);
       setCredError(null);
       setCredPrompt(null);
       try { credDialog.current?.close(); } catch { /* ignore */ }
@@ -3191,8 +3197,24 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const hideBusinessLink = Boolean(activeWorkflow) || (wfData?.trusted === true && !isWorkshopInstalled);
     const showBusinessLink = enabled && !hideBusinessLink;
     const isCandidateCred = credPrompt?.isCandidateProbe === true;
+    const platformNameByHint: Record<string, string> = {
+      gitlab: 'GitLab',
+      jenkins: 'Jenkins',
+      confluence: 'Confluence',
+      mattermost: 'Mattermost',
+      ical: 'iCal'
+    };
+    const rawCredLabel = (credPrompt?.label || '').trim();
+    const credHost = (credPrompt?.originHost || credPrompt?.allowedHosts?.[0] || '').trim();
+    const hintPlatformName = credPrompt?.platformHint
+      ? platformNameByHint[credPrompt.platformHint.toLowerCase()]
+      : undefined;
     const credTargetTitle = credPrompt
-      ? (credPrompt.label || credPrompt.originHost || credPrompt.sourceInstanceId || tr('目标平台', 'Target platform'))
+      ? ((rawCredLabel && rawCredLabel !== credHost ? rawCredLabel : (hintPlatformName || rawCredLabel))
+        || credHost || credPrompt.sourceInstanceId || tr('目标平台', 'Target platform'))
+      : '';
+    const credHostChip = credPrompt
+      ? (isCandidateCred ? credHost : (credPrompt.allowedHosts ?? []).filter(Boolean).join(', '))
       : '';
     const candidatePlaceholder = credPrompt?.placeholder || (
       credPrompt?.platformHint === 'jenkins'
@@ -3201,6 +3223,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           ? tr('GitLab 只读 PAT（glpat-...）', 'GitLab read-only PAT (glpat-...)')
           : tr('输入只读 PAT / API Token…', 'Enter read-only PAT / API Token…')
     );
+    const closeSvg = h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', 'aria-hidden': 'true' },
+      h('path', { d: 'M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5' }));
+    const lockSvg = h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+      h('rect', { x: 3.25, y: 7.25, width: 9.5, height: 6.5, rx: 1.75 }),
+      h('path', { d: 'M5.25 7.25V5.25a2.75 2.75 0 0 1 5.5 0v2' }));
+    const eyeSvg = credRevealed
+      ? h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+          h('path', { d: 'M2.25 2.25l11.5 11.5M6.7 6.7a1.85 1.85 0 0 0 2.6 2.6M4.1 4.3C2.8 5.2 1.9 6.5 1.5 8c.9 2.7 3.4 4.5 6.5 4.5 1.2 0 2.3-.3 3.3-.8M6.3 3.6c.5-.1 1.1-.1 1.7-.1 3.1 0 5.6 1.8 6.5 4.5-.3 1-.9 1.9-1.7 2.7' }))
+      : h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+          h('path', { d: 'M1.5 8c.9-2.7 3.4-4.5 6.5-4.5S13.6 5.3 14.5 8c-.9 2.7-3.4 4.5-6.5 4.5S2.4 10.7 1.5 8Z' }),
+          h('circle', { cx: 8, cy: 8, r: 2 }));
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
       activeWorkflow && h('span', {
@@ -3233,109 +3266,146 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           ? (credPrompt?.originHost || credPrompt?.sourceInstanceId || 'candidate-probe')
           : (credPrompt?.sourceInstanceId ?? ''),
         ...(isCandidateCred ? { 'data-candidate-probe-cred': credPrompt?.originHost || 'true' } : {}),
-        className: 'wn-link-dialog',
-        onCancel: (e: any) => { e.preventDefault(); void cancelInlineCred(); }
+        className: 'wn-link-dialog wn-dsh-modal',
+        onCancel: (e: any) => { e.preventDefault(); void cancelInlineCred(); },
+        onClick: (e: any) => { if (e.target === credDialog.current) void cancelInlineCred(); }
       },
-        credPrompt && h('div', { className: 'wn-link-body' },
-          h('div', { className: 'wn-link-caption' },
-            h('strong', null, isCandidateCred
-              ? `${tr('安全录入只读凭据', 'Enter read-only credential securely')} · ${credTargetTitle}`
-              : `${msg('安全配置本机凭据')} · ${credTargetTitle}`),
-            button(msg('取消'), () => void cancelInlineCred(), { 'data-inline-cred-cancel': '' })),
-          isCandidateCred
-            ? (credPrompt.originHost && credPrompt.label && credPrompt.label !== credPrompt.originHost &&
-                h('small', null, `${tr('目标主机 ', 'Target host ')}${credPrompt.originHost}`))
-            : h('small', null, `${msg('平台 ')}${credPrompt.pluginId ?? ''}${msg(' · 允许主机 ')}${(credPrompt.allowedHosts ?? []).join(', ')}`),
-          credPrompt.reason && h('p', null, term(credPrompt.reason)),
-          h('div', { className: 'wn-auto-ctx', 'data-zero-echo-notice': '' },
-            h('span', { className: 'wn-auto-ctx-badge' }, isCandidateCred
-              ? tr('凭据仅存入本机隔离凭据库，绝不进入聊天记录或模型上下文', 'Stored strictly in isolated local credential vault — never enters chat history or model context')
-              : msg('✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型'))),
-          h('input', {
-            type: 'password',
-            autoComplete: 'off',
-            value: credVal,
-            'aria-label': isCandidateCred
-              ? tr('只读凭据', 'Read-only credential')
-              : `${credTargetTitle} ${msg('个人只读凭据')}`,
-            placeholder: isCandidateCred
-              ? candidatePlaceholder
-              : (credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…')),
-            'data-inline-cred-input': '',
-            ...(isCandidateCred ? { 'data-probe-cred-input': '' } : {}),
-            className: 'wn-picker-input',
-            onChange: (e: any) => {
-              setCredVal(e.target.value);
-              if (credError) setCredError(null);
-            },
-            onKeyDown: (e: any) => {
-              if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                void submitInlineCred();
-              }
-            }
-          }),
-          credError && h('small', { className: 'wn-anomaly-err', role: 'alert', 'data-inline-cred-error': '' }, credError),
-          h('div', { className: 'wn-link-actions' },
+        credPrompt && h('div', { className: 'wn-modal-card' },
+          h('div', { className: 'wn-modal-head' },
+            h('div', { className: 'wn-modal-title-group' },
+              h('strong', { className: 'wn-modal-title' }, isCandidateCred
+                ? `${tr('安全录入只读凭据', 'Enter read-only credential securely')} · ${credTargetTitle}`
+                : `${msg('安全配置本机凭据')} · ${credTargetTitle}`),
+              credHostChip && credHostChip !== credTargetTitle &&
+                h('span', { className: 'wn-modal-host-chip', title: credHostChip }, credHostChip)),
             h('button', {
               type: 'button',
-              className: 'wn-new-sess-btn',
+              className: 'wn-modal-close',
+              'aria-label': msg('关闭'),
+              title: msg('关闭'),
+              onClick: () => void cancelInlineCred()
+            }, closeSvg)),
+          h('div', { className: 'wn-modal-trust', 'data-zero-echo-notice': '' },
+            lockSvg,
+            h('span', null, isCandidateCred
+              ? tr('凭据仅加密存留本机，不进入聊天记录或模型上下文', 'Encrypted locally on this machine — never enters chat history or model context')
+              : tr('凭据仅加密存留本机，绝不进入聊天记录或发送给模型', 'Encrypted locally on this machine — never enters chat history or model context'))),
+          credPrompt.reason && (() => {
+            const cleanReason = term(credPrompt.reason).replace(/\s*[（(]凭据仅存本机[^）)]*[）)]\s*$/, '').trim();
+            return cleanReason ? h('p', { className: 'wn-modal-reason' }, cleanReason) : null;
+          })(),
+          h('div', { className: 'wn-modal-input-wrap' },
+            h('input', {
+              type: credRevealed ? 'text' : 'password',
+              autoComplete: 'off',
+              spellCheck: false,
+              value: credVal,
+              'aria-label': isCandidateCred
+                ? tr('只读凭据', 'Read-only credential')
+                : `${credTargetTitle} ${msg('个人只读凭据')}`,
+              placeholder: isCandidateCred
+                ? candidatePlaceholder
+                : (credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…')),
+              'data-inline-cred-input': '',
+              ...(isCandidateCred ? { 'data-probe-cred-input': '' } : {}),
+              className: 'wn-modal-input',
+              onChange: (e: any) => {
+                setCredVal(e.target.value);
+                if (credError) setCredError(null);
+              },
+              onKeyDown: (e: any) => {
+                if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  void submitInlineCred();
+                }
+              }
+            }),
+            h('button', {
+              type: 'button',
+              className: 'wn-modal-eye',
+              'aria-label': credRevealed ? tr('隐藏凭据', 'Hide credential') : tr('显示凭据', 'Show credential'),
+              title: credRevealed ? tr('隐藏凭据', 'Hide credential') : tr('显示凭据', 'Show credential'),
+              'data-inline-cred-toggle-visibility': '',
+              onClick: () => setCredRevealed(v => !v)
+            }, eyeSvg)),
+          credError && h('div', { className: 'wn-modal-error', role: 'alert', 'data-inline-cred-error': '' }, credError),
+          h('div', { className: 'wn-modal-foot' },
+            h('button', {
+              type: 'button',
+              className: 'wn-modal-btn wn-modal-btn-ghost',
+              'data-inline-cred-cancel': '',
+              onClick: () => void cancelInlineCred()
+            }, msg('取消')),
+            h('button', {
+              type: 'button',
+              className: 'wn-modal-btn wn-modal-btn-primary',
               disabled: credBusy || !credVal.trim(),
               'data-inline-cred-submit': '',
               ...(isCandidateCred ? { 'data-probe-cred-submit': '' } : {}),
               onClick: () => void submitInlineCred()
             }, isCandidateCred
               ? (credBusy ? tr('提交中…', 'Submitting…') : tr('安全提交并探测', 'Submit securely & probe'))
-              : (credBusy ? msg('保存中…') : msg('保存并测试连通'))),
-            button(msg('取消'), () => void cancelInlineCred())))),
+              : (credBusy ? msg('保存中…') : msg('保存并测试连通')))))),
       h('dialog', {
         ref: approvalDialog,
         'aria-label': msg('审批企业 Adapter 制品包'),
         'data-inline-approval-dialog': approvalPrompt?.approvalId ?? '',
-        className: 'wn-link-dialog',
+        className: 'wn-link-dialog wn-dsh-modal',
         onCancel: (e: any) => { e.preventDefault(); void submitInlineApproval(false); }
       },
-        approvalPrompt && h('div', { className: 'wn-link-body' },
-          h('div', { className: 'wn-link-caption' },
-            h('strong', null, msg('审批并打包企业 Adapter')),
-            button(msg('拒绝'), () => void submitInlineApproval(false), { 'data-inline-approval-close': '' })),
-          h('div', { className: 'wn-brief-head' },
-            h('span', { className: 'wn-picker-tag' }, `${approvalPrompt.packageId}@${approvalPrompt.packageVersion}`),
-            typeof approvalPrompt.topologyCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.topologyCount}${msg(' 数据源')}`),
-            typeof approvalPrompt.standardsCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.standardsCount}${msg(' 规范')}`),
-            typeof approvalPrompt.customModulesCount === 'number' && approvalPrompt.customModulesCount > 0 &&
-              h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.customModulesCount}${msg(' 个 L2 模块')}`)),
-          h('small', { className: 'wn-brief-code' }, 'SHA-256: ' + approvalPrompt.digest),
-          valReport && h('div', { className: 'wn-auto-ctx ' + (valPassed ? '' : 'err'), 'data-inline-approval-validation': valPassed ? 'pass' : 'fail' },
-            h('span', { className: 'wn-auto-ctx-badge' },
-              valPassed ? msg('✓ 独立验证报告通过') : msg('✕ 独立验证报告存在失败项')),
-            h('small', null, valReport.summary || (typeof valReport.totalCases === 'number' ? `${valReport.passedCases ?? 0}/${valReport.totalCases}${msg(' 用例通过')}` : ''))),
-          Array.isArray(approvalPrompt.limitations) && approvalPrompt.limitations.length > 0 && h('div', { className: 'wn-brief-block' },
-            h('small', { className: 'wn-brief-label' }, msg('已知限制说明')),
-            approvalPrompt.limitations.map((lim, i) => h('small', { key: i, className: 'wn-brief-muted' }, '• ' + lim))),
-          h('input', {
-            type: 'text',
-            value: approverName,
-            'aria-label': msg('审批人标识（可选，默认当前成员）'),
-            placeholder: msg('审批人标识（可选，默认当前成员）'),
-            'data-inline-approval-approver': '',
-            className: 'wn-picker-input',
-            onChange: (e: any) => setApproverName(e.target.value)
-          }),
-          h('div', { className: 'wn-link-actions' },
+        approvalPrompt && h('div', { className: 'wn-modal-card' },
+          h('div', { className: 'wn-modal-head' },
+            h('div', { className: 'wn-modal-title-group' },
+              h('strong', { className: 'wn-modal-title' }, msg('审批并打包企业 Adapter'))),
             h('button', {
               type: 'button',
-              className: 'wn-new-sess-btn',
+              className: 'wn-modal-close',
+              'aria-label': msg('关闭'),
+              title: msg('关闭'),
               disabled: approvalBusy,
-              'data-inline-approval-accept': '',
-              onClick: () => void submitInlineApproval(true)
-            }, approvalBusy ? msg('处理中…') : msg('批准并打包')),
+              'data-inline-approval-close': '',
+              onClick: () => void submitInlineApproval(false)
+            }, closeSvg)),
+          h('div', { className: 'wn-modal-meta-row' },
+            h('span', { className: 'wn-modal-pkg-chip' }, `${approvalPrompt.packageId}@${approvalPrompt.packageVersion}`),
+            typeof approvalPrompt.topologyCount === 'number' && h('span', { className: 'wn-modal-stat-pill' }, `${approvalPrompt.topologyCount}${msg(' 数据源')}`),
+            typeof approvalPrompt.standardsCount === 'number' && h('span', { className: 'wn-modal-stat-pill' }, `${approvalPrompt.standardsCount}${msg(' 规范')}`),
+            typeof approvalPrompt.customModulesCount === 'number' && approvalPrompt.customModulesCount > 0 &&
+              h('span', { className: 'wn-modal-stat-pill' }, `${approvalPrompt.customModulesCount}${msg(' 个 L2 模块')}`)),
+          h('div', { className: 'wn-modal-digest' }, 'SHA-256: ' + String(approvalPrompt.digest ?? '').replace(/^sha-?256:\s*/i, '')),
+          valReport && h('div', { className: 'wn-modal-validation' + (valPassed ? '' : ' is-fail'), 'data-inline-approval-validation': valPassed ? 'pass' : 'fail' },
+            h('span', { className: 'wn-modal-val-title' },
+              valPassed ? msg('✓ 独立验证报告通过') : msg('✕ 独立验证报告存在失败项')),
+            (valReport.summary || typeof valReport.totalCases === 'number') &&
+              h('span', { className: 'wn-modal-val-sub' }, valReport.summary || `${valReport.passedCases ?? 0}/${valReport.totalCases}${msg(' 用例通过')}`)),
+          Array.isArray(approvalPrompt.limitations) && approvalPrompt.limitations.length > 0 && h('div', { className: 'wn-modal-limits' },
+            h('span', { className: 'wn-modal-limits-title' }, msg('已知限制说明')),
+            approvalPrompt.limitations.map((lim, i) => h('span', { key: i, className: 'wn-modal-limits-item' }, '• ' + lim))),
+          h('div', { className: 'wn-modal-input-wrap' },
+            h('input', {
+              type: 'text',
+              value: approverName,
+              'aria-label': msg('审批人标识（可选，默认当前成员）'),
+              placeholder: msg('审批人标识（可选，默认当前成员）'),
+              'data-inline-approval-approver': '',
+              className: 'wn-modal-input no-trailing',
+              onChange: (e: any) => setApproverName(e.target.value)
+            })),
+          h('div', { className: 'wn-modal-foot' },
             h('button', {
               type: 'button',
+              className: 'wn-modal-btn wn-modal-btn-ghost',
               disabled: approvalBusy,
               'data-inline-approval-reject': '',
               onClick: () => void submitInlineApproval(false)
-            }, msg('拒绝'))))));
+            }, msg('拒绝')),
+            h('button', {
+              type: 'button',
+              className: 'wn-modal-btn wn-modal-btn-primary',
+              disabled: approvalBusy,
+              'data-inline-approval-accept': '',
+              onClick: () => void submitInlineApproval(true)
+            }, approvalBusy ? msg('处理中…') : msg('批准并打包'))))));
   }
 
   const subscribeDraftStores = (listener: () => void) => {
@@ -3502,8 +3572,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const extracted = JSON.parse(chatStateKey.slice(2)) as readonly ExtractedTurnChoice[];
     type FollowupChipRenderItem = Readonly<{
       id: string;
+      num: string;
       label: string;
       cleanLabel: string;
+      displayTitle: string;
       description?: string;
       title: string;
       primary: boolean;
@@ -3513,25 +3585,35 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       mode?: WorkshopPromptDispatchMode;
     }>;
 
+    const stripNumberPrefix = (s: string): string =>
+      s.replace(/^\s*\d+[.、)）]\s*/, '').trim() || s;
+
     const renderItems: readonly FollowupChipRenderItem[] = extracted.length >= 2 && extracted.length <= 8
-      ? extracted.map(c => ({
-          id: c.id,
-          label: c.label,
-          cleanLabel: c.cleanLabel || c.label,
-          ...(c.description ? { description: c.description } : {}),
-          title: c.title,
-          primary: c.primary,
-          recommended: c.recommended,
-          kind: 'prompt' as const,
-          prompt: c.prompt,
-          mode: c.mode
-        }))
-      : buildWorkshopStarterChips(activeWorkflow).slice(0, 3).map(c => {
+      ? extracted.map((c, idx) => {
+          const clean = c.cleanLabel || c.label;
+          return {
+            id: c.id,
+            num: c.num || String(idx + 1),
+            label: c.label,
+            cleanLabel: clean,
+            displayTitle: stripNumberPrefix(clean),
+            ...(c.description ? { description: c.description } : {}),
+            title: c.title,
+            primary: c.primary,
+            recommended: c.recommended,
+            kind: 'prompt' as const,
+            prompt: c.prompt,
+            mode: c.mode
+          };
+        })
+      : buildWorkshopStarterChips(activeWorkflow).slice(0, 3).map((c, idx) => {
           const fullLabel = stripEmojisAndCollapse(c.label);
           return {
             id: c.id,
+            num: String(idx + 1),
             label: truncateChipLabel(fullLabel, 28),
             cleanLabel: fullLabel,
+            displayTitle: stripNumberPrefix(fullLabel),
             title: fullLabel,
             primary: c.primary,
             recommended: c.primary,
@@ -3586,6 +3668,12 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       }
     };
 
+    const checkSvg = h('svg', {
+      width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none',
+      stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+      'aria-hidden': 'true'
+    }, h('polyline', { points: '3.25 8.25 6.5 11.25 12.75 4.75' }));
+
     return h('div', {
       className: 'wn-native wn-turn-followups',
       role: 'group',
@@ -3626,36 +3714,21 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               }
             }
           },
-            h('span', { className: 'wn-grill-check', 'aria-hidden': 'true' }, isSelected ? '✓' : ''),
+            h('span', { className: 'wn-grill-index', 'aria-hidden': 'true' }, item.num),
             h('span', { className: 'wn-grill-opt-body' },
-              h('span', { className: 'wn-grill-opt-label' }, item.cleanLabel),
-              item.recommended && h('span', { className: 'wn-grill-rec' }, tr('推荐', 'Recommended')),
-              item.description && h('span', { className: 'wn-grill-opt-desc' }, item.description)));
-        }),
-        h('button', {
-          type: 'button',
-          className: 'wn-grill-custom' + (customSelected ? ' is-selected' : ''),
-          'aria-pressed': customSelected,
-          'data-workshop-followup-custom': '',
-          onClick: () => {
-            if (customSelected) {
-              setCustomSelected(false);
-            } else {
-              setSelectedId(null);
-              setCustomSelected(true);
-              setTimeout(() => { supplementInputRef.current?.focus(); }, 0);
-            }
-          }
-        },
-          h('span', { className: 'wn-grill-check', 'aria-hidden': 'true' }, customSelected ? '✓' : ''),
-          h('span', { className: 'wn-grill-opt-label' }, tr('其他 / 自定义', 'Other / Custom')))),
+              h('span', { className: 'wn-grill-opt-head' },
+                h('span', { className: 'wn-grill-opt-label' }, item.displayTitle),
+                item.recommended && h('span', { className: 'wn-grill-rec' }, `· ${tr('推荐', 'Recommended')}`)),
+              item.description && h('span', { className: 'wn-grill-opt-desc' }, item.description)),
+            h('span', { className: 'wn-grill-check', 'aria-hidden': 'true' }, checkSvg));
+        })),
       h('div', { className: 'wn-grill-supplement-row' },
         h('input', {
           ref: supplementInputRef,
           type: 'text',
           className: 'wn-grill-input',
           value: supplement,
-          placeholder: tr('补充说明、平台地址或筛选范围（可选）', 'Additional notes, platform URL, or filter scope (optional)'),
+          placeholder: tr('补充说明或直接输入回复（可选）', 'Additional notes or direct reply (optional)'),
           'aria-label': tr('补充说明', 'Additional notes'),
           'data-workshop-followup-input': '',
           onChange: (e: any) => setSupplement(e.target.value),
@@ -3666,6 +3739,22 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             }
           }
         }),
+        h('button', {
+          type: 'button',
+          className: 'wn-grill-custom' + (customSelected ? ' is-selected' : ''),
+          'aria-pressed': customSelected,
+          title: tr('输入其他自定义回复', 'Enter custom reply'),
+          'data-workshop-followup-custom': '',
+          onClick: () => {
+            if (customSelected) {
+              setCustomSelected(false);
+            } else {
+              setSelectedId(null);
+              setCustomSelected(true);
+              setTimeout(() => { supplementInputRef.current?.focus(); }, 0);
+            }
+          }
+        }, tr('其他', 'Other')),
         h('button', {
           type: 'button',
           className: 'wn-grill-submit',
@@ -3728,11 +3817,96 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   };
 }
 
-const styles = `
-.wn-native,.wn-brief { --wn-accent:var(--accent,#0b7a6b); --wn-on-accent:var(--on-accent,#ffffff); --wn-fg:var(--text,#0f172a) }
-[data-theme="dark"] .wn-native,[data-theme="dark"] .wn-brief,.dark .wn-native,.dark .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22); --wn-fg:var(--text,#e6edf3) }
+const dshNativeSurfaceStyles = `
+.wn-native,dialog.wn-dsh-modal { --wn-dsh-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif); --wn-dsh-mono:var(--dsh-font-family-code-default,"SF Mono","JetBrains Mono","Fira Code",Consolas,monospace); --wn-dsh-surface:#ffffff; --wn-dsh-subtle:#f8f9fb; --wn-dsh-input-bg:#ffffff; --wn-dsh-pill-bg:rgba(15,17,21,.055); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.055)); --wn-dsh-border:rgba(15,17,21,.10); --wn-dsh-border-strong:rgba(15,17,21,.16); --wn-dsh-divider:rgba(15,17,21,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#0f1115); --wn-dsh-body:#2b2f36; --wn-dsh-muted:#596069; --wn-dsh-accent:#2557d6; --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(37,87,214,.06); --wn-dsh-accent-border:rgba(37,87,214,.34); --wn-dsh-focus-ring:rgba(37,87,214,.18); --wn-dsh-disabled-bg:#eef0f4; --wn-dsh-disabled-fg:#596069; --wn-dsh-card-shadow:0 1px 2px rgba(15,17,21,.03),0 4px 14px rgba(15,17,21,.035); --wn-dsh-modal-shadow:0 16px 40px rgba(0,0,0,.14),0 2px 8px rgba(0,0,0,.05); --wn-dsh-ok:#16794b; --wn-dsh-ok-soft:rgba(22,121,75,.07); --wn-dsh-ok-border:rgba(22,121,75,.22); --wn-dsh-err:#c82829; --wn-dsh-err-soft:rgba(200,40,41,.07); --wn-dsh-err-border:rgba(200,40,41,.24) }
+body[data-ds-dark-theme] :is(.wn-native,dialog.wn-dsh-modal),[data-theme="dark"] :is(.wn-native,dialog.wn-dsh-modal),.dark :is(.wn-native,dialog.wn-dsh-modal) { --wn-dsh-surface:#202125; --wn-dsh-subtle:#1a1b1f; --wn-dsh-input-bg:#17181b; --wn-dsh-pill-bg:rgba(255,255,255,.08); --wn-dsh-hover:rgba(255,255,255,.06); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.16); --wn-dsh-divider:rgba(255,255,255,.08); --wn-dsh-fg:var(--dsw-alias-label-primary,#f4f6f9); --wn-dsh-body:#d7dce3; --wn-dsh-muted:#aeb5c0; --wn-dsh-accent:#7aaaff; --wn-dsh-on-accent:#0f1115; --wn-dsh-accent-soft:rgba(122,170,255,.095); --wn-dsh-accent-border:rgba(122,170,255,.38); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:#a2a9b5; --wn-dsh-card-shadow:0 2px 12px rgba(0,0,0,.24); --wn-dsh-modal-shadow:0 20px 48px rgba(0,0,0,.48),0 2px 10px rgba(0,0,0,.28); --wn-dsh-ok:#56d38c; --wn-dsh-ok-soft:rgba(86,211,140,.09); --wn-dsh-ok-border:rgba(86,211,140,.26); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
 @media (prefers-color-scheme:dark) {
-  :root:not([data-theme="light"]):not(:has(body[data-theme="light"])) .wn-native,:root:not([data-theme="light"]):not(:has(body[data-theme="light"])) .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22); --wn-fg:var(--text,#e6edf3) }
+  :root:not([data-theme="light"]):not([style*="color-scheme: light"]) :is(.wn-native,dialog.wn-dsh-modal) { --wn-dsh-surface:#202125; --wn-dsh-subtle:#1a1b1f; --wn-dsh-input-bg:#17181b; --wn-dsh-pill-bg:rgba(255,255,255,.08); --wn-dsh-hover:rgba(255,255,255,.06); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.16); --wn-dsh-divider:rgba(255,255,255,.08); --wn-dsh-fg:var(--dsw-alias-label-primary,#f4f6f9); --wn-dsh-body:#d7dce3; --wn-dsh-muted:#aeb5c0; --wn-dsh-accent:#7aaaff; --wn-dsh-on-accent:#0f1115; --wn-dsh-accent-soft:rgba(122,170,255,.095); --wn-dsh-accent-border:rgba(122,170,255,.38); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:#a2a9b5; --wn-dsh-card-shadow:0 2px 12px rgba(0,0,0,.24); --wn-dsh-modal-shadow:0 20px 48px rgba(0,0,0,.48),0 2px 10px rgba(0,0,0,.28); --wn-dsh-ok:#56d38c; --wn-dsh-ok-soft:rgba(86,211,140,.09); --wn-dsh-ok-border:rgba(86,211,140,.26); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
+}
+.wn-native.wn-turn-followups { display:flex; flex-direction:column; align-items:stretch; gap:0; width:100%; max-width:600px; min-width:0; box-sizing:border-box; margin:6px 0 10px; padding:0; overflow:hidden; border-radius:12px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-surface); color:var(--wn-dsh-fg); box-shadow:var(--wn-dsh-card-shadow); font-family:var(--wn-dsh-font); font-size:13px; line-height:1.45 }
+.wn-native .wn-grill-options { display:flex; flex-direction:column; gap:2px; padding:6px; min-width:0; max-width:100% }
+.wn-native button.wn-followup-chip { display:flex; align-items:center; gap:10px; width:100%; min-width:0; max-width:100%; min-height:38px; padding:8px 10px; box-sizing:border-box; border-radius:9px; border:1px solid transparent; background:transparent; color:var(--wn-dsh-fg); font-family:var(--wn-dsh-font); font-size:13px; font-weight:450; line-height:1.42; text-align:left; white-space:normal; overflow-wrap:anywhere; transition:background-color 120ms ease,border-color 120ms ease }
+.wn-native button.wn-followup-chip:hover:not(:disabled):not([aria-pressed="true"]) { background:var(--wn-dsh-hover); border-color:transparent; color:var(--wn-dsh-fg) }
+.wn-native button.wn-followup-chip[aria-pressed="true"] { background:var(--wn-dsh-accent-soft); border-color:var(--wn-dsh-accent-border); color:var(--wn-dsh-fg) }
+.wn-native button.wn-followup-chip:focus-visible { outline:none; box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }
+.wn-native .wn-grill-index { flex:none; width:22px; height:22px; border-radius:6px; display:inline-flex; align-items:center; justify-content:center; background:var(--wn-dsh-pill-bg); color:var(--wn-dsh-muted); font-size:11.5px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; transition:background-color 120ms ease,color 120ms ease }
+.wn-native button.wn-followup-chip[aria-pressed="true"] .wn-grill-index { background:var(--wn-dsh-accent); color:var(--wn-dsh-on-accent) }
+.wn-native .wn-grill-opt-body { flex:1 1 0%; min-width:0; display:grid; gap:1px }
+.wn-native .wn-grill-opt-head { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 7px; min-width:0 }
+.wn-native .wn-grill-opt-label { font-size:13px; font-weight:540; line-height:1.4; color:var(--wn-dsh-fg); min-width:0; overflow-wrap:anywhere }
+.wn-native .wn-grill-rec { flex:none; font-size:11.5px; font-weight:500; line-height:1.35; color:var(--wn-dsh-muted) }
+.wn-native .wn-grill-opt-desc { font-size:12px; font-weight:400; line-height:1.4; color:var(--wn-dsh-muted); min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.wn-native .wn-grill-check { flex:none; width:18px; height:18px; display:inline-flex; align-items:center; justify-content:center; color:var(--wn-dsh-accent); opacity:0; transition:opacity 120ms ease }
+.wn-native button.wn-followup-chip[aria-pressed="true"] .wn-grill-check { opacity:1 }
+.wn-native .wn-grill-supplement-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:7px 8px 7px 12px; min-width:0; max-width:100%; border-top:1px solid var(--wn-dsh-divider); background:var(--wn-dsh-subtle) }
+.wn-native .wn-grill-input { flex:1 1 150px; min-width:0; max-width:100%; height:30px; box-sizing:border-box; padding:0 4px; margin:0; border:0; border-radius:6px; background:transparent; color:var(--wn-dsh-fg); font-family:var(--wn-dsh-font); font-size:12.5px; line-height:30px; outline:none }
+.wn-native .wn-grill-input::placeholder { color:var(--wn-dsh-muted) }
+.wn-native .wn-grill-input:focus-visible { outline:none }
+.wn-native button.wn-grill-custom { flex:0 0 auto; height:28px; padding:0 10px; box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; border-radius:7px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-surface); color:var(--wn-dsh-muted); font-family:var(--wn-dsh-font); font-size:12px; font-weight:500; line-height:1; white-space:nowrap; transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease }
+.wn-native button.wn-grill-custom:hover:not(:disabled):not([aria-pressed="true"]) { background:var(--wn-dsh-hover); border-color:var(--wn-dsh-border-strong); color:var(--wn-dsh-fg) }
+.wn-native button.wn-grill-custom[aria-pressed="true"] { background:var(--wn-dsh-accent-soft); border-color:var(--wn-dsh-accent-border); color:var(--wn-dsh-fg); font-weight:560 }
+.wn-native button.wn-grill-custom:focus-visible,.wn-native button.wn-grill-submit:focus-visible { outline:none; box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }
+.wn-native button.wn-grill-submit { flex:0 0 auto; height:28px; padding:0 12px; box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; border-radius:7px; border:1px solid transparent; background:var(--wn-dsh-accent); color:var(--wn-dsh-on-accent); font-family:var(--wn-dsh-font); font-size:12px; font-weight:560; line-height:1; white-space:nowrap; transition:filter 120ms ease,background-color 120ms ease,color 120ms ease }
+.wn-native button.wn-grill-submit:hover:not(:disabled) { background:var(--wn-dsh-accent); color:var(--wn-dsh-on-accent); filter:brightness(.95) }
+.wn-native button.wn-grill-submit:disabled { background:var(--wn-dsh-disabled-bg); color:var(--wn-dsh-disabled-fg); cursor:default; filter:none }
+@keyframes wn-dsh-modal-in { from { opacity:0; transform:translateY(4px) scale(.985) } to { opacity:1; transform:translateY(0) scale(1) } }
+.wn-native dialog.wn-dsh-modal,dialog.wn-dsh-modal { border:none; padding:0; background:transparent; max-width:440px; width:calc(100vw - 32px); max-height:calc(100dvh - 32px); overflow:visible; margin:auto; outline:none; box-shadow:none; font-family:var(--wn-dsh-font); color:var(--wn-dsh-fg) }
+.wn-native dialog.wn-dsh-modal:not([open]),dialog.wn-dsh-modal:not([open]) { display:none }
+.wn-native dialog.wn-dsh-modal::backdrop,dialog.wn-dsh-modal::backdrop { background:rgba(15,23,42,.36); backdrop-filter:blur(4px) }
+.wn-dsh-modal .wn-modal-card { box-sizing:border-box; width:100%; max-height:calc(100dvh - 32px); overflow-y:auto; padding:20px 22px; border-radius:14px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-surface); color:var(--wn-dsh-fg); box-shadow:var(--wn-dsh-modal-shadow); display:grid; gap:14px; font-family:var(--wn-dsh-font); font-size:13px; line-height:1.5; text-align:left; animation:wn-dsh-modal-in 130ms cubic-bezier(.2,.8,.2,1) both }
+.wn-dsh-modal .wn-modal-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; min-width:0 }
+.wn-dsh-modal .wn-modal-title-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; min-width:0; flex:1 1 auto; padding-top:2px }
+.wn-dsh-modal .wn-modal-title { margin:0; font-size:14px; font-weight:600; line-height:1.38; letter-spacing:-.01em; color:var(--wn-dsh-fg); min-width:0; overflow-wrap:anywhere }
+.wn-dsh-modal .wn-modal-host-chip { display:inline-flex; align-items:center; max-width:100%; padding:1px 7px; border-radius:6px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); color:var(--wn-dsh-muted); font-family:var(--wn-dsh-mono); font-size:11.5px; line-height:18px; font-weight:450; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-native button.wn-modal-close { flex:none; width:30px; height:30px; margin:-3px -5px 0 0; padding:0; display:inline-flex; align-items:center; justify-content:center; border-radius:8px; border:0; background:transparent; color:var(--wn-dsh-muted); transition:background-color 120ms ease,color 120ms ease }
+.wn-native button.wn-modal-close:hover:not(:disabled) { background:var(--wn-dsh-hover); color:var(--wn-dsh-fg) }
+.wn-native button.wn-modal-close:focus-visible,.wn-native button.wn-modal-eye:focus-visible,.wn-native button.wn-modal-btn:focus-visible { outline:none; box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }
+.wn-dsh-modal .wn-modal-trust { display:flex; align-items:flex-start; gap:6px; margin:-4px 0 0; font-size:12px; line-height:1.48; color:var(--wn-dsh-muted) }
+.wn-dsh-modal .wn-modal-trust svg { flex:none; margin-top:2px; color:var(--wn-dsh-muted) }
+.wn-dsh-modal .wn-modal-reason { margin:-2px 0 0; font-size:12.5px; line-height:1.5; color:var(--wn-dsh-body); overflow-wrap:anywhere }
+.wn-dsh-modal .wn-modal-input-wrap { position:relative; display:flex; align-items:center; width:100%; min-width:0 }
+.wn-dsh-modal .wn-modal-input { width:100%; min-width:0; height:38px; box-sizing:border-box; padding:0 38px 0 12px; border-radius:8px; border:1px solid var(--wn-dsh-border-strong); background:var(--wn-dsh-input-bg); color:var(--wn-dsh-fg); font-family:var(--wn-dsh-font); font-size:13px; line-height:36px; transition:border-color 120ms ease,box-shadow 120ms ease }
+.wn-dsh-modal .wn-modal-input.no-trailing { padding-right:12px }
+.wn-dsh-modal .wn-modal-input::placeholder { color:var(--wn-dsh-muted) }
+.wn-dsh-modal .wn-modal-input:focus-visible { outline:none; border-color:var(--wn-dsh-accent); box-shadow:0 0 0 3px var(--wn-dsh-focus-ring) }
+.wn-native button.wn-modal-eye { position:absolute; right:5px; top:50%; transform:translateY(-50%); width:28px; height:28px; padding:0; border-radius:6px; border:0; background:transparent; color:var(--wn-dsh-muted); display:inline-flex; align-items:center; justify-content:center; transition:background-color 120ms ease,color 120ms ease }
+.wn-native button.wn-modal-eye:hover:not(:disabled) { background:var(--wn-dsh-hover); color:var(--wn-dsh-fg) }
+.wn-dsh-modal .wn-modal-error { margin:-4px 0 0; padding:7px 10px; border-radius:8px; border:1px solid var(--wn-dsh-err-border); background:var(--wn-dsh-err-soft); color:var(--wn-dsh-err); font-size:12px; line-height:1.45; overflow-wrap:anywhere }
+.wn-dsh-modal .wn-modal-meta-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0 }
+.wn-dsh-modal .wn-modal-pkg-chip { display:inline-flex; align-items:center; max-width:100%; padding:2px 8px; border-radius:6px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); color:var(--wn-dsh-fg); font-family:var(--wn-dsh-mono); font-size:12px; font-weight:560; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-dsh-modal .wn-modal-stat-pill { display:inline-flex; align-items:center; padding:2px 8px; border-radius:6px; background:var(--wn-dsh-pill-bg); color:var(--wn-dsh-muted); font-size:11.5px; font-weight:500; font-variant-numeric:tabular-nums; white-space:nowrap }
+.wn-dsh-modal .wn-modal-digest { margin:0; padding:7px 10px; border-radius:8px; border:1px solid var(--wn-dsh-divider); background:var(--wn-dsh-subtle); font-family:var(--wn-dsh-mono); font-size:11px; line-height:1.45; color:var(--wn-dsh-muted); word-break:break-all }
+.wn-dsh-modal .wn-modal-validation { display:grid; gap:3px; padding:9px 11px; border-radius:9px; border:1px solid var(--wn-dsh-ok-border); background:var(--wn-dsh-ok-soft) }
+.wn-dsh-modal .wn-modal-validation.is-fail { border-color:var(--wn-dsh-err-border); background:var(--wn-dsh-err-soft) }
+.wn-dsh-modal .wn-modal-val-title { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; color:var(--wn-dsh-ok) }
+.wn-dsh-modal .wn-modal-validation.is-fail .wn-modal-val-title { color:var(--wn-dsh-err) }
+.wn-dsh-modal .wn-modal-val-sub { font-size:12px; line-height:1.42; color:var(--wn-dsh-body) }
+.wn-dsh-modal .wn-modal-limits { display:grid; gap:4px; padding:9px 11px; border-radius:9px; border:1px solid var(--wn-dsh-divider); background:var(--wn-dsh-subtle) }
+.wn-dsh-modal .wn-modal-limits-title { font-size:11.5px; font-weight:600; color:var(--wn-dsh-muted) }
+.wn-dsh-modal .wn-modal-limits-item { font-size:12px; line-height:1.45; color:var(--wn-dsh-body); overflow-wrap:anywhere }
+.wn-dsh-modal .wn-modal-foot { display:flex; align-items:center; justify-content:flex-end; gap:8px; padding-top:2px; flex-wrap:wrap }
+.wn-native button.wn-modal-btn { flex:0 0 auto; height:36px; min-height:36px; padding:0 15px; box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; border-radius:8px; font-family:var(--wn-dsh-font); font-size:13px; font-weight:550; line-height:1; white-space:nowrap; text-align:center; transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease,filter 120ms ease }
+.wn-native button.wn-modal-btn-ghost { border:1px solid var(--wn-dsh-border); background:transparent; color:var(--wn-dsh-body) }
+.wn-native button.wn-modal-btn-ghost:hover:not(:disabled) { background:var(--wn-dsh-hover); border-color:var(--wn-dsh-border-strong); color:var(--wn-dsh-fg) }
+.wn-native button.wn-modal-btn-primary { border:1px solid transparent; background:var(--wn-dsh-accent); color:var(--wn-dsh-on-accent) }
+.wn-native button.wn-modal-btn-primary:hover:not(:disabled) { background:var(--wn-dsh-accent); color:var(--wn-dsh-on-accent); filter:brightness(.95) }
+.wn-native button.wn-modal-btn-primary:disabled,.wn-native button.wn-modal-btn-ghost:disabled { background:var(--wn-dsh-disabled-bg); border-color:transparent; color:var(--wn-dsh-disabled-fg); cursor:default; filter:none }
+@media (max-width:820px) {
+  .wn-native.wn-turn-followups { max-width:100% }
+  .wn-native .wn-grill-opt-desc { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical }
+  .wn-dsh-modal .wn-modal-card { padding:18px 16px }
+}
+@media (prefers-reduced-motion:reduce) {
+  .wn-dsh-modal .wn-modal-card { animation:none }
+  .wn-native :is(button.wn-followup-chip,.wn-grill-index,.wn-grill-check,button.wn-grill-custom,button.wn-grill-submit,button.wn-modal-close,button.wn-modal-eye,button.wn-modal-btn),.wn-dsh-modal .wn-modal-input { transition:none }
+}
+`;
+
+const styles = `
+.wn-native,.wn-brief { --wn-accent:var(--accent,#2557d6); --wn-on-accent:var(--on-accent,#ffffff); --wn-fg:var(--text,var(--dsw-alias-label-primary,#0f1115)) }
+body[data-ds-dark-theme] .wn-native,body[data-ds-dark-theme] .wn-brief,[data-theme="dark"] .wn-native,[data-theme="dark"] .wn-brief,.dark .wn-native,.dark .wn-brief { --wn-accent:var(--accent,#7aaaff); --wn-on-accent:var(--on-accent,#0f1115); --wn-fg:var(--text,var(--dsw-alias-label-primary,#f4f6f9)) }
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-native,:root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-brief { --wn-accent:var(--accent,#7aaaff); --wn-on-accent:var(--on-accent,#0f1115); --wn-fg:var(--text,var(--dsw-alias-label-primary,#f4f6f9)) }
 }
 .wn-native { display:flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; max-width:100% }
 .wn-wf-bar,.wn-draft-bar { display:inline-flex; align-items:center; flex:0 1 auto; min-width:0; max-width:100%; padding:0; border:0; background:transparent }
@@ -3782,28 +3956,6 @@ const styles = `
 .wn-native button.wn-draft-ghost-chip { max-width:240px; height:28px; padding:0 11px }
 .wn-native button.wn-wf-status-pill:hover,.wn-native button.wn-draft-ghost-chip:hover { background:color-mix(in srgb,currentColor 6.5%,transparent); border-color:color-mix(in srgb,currentColor 19%,transparent); color:color-mix(in srgb,currentColor 92%,transparent) }
 .wn-native button.wn-wf-status-pill:focus-visible,.wn-native button.wn-draft-ghost-chip:focus-visible { outline:2px solid color-mix(in srgb,currentColor 26%,transparent); outline-offset:1px }
-.wn-native.wn-turn-followups { display:grid; gap:8px; width:100%; max-width:640px; min-width:0; box-sizing:border-box; overflow:hidden; margin:4px 0 8px; padding:10px 11px; border-radius:10px; color:var(--wn-fg); border:1px solid color-mix(in srgb,var(--wn-fg) 13%,transparent); background:color-mix(in srgb,var(--wn-fg) 2.2%,transparent) }
-.wn-grill-options { display:grid; gap:6px; min-width:0; max-width:100% }
-.wn-native button.wn-followup-chip,.wn-native button.wn-grill-custom { display:flex; align-items:flex-start; gap:8px; width:100%; min-width:0; max-width:100%; height:auto; min-height:34px; padding:7px 10px; box-sizing:border-box; border-radius:8px; font-size:12.5px; font-weight:500; line-height:1.42; font-variant-numeric:tabular-nums; text-align:left; white-space:normal; overflow-wrap:anywhere; border:1px solid color-mix(in srgb,var(--wn-fg) 15%,transparent); background:color-mix(in srgb,var(--wn-fg) 1.8%,transparent); color:var(--wn-fg); transition:background .12s ease,border-color .12s ease }
-.wn-native button.wn-grill-custom { min-height:30px; padding:5px 10px; font-size:12px; border-style:dashed; color:color-mix(in srgb,var(--wn-fg) 82%,transparent) }
-.wn-native button.wn-followup-chip:hover:not(:disabled),.wn-native button.wn-grill-custom:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-fg) 5.5%,transparent); border-color:color-mix(in srgb,var(--wn-fg) 24%,transparent); color:var(--wn-fg) }
-.wn-native button.wn-followup-chip-primary:not([aria-pressed="true"]) { border-color:color-mix(in srgb,var(--wn-accent) 28%,var(--wn-fg) 12%); background:color-mix(in srgb,var(--wn-accent) 4.5%,transparent) }
-.wn-native button.wn-followup-chip[aria-pressed="true"],.wn-native button.wn-grill-custom[aria-pressed="true"] { border-style:solid; border-color:color-mix(in srgb,var(--wn-accent) 64%,transparent); background:color-mix(in srgb,var(--wn-accent) 11%,transparent); color:var(--wn-fg) }
-.wn-native button.wn-followup-chip:focus-visible,.wn-native button.wn-grill-custom:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 48%,var(--wn-fg)); outline-offset:1px }
-.wn-grill-check { flex:none; width:16px; height:16px; margin-top:1px; box-sizing:border-box; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:700; line-height:1; border:1.5px solid color-mix(in srgb,var(--wn-fg) 32%,transparent); background:transparent; color:transparent; transition:background .12s ease,border-color .12s ease,color .12s ease }
-.wn-native button[aria-pressed="true"] .wn-grill-check { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
-.wn-grill-opt-body { flex:1 1 auto; min-width:0; display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 7px }
-.wn-grill-opt-label { font-weight:560; min-width:0; overflow-wrap:anywhere }
-.wn-grill-rec { flex:none; display:inline-flex; align-items:center; padding:0 6px; border-radius:999px; font-size:10.5px; font-weight:600; line-height:16px; background:color-mix(in srgb,var(--wn-accent) 14%,transparent); color:var(--wn-accent) }
-.wn-grill-opt-desc { flex:1 1 100%; min-width:0; font-size:11.5px; font-weight:450; line-height:1.4; color:color-mix(in srgb,var(--wn-fg) 74%,transparent); overflow-wrap:anywhere }
-.wn-grill-supplement-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; max-width:100%; padding-top:2px }
-.wn-grill-input { flex:1 1 180px; min-width:0; max-width:100%; height:32px; box-sizing:border-box; padding:0 10px; border-radius:7px; border:1px solid color-mix(in srgb,var(--wn-fg) 20%,transparent); background:transparent; color:var(--wn-fg); font-family:inherit; font-size:12.5px; line-height:30px }
-.wn-grill-input::placeholder { color:color-mix(in srgb,var(--wn-fg) 60%,transparent) }
-.wn-grill-input:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 44%,transparent); outline-offset:0; border-color:var(--wn-accent) }
-.wn-native button.wn-grill-submit { flex:0 0 auto; height:32px; padding:0 13px; box-sizing:border-box; border-radius:7px; border:1px solid transparent; background:var(--wn-accent); color:var(--wn-on-accent); font-size:12.5px; font-weight:600; line-height:30px; text-align:center; white-space:nowrap; transition:filter .12s ease,opacity .12s ease }
-.wn-native button.wn-grill-submit:hover:not(:disabled) { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.93) }
-.wn-native button.wn-grill-submit:disabled { background:color-mix(in srgb,var(--wn-fg) 9%,transparent); color:color-mix(in srgb,var(--wn-fg) 52%,transparent); cursor:not-allowed }
-.wn-native button.wn-grill-submit:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 52%,currentColor); outline-offset:1px }
 .wn-binding .wn-link-actions button:first-child:hover { background:var(--wn-accent); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.55; cursor:wait }
 .wn-auto-ctx { margin-top:6px; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,var(--wn-accent) 9%,transparent); border:1px solid color-mix(in srgb,var(--wn-accent) 22%,transparent); display:grid; gap:5px }
@@ -3903,4 +4055,4 @@ const styles = `
 .wn-anomaly-copy { justify-self:start; padding:4px 9px; border-radius:6px; border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 34%,transparent); background:transparent; color:var(--accent,#0b7a6b); cursor:pointer; font-family:inherit; font-size:11.5px; font-weight:560 }
 .wn-anomaly-copy:hover { background:color-mix(in srgb,var(--accent,#0b7a6b) 10%,transparent) }
 .wn-anomaly-fallback { display:grid; gap:4px }
-`;
+` + dshNativeSurfaceStyles;

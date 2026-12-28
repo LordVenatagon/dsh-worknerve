@@ -1,6 +1,6 @@
 # ADR 0005 · 企业级 Adapter 工程底座、开放 SDK、原生工作坊与系统级资产演进边界
 
-**2026-12-24，维护者交互会话确认方向并授权启动 Step 1 底座实施；2026-12-26，Phase-1 双插件物理拆分、无头工作区工作坊与日常工作台闭环实证归档（见 [§7](#7-phase-1-定型架构无头工作区工作坊与日常工作台闭环归档2026-12-26-维护者确认)）。** 本决定沿用 [T02 / ED-01～07](../ADAPTER-ENGINEERING-DESIGN.md)、[DD-08](../architecture/software/INTEGRATION-EVOLUTION.md#dd-08)、[T05 A03](../INTEGRATION-LIFECYCLE.md#t05-01--架构范围与跨层边界accepted-direction)、[PRODUCT-ROADMAP](../PRODUCT-ROADMAP.md) 与 [J06](../architecture/software/README.md#j06)，归档企业级 Adapter 公共内核、开放 SDK 契约、原生会话工作坊（含授权浏览器分层探索）及系统级 Adapter 边界的共识与分步路线。本文记录已确认的架构边界与设计决策，不代表真实企业平台或正式 FR/EP 验收通过。
+**2026-12-24，维护者交互会话确认方向并授权启动 Step 1 底座实施；2026-12-26，Phase-1 双插件物理拆分、无头工作区工作坊与日常工作台闭环实证归档（见 [§7](#7-phase-1-定型架构无头工作区工作坊与日常工作台闭环归档2026-12-26-维护者确认)）；2026-12-28，需求/本人/锚点驱动的代码与构建关联逻辑架构修订归档（见 [§8](#8-逻辑架构修订需求本人锚点驱动的代码与构建关联模型2026-12-28-维护者确认)）。** 本决定沿用 [T02 / ED-01～07](../ADAPTER-ENGINEERING-DESIGN.md)、[DD-08](../architecture/software/INTEGRATION-EVOLUTION.md#dd-08)、[T05 A03](../INTEGRATION-LIFECYCLE.md#t05-01--架构范围与跨层边界accepted-direction)、[PRODUCT-ROADMAP](../PRODUCT-ROADMAP.md) 与 [J06](../architecture/software/README.md#j06)，归档企业级 Adapter 公共内核、开放 SDK 契约、原生会话工作坊（含授权浏览器分层探索）及系统级 Adapter 边界的共识与分步路线。本文记录已确认的架构边界与设计决策，不代表真实企业平台或正式 FR/EP 验收通过。
 
 ## 1. 背景与目标
 
@@ -187,3 +187,14 @@
 
 - **核心代码边界**：开放契约位于 [adapter-sdk.ts](../../packages/contracts/src/adapter-sdk.ts) 与 [nextgen.ts](../../packages/contracts/src/nextgen.ts)；SQLite 仓储与内核位于 `packages/worknerve/src/domains/{adapter,integration,perception,evolution}/`；日常精简宿主与工作坊无头插件分别位于 `packages/dsh-plugin/src/backend/enterprise-runtime/` 与 `packages/dsh-plugin/src/backend/workshop-plugin/`，由 [build-dsh-plugin.mjs](../../scripts/build-dsh-plugin.mjs) 物理分包构建；认知交互约定同步归档于 [FRONTEND-DESIGN-LANGUAGE.md](../FRONTEND-DESIGN-LANGUAGE.md)。
 - **自动化验证证据**：架构与依赖门禁（`pnpm check:deps`、`pnpm typecheck`、`pnpm architecture-check`、`pnpm build`）、集成回归套件（[tests/integration/](../../tests/integration/) 下的 `workshop-workspace-scope.test.mjs`、`workshop-skills.test.mjs`、`workshop-lifecycle.test.mjs`、`phase1-enterprise-capabilities.test.mjs`、`phase1-multiuser-and-recovery.test.mjs`）以及真实隔离 DSH Web 宿主端到端验证（[tests/host/](../../tests/host/) 下的 `dsh-day1-complete-e2e.mjs`、`dsh-phase1-ux-flows-e2e.mjs`）。
+
+## 8. 逻辑架构修订：需求/本人/锚点驱动的代码与构建关联模型（2026-12-28 维护者确认）
+
+- **状态（Status）**：Accepted（2026-12-28 维护者确认；正式修订企业级 Adapter 接入 GitLab / Jenkins 等代码与构建平台的配置与采集模型，替代早期要求在企业包内静态穷举仓库或构建任务清单的做法）。
+- **企业级 Adapter 零静态项目/任务清单边界**：
+  - 企业级 Adapter（`scope: 'enterprise'`）接入 GitLab / Jenkins 时，**仅配置实例 URL、认证方式与跨平台编号/关联规则，严禁要求维护强制性的静态 `projects` 或 `jobs` 清单**。
+  - 业务系统专属的代码仓库集合与 Jenkins Job 前缀属于单系统垂直资产，严格归属独立按需挂载的系统级 Adapter（见 [ADR-0006](0006-system-level-adapter.md)），不混入全员共享的企业级 Adapter。
+- **三条按需拉取路径（Demand-Driven Correlation）**：代码与构建证据统一通过以下三条按需路径拉取，再由多跳关系解析内核完成关联缝合：
+  1. **活跃需求/任务编号检索**：按当前活跃需求或待办任务编号全实例检索代码与构建线索（如 GitLab `merge_requests?scope=all&search=REQ-xxx` 及对应提交/流水线回溯）；
+  2. **个人活动作用域**：直接拉取与当前用户本人相关的代码与评审活动（如 `assigned_to_me` / `created_by_me`）；
+  3. **本机工作区 `.git` Remote 与已挂载系统级 Adapter 锚点**：基于本机工作区 `.git` remote 自动识别当前仓库，并结合已挂载系统级 Adapter（[ADR-0006](0006-system-level-adapter.md)）提供的系统专属仓库集合与 Jenkins Job 前缀锚点精准拉取。

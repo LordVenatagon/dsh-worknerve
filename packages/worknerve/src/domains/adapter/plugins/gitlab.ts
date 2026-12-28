@@ -37,6 +37,39 @@ function extractMajorVersion(version: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function resolveGitLabMrRepository(rec: JsonRecord, explicitProject?: string): string {
+  const directPath = asString(rec.path_with_namespace) ?? asString(rec._project);
+  if (directPath) return directPath;
+
+  const refs = asRecord(rec.references);
+  for (const candidate of [asString(refs?.full), asString(refs?.relative)]) {
+    if (!candidate) continue;
+    const bangIdx = candidate.lastIndexOf('!');
+    if (bangIdx > 0) {
+      const prefix = candidate.slice(0, bangIdx).trim();
+      if (prefix.length > 0) return prefix;
+    }
+  }
+
+  const webUrl = asString(rec.web_url);
+  if (webUrl) {
+    try {
+      const pathname = new URL(webUrl).pathname;
+      const match = /^\/(.+?)(?:\/-)?\/merge_requests\/\d+(?:\/|$)/.exec(pathname);
+      if (match?.[1]) return match[1];
+    } catch {
+      // Ignore malformed web_url and continue fallback resolution.
+    }
+  }
+
+  if (explicitProject) return explicitProject;
+  if (rec.project_id !== undefined && rec.project_id !== null) {
+    const pid = String(rec.project_id).trim();
+    if (pid.length > 0) return `project-${pid}`;
+  }
+  return 'unknown';
+}
+
 /**
  * Official public GitLab REST v4 read-only plugin (ADR-0005 Step 2).
  * Uses only the long-stable GitLab REST v4 read subset, probes actual server
@@ -56,7 +89,10 @@ export function createGitLabPlugin(): AdapterPlugin {
         { key: 'gitlab.version.read', method: 'GET' as const, readOnly: true as const, description: 'Probe GitLab server version' },
         { key: 'gitlab.branches.list', method: 'GET' as const, readOnly: true as const, description: 'Read repository branches' },
         { key: 'gitlab.commits.list', method: 'GET' as const, readOnly: true as const, description: 'Read repository commits' },
-        { key: 'gitlab.merge_requests.list', method: 'GET' as const, readOnly: true as const, description: 'Read merge requests and merge SHAs' }
+        { key: 'gitlab.merge_requests.list', method: 'GET' as const, readOnly: true as const, description: 'Read merge requests and merge SHAs' },
+        { key: 'gitlab.merge_requests.search', method: 'GET' as const, readOnly: true as const, description: 'Search merge requests across projects by demand query' },
+        { key: 'gitlab.merge_requests.mine', method: 'GET' as const, readOnly: true as const, description: 'Read active merge requests assigned to current member' },
+        { key: 'gitlab.projects.list', method: 'GET' as const, readOnly: true as const, description: 'List accessible projects ordered by recent activity' }
       ]),
       capabilities: Object.freeze([
         {
@@ -69,7 +105,10 @@ export function createGitLabPlugin(): AdapterPlugin {
             'gitlab.version.read',
             'gitlab.branches.list',
             'gitlab.commits.list',
-            'gitlab.merge_requests.list'
+            'gitlab.merge_requests.list',
+            'gitlab.merge_requests.search',
+            'gitlab.merge_requests.mine',
+            'gitlab.projects.list'
           ])
         }
       ]),
@@ -114,9 +153,89 @@ export function createGitLabPlugin(): AdapterPlugin {
       },
       async readPage(ctx, req, port) {
         const resource = asString(req.query.resource) ?? 'all';
-        const project = asString(req.query.project) ?? 'default';
+        const explicitProject = asString(req.query.project);
         const observations: RawObservation[] = [];
         let nextPageToken: string | undefined;
+
+        if (resource === 'mr-search' || resource === 'my-mrs') {
+          const page = req.pageToken ?? '1';
+          const search = asString(req.query.search) ?? asString(req.query.query) ?? '';
+          const res = resource === 'mr-search'
+            ? await port.read('gitlab.merge_requests.search', { query: search, search, page }, ctx.signal)
+            : await port.read('gitlab.merge_requests.mine', { page }, ctx.signal);
+          if (!res.ok) return res;
+          const normalized = normalizeGitLabItems(res.value);
+          for (const item of normalized.items) {
+            const rec = asRecord(item);
+            if (!rec) continue;
+            const externalId =
+              asString(rec.iid !== undefined ? String(rec.iid) : undefined) ??
+              asString(rec.id !== undefined ? String(rec.id) : undefined);
+            if (!externalId) continue;
+            const repoPath = resolveGitLabMrRepository(rec, explicitProject);
+            const locator = asString(rec.web_url);
+            observations.push(Object.freeze({
+              source: Object.freeze({
+                sourceInstanceId: ctx.sourceInstanceId,
+                resourceType: 'gitlab.merge-request',
+                externalId: `${repoPath}:${externalId}`,
+                resourceScope: repoPath,
+                ...(locator ? { locator } : {})
+              }),
+              record: Object.freeze({ ...rec, _project: repoPath })
+            }));
+          }
+          const checkpointTag = resource === 'mr-search' ? `mr-search:${search}` : 'my-mrs';
+          return {
+            ok: true,
+            value: Object.freeze({
+              observations: Object.freeze(observations),
+              ...(normalized.nextPage ? { nextPageToken: normalized.nextPage } : {}),
+              coverage: normalized.nextPage ? 'partial' : 'complete',
+              ...(!normalized.nextPage ? { candidateCheckpoint: `gl:${checkpointTag}:${ctx.observedAt}` } : {})
+            })
+          };
+        }
+
+        if (resource === 'projects') {
+          const page = req.pageToken ?? '1';
+          const res = await port.read('gitlab.projects.list', { page }, ctx.signal);
+          if (!res.ok) return res;
+          const normalized = normalizeGitLabItems(res.value);
+          for (const item of normalized.items) {
+            const rec = asRecord(item);
+            if (!rec) continue;
+            const repoPath =
+              asString(rec.path_with_namespace) ??
+              asString(rec.path) ??
+              asString(rec.name) ??
+              (rec.id !== undefined && rec.id !== null ? `project-${String(rec.id).trim()}` : undefined);
+            if (!repoPath) continue;
+            const externalId = rec.id !== undefined && rec.id !== null ? String(rec.id) : repoPath;
+            const locator = asString(rec.web_url);
+            observations.push(Object.freeze({
+              source: Object.freeze({
+                sourceInstanceId: ctx.sourceInstanceId,
+                resourceType: 'gitlab.project',
+                externalId: `${repoPath}:${externalId}`,
+                resourceScope: repoPath,
+                ...(locator ? { locator } : {})
+              }),
+              record: Object.freeze({ ...rec, _project: repoPath })
+            }));
+          }
+          return {
+            ok: true,
+            value: Object.freeze({
+              observations: Object.freeze(observations),
+              ...(normalized.nextPage ? { nextPageToken: normalized.nextPage } : {}),
+              coverage: normalized.nextPage ? 'partial' : 'complete',
+              ...(!normalized.nextPage ? { candidateCheckpoint: `gl:projects:${ctx.observedAt}` } : {})
+            })
+          };
+        }
+
+        const project = explicitProject ?? 'default';
 
         type GitLabTarget = Readonly<{ key: 'branches' | 'merge_requests' | 'commits'; op: string; resourceType: string }>;
         const allTargets: readonly GitLabTarget[] = [
@@ -246,6 +365,7 @@ export function createGitLabPlugin(): AdapterPlugin {
               groupKey: 'gitlab-commits'
             }));
           } else if (obs.source.resourceType === 'gitlab.merge-request') {
+            const mrRepository = asString(rec._project) ?? resolveGitLabMrRepository(rec, obs.source.resourceScope);
             const iid = rec.iid !== undefined ? String(rec.iid) : asString(rec.id !== undefined ? String(rec.id) : undefined);
             if (!iid) continue;
             const branch = asString(rec.source_branch);
@@ -263,8 +383,8 @@ export function createGitLabPlugin(): AdapterPlugin {
             const uniqueShas = [...new Set(shas)];
             codeActivities.push(Object.freeze({
               kind: 'code.merge-request',
-              id: `${input.sourceInstanceId}:mr:${repository}:${iid}`,
-              repository,
+              id: `${input.sourceInstanceId}:mr:${mrRepository}:${iid}`,
+              repository: mrRepository,
               ...(branch ? { branch } : {}),
               ...(targetBranch ? { targetBranch } : {}),
               ...(uniqueShas[0] ? { commitSha: uniqueShas[0] } : {}),

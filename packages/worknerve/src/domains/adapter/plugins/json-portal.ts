@@ -80,7 +80,10 @@ export type SyncUnitSpec = Readonly<{
 
 export type SyncQueryOptions = Readonly<{
   nowIso?: string | (() => string);
+  activeDemandIds?: readonly string[];
 }>;
+
+const MAX_DEMAND_DRIVEN_SEARCH_IDS = 20;
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_CUSTOM_HEADERS = new Set([
@@ -420,6 +423,18 @@ export function expandInstanceEndpoints(
     const perPage = typeof spec.scopeConfig?.perPage === 'number' && spec.scopeConfig.perPage > 0
       ? Math.min(100, Math.floor(spec.scopeConfig.perPage))
       : 10;
+    const demandPerPage = typeof spec.scopeConfig?.perPage === 'number' && spec.scopeConfig.perPage > 0
+      ? Math.min(100, Math.floor(spec.scopeConfig.perPage))
+      : 20;
+    const buildPageSuffix = (page: unknown): string => {
+      if (typeof page === 'string' && page.trim().length > 0 && page.trim() !== '1') {
+        return `&page=${encodeURIComponent(page.trim())}`;
+      }
+      if (typeof page === 'number' && Number.isSafeInteger(page) && page > 1) {
+        return `&page=${page}`;
+      }
+      return '';
+    };
     out[`${sourceInstanceId}::gitlab.version.read`] = buildDeclarativeEndpoint({
       method: 'GET',
       baseUrl: spec.baseUrl,
@@ -444,6 +459,39 @@ export function expandInstanceEndpoints(
       tokenHeader,
       pathTemplate: `/api/v4/projects/{project}/repository/commits?all=true&per_page=${perPage}&page={page}`
     });
+    out[`${sourceInstanceId}::gitlab.merge_requests.search`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: spec.baseUrl,
+      tokenHeader,
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        const rawQuery = typeof params.query === 'string'
+          ? params.query
+          : (typeof params.search === 'string' ? params.search : '');
+        return Object.freeze({
+          path: `/api/v4/merge_requests?scope=all&search=${encodeURIComponent(rawQuery)}&per_page=${demandPerPage}${buildPageSuffix(params.page)}`
+        });
+      }
+    });
+    out[`${sourceInstanceId}::gitlab.merge_requests.mine`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: spec.baseUrl,
+      tokenHeader,
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        return Object.freeze({
+          path: `/api/v4/merge_requests?scope=assigned_to_me&state=opened&per_page=${demandPerPage}${buildPageSuffix(params.page)}`
+        });
+      }
+    });
+    out[`${sourceInstanceId}::gitlab.projects.list`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: spec.baseUrl,
+      tokenHeader,
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        return Object.freeze({
+          path: `/api/v4/projects?membership=true&simple=true&order_by=last_activity_at&per_page=${demandPerPage}${buildPageSuffix(params.page)}`
+        });
+      }
+    });
   } else if (spec.pluginId === 'public.jenkins') {
     const tokenHeader = spec.tokenHeader ?? 'basic';
     const maxBuilds = typeof spec.scopeConfig?.maxBuilds === 'number' && spec.scopeConfig.maxBuilds > 0
@@ -454,6 +502,12 @@ export function expandInstanceEndpoints(
       baseUrl: spec.baseUrl,
       tokenHeader,
       path: '/api/json?tree=mode,jobs[name]'
+    });
+    out[`${sourceInstanceId}::jenkins.jobs.list`] = buildDeclarativeEndpoint({
+      method: 'GET',
+      baseUrl: spec.baseUrl,
+      tokenHeader,
+      path: '/api/json?tree=jobs[name,url,color]'
     });
     out[`${sourceInstanceId}::jenkins.job.builds.list`] = Object.freeze({
       method: 'GET' as const,
@@ -695,6 +749,46 @@ export function computeDynamicCalendarWindow(
   return Object.freeze({ from, through });
 }
 
+function hasExplicitGitLabProjects(cfg: Readonly<Record<string, unknown>>): boolean {
+  if (typeof cfg.project === 'string' && cfg.project.trim().length > 0) return true;
+  if (Array.isArray(cfg.projects) && cfg.projects.some(p => typeof p === 'string' && p.trim().length > 0)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveGitLabDemandOps(inst: SourceTopologyInstance): Readonly<{ canMine: boolean; canSearch: boolean }> {
+  const ops = Array.isArray(inst.allowedOperations) && inst.allowedOperations.length > 0
+    ? new Set(inst.allowedOperations)
+    : undefined;
+  return Object.freeze({
+    canMine: !ops || ops.has('gitlab.merge_requests.mine'),
+    canSearch: !ops || ops.has('gitlab.merge_requests.search')
+  });
+}
+
+function normalizeBoundedDemandIds(
+  primary?: readonly string[],
+  secondary?: unknown
+): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed) || out.length >= MAX_DEMAND_DRIVEN_SEARCH_IDS) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(primary)) {
+    for (const item of primary) push(item);
+  }
+  if (Array.isArray(secondary)) {
+    for (const item of secondary) push(item);
+  }
+  return Object.freeze(out);
+}
+
 export function buildSyncQueryForInstance(
   inst: SourceTopologyInstance,
   capabilityKey: AdapterCapabilityKey,
@@ -702,13 +796,28 @@ export function buildSyncQueryForInstance(
 ): Readonly<Record<string, unknown>> {
   const cfg = inst.scopeConfig ?? {};
   if (capabilityKey === 'deployments.read') {
+    const explicitJob = typeof cfg.job === 'string' && cfg.job.trim().length > 0 ? cfg.job.trim() : undefined;
     return Object.freeze({
       ...cfg,
-      job: typeof cfg.job === 'string' ? cfg.job : 'default',
+      ...(explicitJob ? { job: explicitJob } : inst.pluginId === 'public.jenkins' ? {} : { job: 'default' }),
       environment: inst.environment ?? (typeof cfg.environment === 'string' ? cfg.environment : 'default')
     });
   }
   if (capabilityKey === 'code.read') {
+    if (
+      inst.pluginId === 'public.gitlab' &&
+      !hasExplicitGitLabProjects(cfg) &&
+      !asNonEmptyString(cfg.resource)
+    ) {
+      const { canMine, canSearch } = resolveGitLabDemandOps(inst);
+      if (canMine) {
+        return Object.freeze({ ...cfg, resource: 'my-mrs' });
+      }
+      if (canSearch) {
+        const firstId = normalizeBoundedDemandIds(options?.activeDemandIds, cfg.demandIds)[0] ?? '';
+        return Object.freeze({ ...cfg, resource: 'mr-search', search: firstId });
+      }
+    }
     return Object.freeze({
       ...cfg,
       project: typeof cfg.project === 'string' ? cfg.project : 'default',
@@ -739,13 +848,43 @@ export function expandSyncUnits(
   const baseQuery = buildSyncQueryForInstance(inst, capKey, options);
   const cfg = inst.scopeConfig ?? {};
 
-  if (capKey === 'code.read' && inst.pluginId === 'public.gitlab' && Array.isArray(cfg.projects)) {
-    const projects = cfg.projects.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
-    if (projects.length > 0) {
-      return Object.freeze(projects.map(project => Object.freeze({
-        scopeKey: `${inst.sourceInstanceId}::${project.trim()}`,
-        query: Object.freeze({ ...baseQuery, project: project.trim() })
-      })));
+  if (capKey === 'code.read' && inst.pluginId === 'public.gitlab') {
+    if (Array.isArray(cfg.projects)) {
+      const projects = cfg.projects.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+      if (projects.length > 0) {
+        return Object.freeze(projects.map(project => Object.freeze({
+          scopeKey: `${inst.sourceInstanceId}::${project.trim()}`,
+          query: Object.freeze({ ...baseQuery, project: project.trim() })
+        })));
+      }
+    }
+    if (!hasExplicitGitLabProjects(cfg) && !asNonEmptyString(cfg.resource)) {
+      const { canMine, canSearch } = resolveGitLabDemandOps(inst);
+      if (canMine || canSearch) {
+        const units: SyncUnitSpec[] = [];
+        if (canMine) {
+          units.push(Object.freeze({
+            scopeKey: `${inst.sourceInstanceId}::my-mrs`,
+            query: Object.freeze({ ...cfg, resource: 'my-mrs' })
+          }));
+        }
+        if (canSearch) {
+          const demandIds = normalizeBoundedDemandIds(options?.activeDemandIds, cfg.demandIds);
+          for (const demandId of demandIds) {
+            units.push(Object.freeze({
+              scopeKey: `${inst.sourceInstanceId}::mr-search::${demandId}`,
+              query: Object.freeze({ ...cfg, resource: 'mr-search', search: demandId })
+            }));
+          }
+          if (units.length === 0) {
+            units.push(Object.freeze({
+              scopeKey: `${inst.sourceInstanceId}::mr-search`,
+              query: Object.freeze({ ...cfg, resource: 'mr-search', search: '' })
+            }));
+          }
+        }
+        return Object.freeze(units);
+      }
     }
   }
   if (capKey === 'deployments.read' && inst.pluginId === 'public.jenkins' && Array.isArray(cfg.jobs)) {

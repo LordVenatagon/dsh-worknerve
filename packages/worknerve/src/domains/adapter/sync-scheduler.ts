@@ -143,6 +143,7 @@ export type RunScheduledSyncInput = Readonly<{
     scopeKey: string
   ) => void;
   reconcileSourceBaseline?: (input: ReconcileBaselineCallbackInput) => void;
+  getActiveDemandIds?: (subject: string) => readonly string[];
 }>;
 
 export type RunScheduledSyncResult = Readonly<{
@@ -328,6 +329,44 @@ export function createSyncScheduler(options: SyncSchedulerOptions = {}) {
       const skippedSources: SkippedSourceRecord[] = [];
       const executedSources = new Set<string>();
       const unauthSourcesThisRun = new Set<string>();
+      const inBatchActiveDemandIds: string[] = [];
+      const inBatchSeenDemandIds = new Set<string>();
+
+      const recordActiveDemandId = (displayId: string | undefined, completion: string | undefined) => {
+        if (completion === 'complete' || completion === 'cancelled') return;
+        const trimmed = typeof displayId === 'string' ? displayId.trim() : '';
+        if (!trimmed || inBatchSeenDemandIds.has(trimmed) || inBatchActiveDemandIds.length >= 20) return;
+        inBatchSeenDemandIds.add(trimmed);
+        inBatchActiveDemandIds.push(trimmed);
+      };
+
+      const isDemandDrivenGitLab = (inst: SourceTopologyInstance | undefined): boolean => {
+        if (!inst || inst.pluginId !== 'public.gitlab') return false;
+        const cfg = inst.scopeConfig ?? {};
+        if (typeof cfg.project === 'string' && cfg.project.trim().length > 0) return false;
+        if (Array.isArray(cfg.projects) && cfg.projects.some(p => typeof p === 'string' && p.trim().length > 0)) {
+          return false;
+        }
+        if (typeof cfg.resource === 'string' && cfg.resource.trim().length > 0) return false;
+        const ops = Array.isArray(inst.allowedOperations) && inst.allowedOperations.length > 0
+          ? new Set(inst.allowedOperations)
+          : undefined;
+        return !ops || ops.has('gitlab.merge_requests.mine') || ops.has('gitlab.merge_requests.search');
+      };
+
+      const resolveActiveDemandIds = (): readonly string[] => {
+        const merged: string[] = [];
+        const seen = new Set<string>();
+        const push = (raw: string | undefined) => {
+          const trimmed = typeof raw === 'string' ? raw.trim() : '';
+          if (!trimmed || seen.has(trimmed) || merged.length >= 20) return;
+          seen.add(trimmed);
+          merged.push(trimmed);
+        };
+        for (const id of inBatchActiveDemandIds) push(id);
+        for (const id of input.getActiveDemandIds?.(input.subject) ?? []) push(id);
+        return Object.freeze(merged);
+      };
 
       type UnitPagesOutcome =
         | Readonly<{
@@ -408,10 +447,12 @@ export function createSyncScheduler(options: SyncSchedulerOptions = {}) {
           for (const r of mapped.requirements ?? []) {
             entityIds.push(r.id);
             entityKinds.add(r.kind);
+            recordActiveDemandId(r.displayId, r.state?.completion);
           }
           for (const t of mapped.tasks ?? []) {
             entityIds.push(t.id);
             entityKinds.add(t.kind);
+            recordActiveDemandId(t.displayId, t.state?.completion);
           }
           for (const c of mapped.codeActivities ?? []) {
             entityIds.push(c.id);
@@ -482,7 +523,20 @@ export function createSyncScheduler(options: SyncSchedulerOptions = {}) {
 
       inFlight = true;
       try {
-        for (const [sourceInstanceId, bindings] of input.bindingsByInstance.entries()) {
+        const rawEntries = [...input.bindingsByInstance.entries()];
+        const hasDemandDrivenGitLab = rawEntries.some(([sid]) => isDemandDrivenGitLab(input.topologyBySource.get(sid)));
+        const orderedEntries = hasDemandDrivenGitLab
+          ? [
+              ...rawEntries.filter(([, bList]) =>
+                bList.some(b => b.capability.key === 'requirements.read' || b.capability.key === 'tasks.read')
+              ),
+              ...rawEntries.filter(([, bList]) =>
+                !bList.some(b => b.capability.key === 'requirements.read' || b.capability.key === 'tasks.read')
+              )
+            ]
+          : rawEntries;
+
+        for (const [sourceInstanceId, bindings] of orderedEntries) {
           if (isClosed() || input.signal.aborted) break;
           const inst = input.topologyBySource.get(sourceInstanceId);
           if (!inst) continue;
@@ -518,7 +572,12 @@ export function createSyncScheduler(options: SyncSchedulerOptions = {}) {
             const capKey = binding.capability.key;
             const supportedModes = binding.capability.modes;
             const isCalendarCap = capKey === 'calendar.read' || capKey === 'calendar.subscribe';
-            const units = expandSyncUnits(inst, capKey, { nowIso });
+            const units = expandSyncUnits(inst, capKey, {
+              nowIso,
+              ...(capKey === 'code.read' && isDemandDrivenGitLab(inst)
+                ? { activeDemandIds: resolveActiveDemandIds() }
+                : {})
+            });
 
             let allCapUnitsCompleteFullScan = units.length > 0;
             let capModeAllowsReconcile = false;

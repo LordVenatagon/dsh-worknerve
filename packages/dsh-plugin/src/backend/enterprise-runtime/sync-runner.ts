@@ -227,6 +227,27 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
           isClosed: deps.isClosed,
           getCheckpoint: (subj, sid, capKey, scopeKey) => deps.foundation.getCheckpoint(subj, sid, capKey, scopeKey),
           clearCheckpoint: (subj, sid, capKey, scopeKey) => deps.foundation.clearCheckpoint(subj, sid, capKey, scopeKey),
+          getActiveDemandIds: (subj) => {
+            const g = deps.getActiveGrant(subj);
+            if (!g) return [];
+            const graphRes = deps.foundation.querySubjectGraph(subj, g.accessEpoch, g.generation);
+            if (!graphRes.ok) return [];
+            const seen = new Set<string>();
+            const ids: string[] = [];
+            const pushId = (raw: string | undefined) => {
+              const trimmed = typeof raw === 'string' ? raw.trim() : '';
+              if (!trimmed || seen.has(trimmed) || ids.length >= 20) return;
+              seen.add(trimmed);
+              ids.push(trimmed);
+            };
+            for (const r of graphRes.value.requirements) {
+              if (r.state.completion !== 'complete' && r.state.completion !== 'cancelled') pushId(r.displayId);
+            }
+            for (const t of graphRes.value.tasks) {
+              if (t.state.completion !== 'complete' && t.state.completion !== 'cancelled') pushId(t.displayId);
+            }
+            return Object.freeze(ids);
+          },
           reconcileSourceBaseline: ({ subject: subj, sourceInstanceId, entityKinds, retainEntityIds }) => {
             const g = deps.getActiveGrant(subj);
             if (g) deps.foundation.reconcileSourceBaseline({ subject: subj, accessEpoch: g.accessEpoch, generation: g.generation, sourceInstanceId, entityKinds, retainEntityIds });

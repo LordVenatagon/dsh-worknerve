@@ -8,7 +8,7 @@ description: >-
 metadata:
   worknerve-role: builder
   worknerve-sdk-version: 1.0.0-draft
-  worknerve-asset-revision: "4"
+  worknerve-asset-revision: "5"
 ---
 
 # WorkNerve Adapter Builder
@@ -33,7 +33,7 @@ Build contract-driven, zero-secret enterprise adapter packages (`@worknerve-ente
 ## Staged Engineering Workflow
 
 1. **Reuse All 6 Official Public Plugins & Declarative Portal First** (exact JSON schemas in [references/sdk-and-six-layers.md](references/sdk-and-six-layers.md)):
-   - `public.gitlab` (`code.read`), `public.jenkins` (`deployments.read`, **multi-instance** `jenkins-sit` / `jenkins-prod`), `public.ical` (`calendar.read` / `calendar.subscribe`), `public.github` (`requirements.read` / `code.read`), `public.confluence` (`requirements.read` -> `work.document`), and `public.mattermost` (`tasks.read` -> `work.discussion`).
+   - `public.gitlab` (`code.read`, **Demand-Driven**: connects with URL + Auth + Correlation ID Rules via `gitlab.merge_requests.search`, `gitlab.merge_requests.mine`, `gitlab.projects.list` + local workspace / System Adapter anchors; `projects` / `groups` are strictly **optional** narrowing filters—NEVER ask users to hand-type `group/repo` paths!), `public.jenkins` (`deployments.read`, **multi-instance** `jenkins-sit` / `jenkins-prod`, auto-discovers jobs via `jenkins.jobs.list`; `jobs` is strictly **optional**—NEVER require static job names!), `public.ical` (`calendar.read` / `calendar.subscribe`), `public.github` (`requirements.read` / `code.read`), `public.confluence` (`requirements.read` -> `work.document`), and `public.mattermost` (`tasks.read` -> `work.discussion`).
    - **Declarative Portal (`enterprise.<tenant>.portal`)**: zero-code `scopeConfig` (`baseUrl`, optional `loginUrl`, `reqEndpoint`, `todoEndpoint` with `path`, `method`, `bodyDefaults`/`bodyTemplate`, `itemsPath`, `hasMorePath`, `fieldMap`, `statusMap`) and `allowedOperations: ['portal.req.query', 'portal.todo.list']`.
 2. **Pin `targetPlatformVersion`**: Set intranet versions (`gitlab-15.11`, `jenkins-2.387`) on each `SourceTopologyInstance` for offline prep and `check()` drift detection.
 3. **L2 Custom TS/ESM Modules Only When Needed**: Implement `SourceConnector` + `SemanticMapper` against `@worknerve/contracts/adapter-sdk` (`readOnly: true`, `ReadPort`-only, `ADAPTER_SDK_VERSION` / `'1.0.0-draft'`), and declare `scopeConfig.operations` for custom endpoints.
