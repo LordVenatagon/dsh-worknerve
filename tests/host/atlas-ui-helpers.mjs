@@ -8,12 +8,51 @@ export function atlasNav(page) {
   return page.locator('nav[aria-label="全局面板"]');
 }
 
+const previewDismissedPages = new WeakSet();
+const previewHandlerPages = new WeakSet();
+
 export async function dismissDshPreview(page) {
-  await page.waitForTimeout(1200);
-  const preview = page.getByRole('button', { name: '继续' });
-  if (await preview.isVisible().catch(() => false)) {
-    await preview.click();
-    await expect(preview).toHaveCount(0, { timeout: 10000 });
+  const previewNotice = page.getByText('预览版说明').first();
+  const previewBtn = page.getByRole('button', { name: '继续', exact: true });
+  const closeAndUninert = async () => {
+    if (await previewBtn.isVisible().catch(() => false)) {
+      await previewBtn.click();
+    }
+    await expect(previewBtn).toHaveCount(0, { timeout: 10000 });
+    await page.waitForFunction(() => !document.getElementById('root')?.inert, undefined, { timeout: 10000 });
+    previewDismissedPages.add(page);
+  };
+
+  // Wait for the DSH web shell (`#root`) to hydrate/mount before starting the
+  // post-mount preview notice window (DSH 0.4.0-rc.1 mounts the modal `预览版说明`
+  // ~350ms after `#root` renders and sets `#root.inert = true` while open).
+  await page.locator('nav[aria-label="全局面板"], #root button, [role="dialog"]').first()
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .catch(() => {});
+
+  if (previewDismissedPages.has(page)) {
+    if (await previewBtn.isVisible().catch(() => false)) {
+      await closeAndUninert();
+    }
+    await page.waitForFunction(() => !document.getElementById('root')?.inert, undefined, { timeout: 10000 });
+    return;
+  }
+
+  const appeared = await previewBtn
+    .waitFor({ state: 'visible', timeout: 2000 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (appeared) {
+    await closeAndUninert();
+    return;
+  }
+
+  // Fallback locator handler in case a cold profile opens `预览版说明` even later
+  // during subsequent interactions (prevents `#root.inert` actionability deadlocks).
+  if (!previewHandlerPages.has(page)) {
+    previewHandlerPages.add(page);
+    await page.addLocatorHandler(previewNotice, closeAndUninert);
   }
 }
 

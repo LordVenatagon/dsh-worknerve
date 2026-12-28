@@ -198,3 +198,7 @@
   1. **活跃需求/任务编号检索**：按当前活跃需求或待办任务编号全实例检索代码与构建线索（如 GitLab `merge_requests?scope=all&search=REQ-xxx` 及对应提交/流水线回溯）；
   2. **个人活动作用域**：直接拉取与当前用户本人相关的代码与评审活动（如 `assigned_to_me` / `created_by_me`）；
   3. **本机工作区 `.git` Remote 与已挂载系统级 Adapter 锚点**：基于本机工作区 `.git` remote 自动识别当前仓库，并结合已挂载系统级 Adapter（[ADR-0006](0006-system-level-adapter.md)）提供的系统专属仓库集合与 Jenkins Job 前缀锚点精准拉取。
+- **后续大块演进规划——企业平台受控写操作（`Connected Action`，2026-12-28 维护者确认）**：
+  - 企业平台受控写操作（Connected Action，如触发构建、更新需求/待办状态、提交 MR 评论与审批）作为独立后续大块规划，与永久只读的后台同步通道（`readOnly: true`）物理分轨；
+  - 统一沿用 [ADR-0006](0006-system-level-adapter.md) 环境分级硬闸门（`dev/sit`、`uat`、`prod`）与显式人工确认/审批模型；
+  - 当前阶段绝不在只读同步 Adapter 内混入写操作，待第一阶段只读观察与工作坊闭环跑顺后单独设计授权。

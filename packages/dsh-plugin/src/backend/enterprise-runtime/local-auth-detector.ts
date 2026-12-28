@@ -177,10 +177,27 @@ export function runReadOnlyGhCli(
   });
 }
 
-export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<string, HttpOperationEndpoint>>) {
-  const diagnosticsAwareFetch: typeof globalThis.fetch = async (input, init) => {
+export function createCompositeEnterpriseTransport(
+  endpoints: Readonly<Record<string, HttpOperationEndpoint>>,
+  options?: Readonly<{
+    extraHeadersBySource?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  }>
+) {
+  const makeDiagnosticsFetch = (extraHeaders?: Readonly<Record<string, string>>): typeof globalThis.fetch => async (input, init) => {
     try {
-      return await globalThis.fetch(input, init);
+      const mergedInit =
+        extraHeaders && Object.keys(extraHeaders).length > 0
+          ? {
+              ...init,
+              headers: {
+                ...(init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+                  ? (init.headers as Record<string, string>)
+                  : {}),
+                ...extraHeaders
+              }
+            }
+          : init;
+      return await globalThis.fetch(input, mergedInit);
     } catch (err) {
       let targetHost = 'unknown';
       try {
@@ -199,8 +216,9 @@ export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<st
     endpoints,
     maxBytes: 4 * 1024 * 1024,
     timeoutMs: 20_000,
-    fetchImpl: diagnosticsAwareFetch
+    fetchImpl: makeDiagnosticsFetch()
   });
+  const sourceTransportCache = new Map<string, ReturnType<typeof createScopedHttpTransport>>();
   return async (req: any, cred?: StoredPersonalCredential) => {
     const primaryHost = Array.isArray(req.allowedHosts) && typeof req.allowedHosts[0] === 'string' ? req.allowedHosts[0] : undefined;
     const token = cred?.mode === 'token' ? cred.secret : undefined;
@@ -270,6 +288,23 @@ export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<st
       } catch (err) {
         return { ok: false as const, error: { code: 'invalid-data' as const, message: `Invalid JSON from gh repo read (${err instanceof Error ? err.message : 'parse'})` } };
       }
+    }
+    const sourceExtra =
+      typeof req?.sourceInstanceId === 'string'
+        ? options?.extraHeadersBySource?.[req.sourceInstanceId]
+        : undefined;
+    if (sourceExtra && Object.keys(sourceExtra).length > 0) {
+      let scoped = sourceTransportCache.get(req.sourceInstanceId);
+      if (!scoped) {
+        scoped = createScopedHttpTransport({
+          endpoints,
+          maxBytes: 4 * 1024 * 1024,
+          timeoutMs: 20_000,
+          fetchImpl: makeDiagnosticsFetch(sourceExtra)
+        });
+        sourceTransportCache.set(req.sourceInstanceId, scoped);
+      }
+      return scoped(req, cred);
     }
     return httpTransport(req, cred);
   };

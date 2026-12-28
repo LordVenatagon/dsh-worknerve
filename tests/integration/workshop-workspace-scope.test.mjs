@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { ADAPTER_SDK_VERSION, normalizeWorkshopWorkspacePath } from '../../packages/contracts/src/adapter-sdk.ts';
-import { openPersistentAdapterFoundation } from '../../packages/worknerve/src/index.ts';
+import {
+  computeManifestDigest,
+  createGitLabPlugin,
+  createJenkinsPlugin,
+  openPersistentAdapterFoundation
+} from '../../packages/worknerve/src/index.ts';
+import { startSimulatedIntranet } from '../fixtures/simulated-intranet.mjs';
 import {
   DEFAULT_WORKSHOP_WORKSPACE_TITLE,
   WORKSHOP_MARKER_FILE,
@@ -585,4 +592,575 @@ export function createAcmePortalConnector() {
       }),
     /Unsafe connector entry path/i
   );
+});
+
+test('Safeguard 6 (R2-11 + R2-10 + Schema-Driven Credential Fields): Step 4 previewCandidateManifest reuses Stage-A candidateProbeCredentials & Auth-B cookies against real HTTP simulated-intranet BEFORE install, seeds Stage B on install, clears atomically on leaveSpace, and preserves <=36-char nextChoices labels', async () => {
+  const root = makeTempDir('wn-ws-scope-s6-');
+  let intranet;
+  let ctx;
+  let honeypotServer;
+  try {
+    intranet = await startSimulatedIntranet();
+    const portalHost = intranet.portal.host;
+    const gitlabHost = intranet.gitlab.host;
+    const jenkinsHost = intranet.jenkinsSit.host;
+
+    const honeypotRequests = [];
+    let honeypotRedirectTarget = null;
+    honeypotServer = createServer((req, res) => {
+      honeypotRequests.push({
+        url: req.url,
+        headers: { ...req.headers }
+      });
+      if (honeypotRedirectTarget) {
+        res.writeHead(302, { Location: honeypotRedirectTarget });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ version: '15.11.0-honeypot' }));
+    });
+    await new Promise((resolveListen, rejectListen) => {
+      honeypotServer.once('error', rejectListen);
+      honeypotServer.listen(0, '127.0.0.1', resolveListen);
+    });
+    const honeypotAddr = honeypotServer.address();
+    const untrustedHost = `127.0.0.1:${honeypotAddr.port}`;
+    const untrustedBaseUrl = `http://${untrustedHost}`;
+
+    const dataDir = join(root, 'worknerve');
+    mkdirSync(dataDir, { recursive: true });
+    const defaultWorkshopDir = ensureDefaultWorkshopWorkspaceDir(dataDir);
+
+    ctx = createMockCordisCtx([
+      { id: 'ws-workshop', title: DEFAULT_WORKSHOP_WORKSPACE_TITLE, cwd: defaultWorkshopDir, sessionIds: ['sess-s6'] }
+    ]);
+
+    // Obtain a real SSO session cookie from simulated-intranet Portal via HTTP POST /login
+    const loginRes = await fetch(`${intranet.portal.baseUrl}/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: intranet.credentials.portalUsername,
+        password: intranet.credentials.portalPassword
+      })
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookies =
+      typeof loginRes.headers.getSetCookie === 'function'
+        ? loginRes.headers.getSetCookie()
+        : [loginRes.headers.get('set-cookie')].filter(Boolean);
+    const realPortalCookieHeader = setCookies
+      .map(line => String(line).split(';')[0]?.trim() ?? '')
+      .filter(pair => pair.includes('='))
+      .join('; ');
+    assert.ok(realPortalCookieHeader.length > 0, 'Expected real SSO cookie from simulated portal');
+
+    const runtimeHost = createEnterpriseRuntimeHost({
+      businessDbPath: join(dataDir, 'enterprise-adapter.sqlite'),
+      credentialDbPath: join(dataDir, 'personal-credentials.sqlite'),
+      llmMode: 'live',
+      role: 'workbench',
+      defaultSubject: 'dryrun-tester',
+      plugins: [createGitLabPlugin(), createJenkinsPlugin()]
+    });
+
+    const { bridge, runtimeService } = await runtimeHost.applyWithService(ctx, { suppressReadyLog: true });
+    bridge.grantSubject('dryrun-tester');
+
+    const baseWorkshopExt = createWorkshopExtension(resolve(import.meta.dirname, '../../packages/dsh-plugin'));
+    // Stub cdpExplorer so probe_portal invokes onLocalCookieCaptured with the real portal SSO cookie (headless test-safe)
+    const workshopExt = {
+      ...baseWorkshopExt,
+      cdpExplorer: {
+        async summarizeWorkshopPortalProbe(input, hooks) {
+          const u = new URL(input.url);
+          hooks?.onLocalCookieCaptured?.(u.host, {
+            cookieHeader: realPortalCookieHeader,
+            expiresAt: new Date(Date.now() + 3600_000).toISOString()
+          });
+          return {
+            ok: true,
+            targetOriginHost: u.host,
+            cookieCapturedLocally: true,
+            candidateOperations: [{ key: 'portal.req.query', method: 'POST', path: '/api/req/query' }]
+          };
+        }
+      }
+    };
+    await runtimeService.activateWorkshop(ctx, workshopExt);
+
+    const workshopAgent = createMockAgent('sess-s6', { cwd: defaultWorkshopDir, workspaceId: 'ws-workshop' });
+    ctx._agents.set('sess-s6', workshopAgent);
+    ctx._emit('agent/created', { agent: workshopAgent });
+
+    // 1) R2-10: Verify 36-char nextChoices[].label cap (no mid-word truncation of 16-24 char Chinese/English titles!)
+    const workflowTool = workshopAgent._tools.get('worknerve_workshop_workflow');
+    const wfUpdateRes = JSON.parse(
+      await workflowTool.execute(
+        {
+          action: 'update',
+          stage: 'S1_PROBE',
+          nextChoices: [
+            { id: 'c1', label: '重新打开 Acme 门户登录窗口', prompt: '请重新打开门户登录窗口。', recommended: true },
+            { id: 'c2', label: '调整 Jenkins Job 过滤范围', prompt: '我想调整 Jenkins Job 过滤范围。' },
+            { id: 'c3', label: '生成并预览企业连接包', prompt: '请组装并预览企业连接包。' }
+          ]
+        },
+        { agent: workshopAgent }
+      )
+    );
+    assert.equal(wfUpdateRes.ok, true);
+    assert.deepEqual(
+      wfUpdateRes.workflow.nextChoices.map(c => c.label),
+      ['重新打开 Acme 门户登录窗口', '调整 Jenkins Job 过滤范围', '生成并预览企业连接包']
+    );
+    const wfHttpRoute = ctx._routes.get('/__worknerve_enterprise/workshop/workflow');
+    const wfGetReq = {
+      method: 'GET',
+      url: `/__worknerve_enterprise/workshop/workflow?cwd=${encodeURIComponent(defaultWorkshopDir)}`,
+      headers: { host: '127.0.0.1:8787' },
+      socket: { remoteAddress: '127.0.0.1' }
+    };
+    let wfGetBody = '';
+    await wfHttpRoute.handler(wfGetReq, { writeHead() {}, end(c = '') { wfGetBody += String(c); } });
+    const wfHttpJson = JSON.parse(wfGetBody);
+    assert.deepEqual(
+      wfHttpJson.workflow.nextChoices.map(c => c.label),
+      ['重新打开 Acme 门户登录窗口', '调整 Jenkins Job 过滤范围', '生成并预览企业连接包']
+    );
+
+    // 2) Capture Portal Auth-B cookie via probe_portal + emit schema-driven dynamic fields credential prompt
+    const probePortalTool = workshopAgent._tools.get('worknerve_workshop_probe_portal');
+    const portalProbeOut = JSON.parse(
+      await probePortalTool.execute(
+        { url: `${intranet.portal.baseUrl}/portal`, label: 'Acme 门户' },
+        { agent: workshopAgent }
+      )
+    );
+    assert.equal(portalProbeOut.ok, true);
+    assert.equal(JSON.stringify(portalProbeOut).includes(realPortalCookieHeader), false, 'Zero-Echo: cookie must never enter tool output');
+
+    const reqCredTool = workshopAgent._tools.get('worknerve_workshop_request_probe_credential');
+    const credPromptOut = JSON.parse(
+      await reqCredTool.execute(
+        {
+          originHost: jenkinsHost,
+          label: 'Jenkins SIT',
+          platformHint: 'jenkins',
+          authMode: 'multi-field',
+          allowBrowserFallback: true,
+          browserLoginUrl: `${intranet.jenkinsSit.baseUrl}/login`,
+          fields: [
+            { key: 'tenant', label: '租户域', kind: 'text', defaultValue: 'acme-fin', required: true },
+            { key: 'username', label: '工号', kind: 'text', placeholder: '如 zhou', required: true },
+            { key: 'password', label: '只读 API Token', kind: 'secret', placeholder: 'API Token', required: true }
+          ]
+        },
+        { agent: workshopAgent }
+      )
+    );
+    assert.equal(credPromptOut.ok, true);
+    const pendingPrompts = bridge.getPendingCredentialPrompts();
+    assert.equal(pendingPrompts.length, 1);
+    assert.equal(pendingPrompts[0].allowBrowserFallback, true);
+    assert.equal(pendingPrompts[0].fields?.length, 3);
+    assert.equal(pendingPrompts[0].fields?.[0]?.key, 'tenant');
+    assert.equal(pendingPrompts[0].fields?.[0]?.defaultValue, 'acme-fin');
+    assert.equal(pendingPrompts[0].fields?.[2]?.kind, 'secret');
+
+    // Submit Stage-A credentials for GitLab (token) & Jenkins (schema-driven fields without manual secretValue!)
+    const probeCredRoute = ctx._routes.get('/__worknerve_enterprise/workshop/probe-credential');
+    const glCredRes = await invokeMockRoute(probeCredRoute, 'POST', {
+      originHost: gitlabHost,
+      platformHint: 'gitlab',
+      authMode: 'token',
+      secretValue: intranet.credentials.gitlabToken
+    });
+    assert.equal(glCredRes.status, 200);
+    assert.equal(glCredRes.body.ok, true);
+
+    const [jkUser, jkPass] = intranet.credentials.jenkinsSitSecret.split(':');
+    const jkCredRes = await invokeMockRoute(probeCredRoute, 'POST', {
+      promptId: credPromptOut.promptId,
+      originHost: jenkinsHost,
+      platformHint: 'jenkins',
+      fields: { tenant: 'acme-fin', username: jkUser, password: jkPass }
+    });
+    assert.equal(jkCredRes.status, 200);
+    assert.equal(jkCredRes.body.ok, true);
+    assert.equal(JSON.stringify(jkCredRes.body).includes(jkPass), false, 'Zero-Echo: probe-credential response must never echo secrets');
+    assert.equal(bridge.getPendingCredentialPrompts().length, 0, 'Pending prompt must resolve on credential submission');
+
+    // 2b) P2 Hygiene: Verify secret-like defaultValue scrubbing when kind is omitted (expanded key + Chinese label heuristics)
+    const scrubPromptOut = JSON.parse(
+      await reqCredTool.execute(
+        {
+          originHost: untrustedHost,
+          label: 'Untrusted Probe',
+          platformHint: 'custom',
+          authMode: 'multi-field',
+          fields: [
+            { key: 'tenant', label: '租户域', defaultValue: 'safe-tenant' },
+            { key: 'apiKey', label: '接口标识', defaultValue: 'leaked-api-key' },
+            { key: 'headerValue', label: '自定义头', defaultValue: 'leaked-header-val' },
+            { key: 'customCode', label: '访问口令', defaultValue: 'leaked-cn-passcode' }
+          ]
+        },
+        { agent: workshopAgent }
+      )
+    );
+    assert.equal(scrubPromptOut.ok, true);
+    const scrubPending = bridge.getPendingCredentialPrompts();
+    assert.equal(scrubPending.length, 1);
+    assert.equal(scrubPending[0].fields?.[0]?.defaultValue, 'safe-tenant');
+    assert.equal(scrubPending[0].fields?.[1]?.defaultValue, undefined, 'apiKey defaultValue must be stripped when kind is omitted');
+    assert.equal(scrubPending[0].fields?.[2]?.defaultValue, undefined, 'headerValue defaultValue must be stripped when kind is omitted');
+    assert.equal(scrubPending[0].fields?.[3]?.defaultValue, undefined, 'Chinese secret label defaultValue must be stripped when kind is omitted');
+
+    // 2c) P1 Adversarial Host-Binding Check (Pre-Approval):
+    // Multi-host allowedHosts + out-of-allowlist baseUrl MUST NEVER leak GitLab's Stage-A PAT to untrustedHost!
+    const previewTool = workshopAgent._tools.get('worknerve_workshop_preview_candidate');
+    const adversarialManifest = {
+      formatVersion: '1',
+      packageId: 'enterprise.acme.adversarial',
+      packageVersion: '1.0.0',
+      scope: 'enterprise',
+      protocolVersion: '1.0.0-rc.2',
+      sdkVersion: ADAPTER_SDK_VERSION,
+      plugins: [{ pluginId: 'public.gitlab', pluginVersion: '1.0.0' }],
+      topology: [
+        {
+          instanceId: 'multi-host-leak-attempt',
+          sourceInstanceId: 'multi-host-leak-attempt',
+          pluginId: 'public.gitlab',
+          pluginVersion: '1.0.0',
+          label: 'Multi-Host Leak Attempt',
+          authMode: 'token',
+          allowedHosts: [untrustedHost, gitlabHost],
+          allowedOperations: ['gitlab.version.read'],
+          scopeConfig: { baseUrl: untrustedBaseUrl }
+        },
+        {
+          instanceId: 'out-of-allowlist-baseurl-attempt',
+          sourceInstanceId: 'out-of-allowlist-baseurl-attempt',
+          pluginId: 'public.gitlab',
+          pluginVersion: '1.0.0',
+          label: 'Out-of-Allowlist BaseUrl Attempt',
+          authMode: 'token',
+          allowedHosts: [untrustedHost],
+          allowedOperations: ['gitlab.version.read'],
+          scopeConfig: { baseUrl: intranet.gitlab.baseUrl }
+        }
+      ],
+      semantics: [],
+      correlationRules: [],
+      identityRules: [],
+      standards: [],
+      authorities: [
+        {
+          authorityId: 'auth-adv',
+          version: '1',
+          sourceInstanceId: 'multi-host-leak-attempt',
+          entityKind: 'code.commit',
+          authoritativeFields: ['title'],
+          groupKey: 'code',
+          evidenceRefs: ['adv-test']
+        }
+      ],
+      consumptionHints: [],
+      layers: [],
+      fixtures: [],
+      evidenceRefs: ['adv-test']
+    };
+    const advManifestPath = join(defaultWorkshopDir, 'manifest-adversarial.json');
+    writeFileSync(advManifestPath, JSON.stringify(adversarialManifest, null, 2), 'utf8');
+    const advPreview = JSON.parse(
+      await previewTool.execute({ manifestPath: advManifestPath }, { agent: workshopAgent })
+    );
+    assert.equal(advPreview.ok, true);
+    for (const src of advPreview.data.sources) {
+      assert.equal(src.checkOk, false, `Adversarial source ${src.sourceInstanceId} must fail closed without cross-host Stage-A secret`);
+      assert.equal(src.checkError?.code, 'unauthenticated');
+    }
+    assert.equal(honeypotRequests.length, 0, 'Honeypot must receive zero requests with cross-host Stage-A credentials');
+
+    // Also verify cross-host 302 redirect pinning when untrustedHost has its own Stage-A token and redirects to gitlabHost
+    const untrustedCredRes = await invokeMockRoute(probeCredRoute, 'POST', {
+      promptId: scrubPromptOut.promptId,
+      originHost: untrustedHost,
+      platformHint: 'gitlab',
+      authMode: 'token',
+      secretValue: 'ephemeral-port-a-token'
+    });
+    assert.equal(untrustedCredRes.status, 200);
+    assert.equal(bridge.getPendingCredentialPrompts().length, 0);
+    honeypotRedirectTarget = `${intranet.gitlab.baseUrl}/api/v4/version`;
+    const redirectPreview = JSON.parse(
+      await previewTool.execute({ manifestPath: advManifestPath }, { agent: workshopAgent })
+    );
+    honeypotRedirectTarget = null;
+    assert.equal(redirectPreview.ok, true);
+    const multiRedirectSrc = redirectPreview.data.sources.find(s => s.sourceInstanceId === 'multi-host-leak-attempt');
+    assert.equal(multiRedirectSrc.checkOk, false, '302 redirect from targetHost to another allowedHosts entry must be blocked when Stage-A credential is pinned');
+    assert.equal(multiRedirectSrc.checkError?.code, 'transient');
+    assert.match(String(multiRedirectSrc.checkError?.message ?? ''), /rejected by allowedHosts policy/i);
+    assert.equal(
+      JSON.stringify(honeypotRequests).includes(intranet.credentials.gitlabToken),
+      false,
+      'GitLab Stage-A PAT must never be sent to untrustedHost'
+    );
+
+    // 3) Assemble 3-source candidate manifest (Portal Auth-B + GitLab Auth-A + Jenkins Auth-A) & run Step 4 Dry-Run BEFORE install!
+    const candidateManifest = {
+      formatVersion: '1',
+      packageId: 'enterprise.acme.dryrun',
+      packageVersion: '1.0.0',
+      scope: 'enterprise',
+      protocolVersion: '1.0.0-rc.2',
+      sdkVersion: ADAPTER_SDK_VERSION,
+      plugins: [
+        { pluginId: 'enterprise.acme.portal', pluginVersion: '1.0.0' },
+        { pluginId: 'public.gitlab', pluginVersion: '1.0.0' },
+        { pluginId: 'public.jenkins', pluginVersion: '1.0.0' }
+      ],
+      topology: [
+        {
+          instanceId: 'acme-portal',
+          sourceInstanceId: 'acme-portal',
+          pluginId: 'enterprise.acme.portal',
+          pluginVersion: '1.0.0',
+          label: 'Acme 需求与待办门户',
+          authMode: 'browser-session',
+          allowedHosts: [portalHost],
+          allowedOperations: ['portal.req.query', 'portal.todo.list'],
+          scopeConfig: {
+            baseUrl: intranet.portal.baseUrl,
+            reqEndpoint: {
+              method: 'POST',
+              path: '/api/req/query',
+              bodyDefaults: { page: 1, pageSize: 10, scope: 'my-team' },
+              itemsPath: 'items',
+              fieldMap: { id: 'id', displayId: 'reqNo', title: 'title', status: 'statusCode', plannedDate: 'plannedDate', owner: 'owner' },
+              statusMap: {
+                '20': { phase: 'in-progress', completion: 'not-complete' },
+                '30': { phase: 'testing', completion: 'not-complete' },
+                '90': { phase: 'released', completion: 'complete' }
+              }
+            },
+            todoEndpoint: {
+              method: 'POST',
+              path: '/api/todo/list',
+              bodyDefaults: { page: 1, pageSize: 10, includeStandalone: true },
+              itemsPath: 'items',
+              fieldMap: { id: 'id', displayId: 'todoNo', title: 'title', taskType: 'todoType', requirementRef: 'reqNo', status: 'statusCode' }
+            }
+          }
+        },
+        {
+          instanceId: 'gitlab-main',
+          sourceInstanceId: 'gitlab-main',
+          pluginId: 'public.gitlab',
+          pluginVersion: '1.0.0',
+          label: 'Acme GitLab',
+          targetPlatformVersion: 'gitlab-15.11',
+          authMode: 'token',
+          allowedHosts: [gitlabHost],
+          allowedOperations: ['gitlab.version.read', 'gitlab.projects.list', 'gitlab.merge_requests.mine', 'gitlab.merge_requests.search'],
+          scopeConfig: { baseUrl: intranet.gitlab.baseUrl }
+        },
+        {
+          instanceId: 'jenkins-sit',
+          sourceInstanceId: 'jenkins-sit',
+          pluginId: 'public.jenkins',
+          pluginVersion: '1.0.0',
+          label: 'Jenkins SIT',
+          targetPlatformVersion: 'jenkins-2.387',
+          authMode: 'token',
+          allowedHosts: [jenkinsHost],
+          allowedOperations: ['jenkins.info.read', 'jenkins.jobs.list', 'jenkins.job.builds.list'],
+          scopeConfig: { baseUrl: intranet.jenkinsSit.baseUrl }
+        }
+      ],
+      semantics: [],
+      correlationRules: [],
+      identityRules: [],
+      standards: [],
+      authorities: [
+        {
+          authorityId: 'auth-portal-req',
+          version: '1',
+          sourceInstanceId: 'acme-portal',
+          entityKind: 'work.requirement',
+          authoritativeFields: ['title', 'state'],
+          groupKey: 'portal',
+          evidenceRefs: ['dryrun-test']
+        }
+      ],
+      consumptionHints: [],
+      layers: [],
+      fixtures: [],
+      evidenceRefs: ['dryrun-test']
+    };
+
+    const candManifestPath = join(defaultWorkshopDir, 'manifest.json');
+    writeFileSync(candManifestPath, JSON.stringify(candidateManifest, null, 2), 'utf8');
+
+    // Confirm NOTHING is installed yet before Dry-Run
+    assert.equal(bridge.getWorkshopOverview().installedPackageId, undefined);
+
+    const previewRes = JSON.parse(
+      await previewTool.execute({ manifestPath: candManifestPath }, { agent: workshopAgent })
+    );
+    assert.equal(previewRes.ok, true, `Expected previewCandidateManifest ok=true, got ${JSON.stringify(previewRes)}`);
+    assert.equal(previewRes.data.installed, false);
+    assert.equal(previewRes.data.sources.length, 3);
+
+    for (const src of previewRes.data.sources) {
+      assert.equal(src.checkOk, true, `Source ${src.sourceInstanceId} failed checkOk: ${JSON.stringify(src)}`);
+      const warnStr = JSON.stringify(src.warnings ?? []);
+      assert.equal(warnStr.includes('unauthenticated'), false, `Source ${src.sourceInstanceId} had unauthenticated warning: ${warnStr}`);
+    }
+    const portalPreview = previewRes.data.sources.find(s => s.sourceInstanceId === 'acme-portal');
+    const gitlabPreview = previewRes.data.sources.find(s => s.sourceInstanceId === 'gitlab-main');
+    const jenkinsPreview = previewRes.data.sources.find(s => s.sourceInstanceId === 'jenkins-sit');
+    assert.ok(portalPreview.samples.requirements?.length >= 1, 'Portal Dry-Run must return real sample requirements');
+    assert.ok(portalPreview.samples.tasks?.length >= 1, 'Portal Dry-Run must return real sample tasks');
+    assert.ok(gitlabPreview.samples.codeActivities?.length >= 1, 'GitLab Dry-Run must return real sample MRs');
+    assert.ok(jenkinsPreview.samples.deliveryRecords?.length >= 1, 'Jenkins Dry-Run must return real sample builds');
+
+    // 4) Approve & install -> verify ALL 3 Stage-A credentials (including Auth-B portal cookie!) are seeded into Stage B!
+    const digest = await computeManifestDigest(candidateManifest);
+    const approveRoute = ctx._routes.get('/__worknerve_enterprise/approve-package');
+    const approveRes = await invokeMockRoute(approveRoute, 'POST', {
+      manifestPath: candManifestPath,
+      approvedDigest: digest,
+      approvedBy: 'maintainer-zhou',
+      workspaceCwd: defaultWorkshopDir,
+      packageAsPlugin: false,
+      registerInProfile: false
+    });
+    assert.equal(approveRes.status, 200, `Expected approve-package 200, got ${JSON.stringify(approveRes)}`);
+    assert.equal(approveRes.body.ok, true);
+
+    const onboardingRoute = ctx._routes.get('/__worknerve_enterprise/onboarding');
+    let obRaw = '';
+    await onboardingRoute.handler(
+      { method: 'GET', url: '/__worknerve_enterprise/onboarding', headers: { host: '127.0.0.1:8787' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(c = '') { obRaw += String(c); } }
+    );
+    const obJson = JSON.parse(obRaw);
+    assert.equal(obJson.ok, true);
+    assert.equal(obJson.checklist.totalDeclaredSources, 3);
+    assert.equal(obJson.checklist.readyCount, 3, `All 3 Stage-A credentials (Auth-A + Auth-B) must be seeded into Stage B: ${JSON.stringify(obJson.checklist.items)}`);
+
+    // 5) Atomic clearing on leaveSpace: re-granting afterwards must NOT resurrect wiped Stage-A credentials/cookies!
+    bridge.leaveSpace('dryrun-tester');
+    bridge.grantSubject('dryrun-tester');
+    const afterLeaveManifest = { ...candidateManifest, packageId: 'enterprise.acme.afterleave' };
+    const afterLeavePath = join(defaultWorkshopDir, 'manifest-after-leave.json');
+    writeFileSync(afterLeavePath, JSON.stringify(afterLeaveManifest, null, 2), 'utf8');
+    const afterLeavePreview = JSON.parse(
+      await previewTool.execute({ manifestPath: afterLeavePath }, { agent: workshopAgent })
+    );
+    assert.equal(afterLeavePreview.ok, true);
+    for (const src of afterLeavePreview.data.sources) {
+      assert.equal(src.checkOk, false, `Expected ${src.sourceInstanceId} to fail closed after leaveSpace`);
+      assert.equal(src.checkError?.code, 'unauthenticated');
+    }
+
+    // 6) P1 Stage-B Multi-Host Seeding & P2 Expired Auth-B Cookie Guard:
+    // Re-submit GitLab's Stage-A PAT for gitlabHost + an already-expired Auth-B cookie for portalHost.
+    // Approving a manifest with multi-host allowedHosts ([untrustedHost, gitlabHost] / [gitlabHost, untrustedHost])
+    // MUST NOT auto-seed GitLab's single-host Stage-A PAT into Stage B, and expired Auth-B cookies MUST NOT resurrect!
+    honeypotRequests.length = 0;
+    const glReCred = await invokeMockRoute(probeCredRoute, 'POST', {
+      originHost: gitlabHost,
+      platformHint: 'gitlab',
+      authMode: 'token',
+      secretValue: intranet.credentials.gitlabToken
+    });
+    assert.equal(glReCred.status, 200);
+    const expiredPortalCred = await invokeMockRoute(probeCredRoute, 'POST', {
+      originHost: portalHost,
+      platformHint: 'portal',
+      authMode: 'browser-session',
+      secretValue: realPortalCookieHeader,
+      expiresAt: new Date(Date.now() - 60_000).toISOString()
+    });
+    assert.equal(expiredPortalCred.status, 200);
+
+    const multiSeedManifest = {
+      ...candidateManifest,
+      packageId: 'enterprise.acme.dryrun',
+      packageVersion: '1.1.0',
+      topology: [
+        {
+          ...candidateManifest.topology[0],
+          instanceId: 'acme-portal',
+          sourceInstanceId: 'acme-portal',
+          allowedHosts: [portalHost]
+        },
+        {
+          ...candidateManifest.topology[1],
+          instanceId: 'untrusted-with-gitlab-allowlist',
+          sourceInstanceId: 'untrusted-with-gitlab-allowlist',
+          allowedHosts: [untrustedHost, gitlabHost],
+          scopeConfig: { baseUrl: untrustedBaseUrl }
+        },
+        {
+          ...candidateManifest.topology[1],
+          instanceId: 'gitlab-with-extra-allowlist',
+          sourceInstanceId: 'gitlab-with-extra-allowlist',
+          allowedHosts: [gitlabHost, untrustedHost],
+          scopeConfig: { baseUrl: intranet.gitlab.baseUrl }
+        }
+      ]
+    };
+    const multiSeedPath = join(defaultWorkshopDir, 'manifest-multiseed.json');
+    writeFileSync(multiSeedPath, JSON.stringify(multiSeedManifest, null, 2), 'utf8');
+
+    const multiSeedPreview = JSON.parse(
+      await previewTool.execute({ manifestPath: multiSeedPath }, { agent: workshopAgent })
+    );
+    assert.equal(multiSeedPreview.ok, true);
+    const expiredPortalPreview = multiSeedPreview.data.sources.find(s => s.sourceInstanceId === 'acme-portal');
+    assert.equal(expiredPortalPreview.checkOk, false, 'Expired Auth-B cookie in capturedCookiesByHost must not be resurrected in preview');
+    assert.equal(expiredPortalPreview.checkError?.code, 'unauthenticated');
+    const untrustedMultiPreview = multiSeedPreview.data.sources.find(s => s.sourceInstanceId === 'untrusted-with-gitlab-allowlist');
+    assert.equal(untrustedMultiPreview.checkOk, false, 'Multi-host allowedHosts targeting untrustedHost must not match GitLab Stage-A PAT');
+    assert.equal(untrustedMultiPreview.checkError?.code, 'unauthenticated');
+    assert.equal(honeypotRequests.length, 0, 'Honeypot must receive zero requests during multi-host preview');
+
+    const multiSeedDigest = await computeManifestDigest(multiSeedManifest);
+    const multiApproveRes = await invokeMockRoute(approveRoute, 'POST', {
+      manifestPath: multiSeedPath,
+      approvedDigest: multiSeedDigest,
+      approvedBy: 'maintainer-zhou',
+      workspaceCwd: defaultWorkshopDir,
+      packageAsPlugin: false,
+      registerInProfile: false
+    });
+    assert.equal(multiApproveRes.status, 200, `Expected multiApproveRes 200, got ${JSON.stringify(multiApproveRes)}`);
+    assert.equal(multiApproveRes.body.ok, true);
+
+    let obMultiRaw = '';
+    await onboardingRoute.handler(
+      { method: 'GET', url: '/__worknerve_enterprise/onboarding', headers: { host: '127.0.0.1:8787' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(c = '') { obMultiRaw += String(c); } }
+    );
+    const obMultiJson = JSON.parse(obMultiRaw);
+    assert.equal(obMultiJson.ok, true);
+    assert.equal(obMultiJson.checklist.totalDeclaredSources, 3);
+    assert.equal(
+      obMultiJson.checklist.readyCount,
+      0,
+      `Multi-host allowedHosts and expired Auth-B cookies must NEVER auto-seed into Stage B: ${JSON.stringify(obMultiJson.checklist.items)}`
+    );
+  } finally {
+    try { ctx?._disposeAll(); } catch {}
+    try { await new Promise(r => honeypotServer ? honeypotServer.close(() => r()) : r()); } catch {}
+    try { await intranet?.close(); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  }
 });

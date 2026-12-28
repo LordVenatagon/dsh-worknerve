@@ -15,11 +15,11 @@ import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import { purgeBrowserProfileSafe, resolveBrowserProfileDir, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { classifySourceNetworkError, createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, TLS_UNTRUSTED_CA_REASON, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
-export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
 
 export type ConfirmedSubjectViewerIdentity = Readonly<{
   personId: string;
@@ -1337,7 +1337,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         const custom: Array<Readonly<{ id: string; label: string; prompt: string; recommended?: boolean }>> = [];
         for (const it of rec.nextChoices) {
           const cr = asRecord(it);
-          const lbl = scrubLeanField(cr?.label, 13);
+          const lbl = scrubLeanField(cr?.label, 36);
           const prm = scrubLeanField(cr?.prompt, 240);
           if (!lbl || !prm) continue;
           const id = scrubLeanField(cr?.id, 48)?.replace(/[^A-Za-z0-9._-]+/g, '-') || `choice-${custom.length + 1}`;
@@ -1583,6 +1583,74 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       candidateProbeCredentials.delete(subject);
     };
 
+    const recordCapturedLocalCookie = (subject: string, host: string, c: AuthBCapturedHostCookies) => {
+      if (closed || !c?.cookieHeader || !c.cookieHeader.trim()) return;
+      capturedCookiesByHost.set(cookieKey(subject, host), c);
+      const normHost = normalizeCandidateHost(host);
+      if (!normHost) return;
+      let subjMap = candidateProbeCredentials.get(subject);
+      if (!subjMap) {
+        subjMap = new Map<string, CandidateProbeCredentialEntry>();
+        candidateProbeCredentials.set(subject, subjMap);
+      }
+      subjMap.set(
+        normHost,
+        Object.freeze({
+          originHost: normHost,
+          platformHint: 'portal',
+          authMode: 'browser-session',
+          secretValue: c.cookieHeader.trim(),
+          ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}),
+          updatedAt: nowIso()
+        })
+      );
+    };
+
+    const clearCapturedLocalCookie = (subject: string, host: string) => {
+      capturedCookiesByHost.delete(cookieKey(subject, host));
+      const normHost = normalizeCandidateHost(host);
+      if (!normHost) return;
+      const subjMap = candidateProbeCredentials.get(subject);
+      if (subjMap?.get(normHost)?.authMode === 'browser-session') {
+        subjMap.delete(normHost);
+      }
+    };
+
+    const isCachedCookieExpired = (c: AuthBCapturedHostCookies): boolean => {
+      if (!c.expiresAt) return false;
+      const expMs = Date.parse(c.expiresAt);
+      return Number.isFinite(expMs) && expMs <= clock();
+    };
+
+    const readValidCachedCookie = (subject: string, host: string): AuthBCapturedHostCookies | undefined => {
+      if (closed || isExplicitlyRevoked(subject)) return undefined;
+      const cleanHost = host.trim().toLowerCase();
+      if (!cleanHost) return undefined;
+      const directKey = cookieKey(subject, cleanHost);
+      const direct = capturedCookiesByHost.get(directKey);
+      if (direct) {
+        if (!isCachedCookieExpired(direct)) return direct;
+        capturedCookiesByHost.delete(directKey);
+        return undefined;
+      }
+      const normHost = normalizeCandidateHost(cleanHost);
+      if (normHost && normHost !== cleanHost) {
+        const normKey = cookieKey(subject, normHost);
+        const byNorm = capturedCookiesByHost.get(normKey);
+        if (byNorm) {
+          if (!isCachedCookieExpired(byNorm)) return byNorm;
+          capturedCookiesByHost.delete(normKey);
+        }
+      }
+      return undefined;
+    };
+
+    const hasCapturedLocalCookie = (subject: string, host: string): boolean => {
+      if (readValidCachedCookie(subject, host)) return true;
+      const cand = findCandidateProbeCredential(subject, host);
+      return cand?.authMode === 'browser-session';
+    };
+
     const supersedePendingApprovals = (subject = activeSubject, reason = 'superseded'): number => {
       if (pendingApprovalRequests.size === 0) return 0;
       let count = 0;
@@ -1596,18 +1664,76 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       return count;
     };
 
+    const isCandidateEntryExpired = (entry: CandidateProbeCredentialEntry): boolean => {
+      if (!entry.expiresAt) return false;
+      const expMs = Date.parse(entry.expiresAt);
+      return Number.isFinite(expMs) && expMs <= clock();
+    };
+
     const findCandidateProbeCredential = (subject: string, hostOrUrl: string): CandidateProbeCredentialEntry | undefined => {
+      if (closed || isExplicitlyRevoked(subject)) return undefined;
       const normHost = normalizeCandidateHost(hostOrUrl);
       if (!normHost) return undefined;
       const subjMap = candidateProbeCredentials.get(subject);
       if (!subjMap || subjMap.size === 0) return undefined;
       const exact = subjMap.get(normHost);
-      if (exact) return exact;
+      if (exact && !isCandidateEntryExpired(exact)) return exact;
       const bareHost = normHost.replace(/:(?:80|443)$/, '');
       for (const [k, v] of subjMap.entries()) {
-        if (k.replace(/:(?:80|443)$/, '') === bareHost) return v;
+        if (k.replace(/:(?:80|443)$/, '') === bareHost && !isCandidateEntryExpired(v)) return v;
       }
       return undefined;
+    };
+
+    const synthesizeCandidateSecretFromFields = (
+      fields: Readonly<Record<string, string>>,
+      explicitMode?: CandidateProbeAuthMode
+    ): Readonly<{ secretValue: string; inferredMode?: CandidateProbeAuthMode }> => {
+      const pick = (...names: readonly string[]): string | undefined => {
+        const lowerTargets = new Set(names.map(n => n.toLowerCase()));
+        for (const [k, v] of Object.entries(fields)) {
+          if (lowerTargets.has(k.toLowerCase()) && v.trim().length > 0) return v.trim();
+        }
+        return undefined;
+      };
+      const entries = Object.entries(fields).filter(([, v]) => v.trim().length > 0);
+      if (entries.length === 0) return Object.freeze({ secretValue: '' });
+
+      const headerName = pick('headerName', 'header', 'headerKey');
+      const headerValue = pick('headerValue', 'apiKey', 'keyValue');
+      if (explicitMode === 'custom-header' || (headerName && headerValue)) {
+        const hName = headerName || 'X-API-Key';
+        const hVal = headerValue || entries[entries.length - 1]![1]!.trim();
+        return Object.freeze({ secretValue: `${hName}: ${hVal}`, inferredMode: 'custom-header' });
+      }
+
+      const username = pick('username', 'user', 'account', 'login', 'domainUser', 'workNo', 'employeeId');
+      const password = pick('password', 'passwd', 'pass', 'apiToken', 'pat');
+      if (username && password) {
+        return Object.freeze({
+          secretValue: `${username}:${password}`,
+          inferredMode: explicitMode ?? 'basic'
+        });
+      }
+
+      const appId = pick('appKey', 'appId', 'clientId', 'accessKeyId');
+      const appSecret = pick('appSecret', 'clientSecret', 'accessKeySecret', 'secretKey');
+      if (appId && appSecret) {
+        return Object.freeze({
+          secretValue: `${appId}:${appSecret}`,
+          inferredMode: explicitMode ?? 'multi-field'
+        });
+      }
+
+      if (entries.length === 1) {
+        return Object.freeze({ secretValue: entries[0]![1]!.trim() });
+      }
+
+      const primarySecret = pick('token', 'secret', 'password', 'apiKey', 'cookie', 'cookieHeader');
+      if (primarySecret) {
+        return Object.freeze({ secretValue: primarySecret, inferredMode: explicitMode ?? 'multi-field' });
+      }
+      return Object.freeze({ secretValue: JSON.stringify(fields), inferredMode: explicitMode ?? 'multi-field' });
     };
 
     const storeCandidateProbeCredential = (
@@ -1618,10 +1744,12 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         label?: string;
         platformHint?: string;
         authMode?: CandidateProbeAuthMode;
-        secretValue: string;
+        secretValue?: string;
+        fields?: Readonly<Record<string, string>>;
+        expiresAt?: string;
       }>
     ):
-      | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true }>
+      | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true; configuredFields?: readonly string[] }>
       | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }> => {
       if (closed) {
         return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
@@ -1630,13 +1758,47 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'revoked', message: 'Subject not authorized' }) });
       }
       const normHost = normalizeCandidateHost(input.originHost);
-      const secretValue = typeof input.secretValue === 'string' ? input.secretValue.trim() : '';
-      if (!normHost || !secretValue) {
-        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'Valid originHost and non-empty secretValue are required' }) });
+      let cleanFields: Record<string, string> | undefined;
+      if (input.fields && typeof input.fields === 'object' && !Array.isArray(input.fields)) {
+        const acc: Record<string, string> = {};
+        for (const [k, v] of Object.entries(input.fields)) {
+          const cleanKey = k.trim().slice(0, 64);
+          if (!cleanKey || typeof v !== 'string') continue;
+          const cleanVal = v.trim().slice(0, 16_384);
+          if (cleanVal.length > 0) acc[cleanKey] = cleanVal;
+          if (Object.keys(acc).length >= 16) break;
+        }
+        if (Object.keys(acc).length > 0) cleanFields = acc;
       }
+      const explicitSecret = typeof input.secretValue === 'string' ? input.secretValue.trim() : '';
+      const synthesized = !explicitSecret && cleanFields
+        ? synthesizeCandidateSecretFromFields(cleanFields, input.authMode)
+        : undefined;
+      const secretValue = explicitSecret || synthesized?.secretValue || '';
+      if (!normHost || !secretValue) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({ code: 'invalid-data', message: 'Valid originHost and non-empty secretValue (or fields) are required' })
+        });
+      }
+      const requestedMode = input.authMode ?? synthesized?.inferredMode;
       const authMode: CandidateProbeAuthMode =
-        input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : 'token';
+        requestedMode === 'basic' ||
+        requestedMode === 'bearer' ||
+        requestedMode === 'browser-session' ||
+        requestedMode === 'custom-header' ||
+        requestedMode === 'username-password' ||
+        requestedMode === 'multi-field'
+          ? requestedMode
+          : 'token';
       const platformHint = scrubLeanField(input.platformHint, 48) ?? 'unknown';
+      const cleanExpiresAt =
+        input.expiresAt && Number.isFinite(Date.parse(input.expiresAt))
+          ? input.expiresAt
+          : authMode === 'browser-session'
+            ? new Date(clock() + 8 * 3600 * 1000).toISOString()
+            : undefined;
       let subjMap = candidateProbeCredentials.get(subject);
       if (!subjMap) {
         subjMap = new Map<string, CandidateProbeCredentialEntry>();
@@ -1644,8 +1806,25 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
       subjMap.set(
         normHost,
-        Object.freeze({ originHost: normHost, platformHint, authMode, secretValue, updatedAt: nowIso() })
+        Object.freeze({
+          originHost: normHost,
+          platformHint,
+          authMode,
+          secretValue,
+          ...(cleanFields ? { fields: Object.freeze(cleanFields) } : {}),
+          ...(cleanExpiresAt ? { expiresAt: cleanExpiresAt } : {}),
+          updatedAt: nowIso()
+        })
       );
+      if (authMode === 'browser-session') {
+        capturedCookiesByHost.set(
+          cookieKey(subject, normHost),
+          Object.freeze({
+            cookieHeader: secretValue,
+            expiresAt: cleanExpiresAt ?? new Date(clock() + 8 * 3600 * 1000).toISOString()
+          })
+        );
+      }
       const sourceId = `candidate:${normHost}`;
       let resolved = resolvePendingCredentialPrompt(input.promptId, sourceId, { ok: true });
       if (!resolved) {
@@ -1659,7 +1838,52 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (!resolved && input.promptId) {
         notifyBridge(Object.freeze({ kind: 'credential-resolved', subject, requestId: input.promptId }));
       }
-      return Object.freeze({ ok: true as const, originHost: normHost, authMode, configured: true as const });
+      const configuredFields = cleanFields ? Object.freeze(Object.keys(cleanFields)) : undefined;
+      return Object.freeze({
+        ok: true as const,
+        originHost: normHost,
+        authMode,
+        configured: true as const,
+        ...(configuredFields ? { configuredFields } : {})
+      });
+    };
+
+    const sanitizePromptFields = (rawFields: readonly CredentialPromptField[] | undefined): readonly CredentialPromptField[] | undefined => {
+      if (!Array.isArray(rawFields) || rawFields.length === 0) return undefined;
+      const out: CredentialPromptField[] = [];
+      const seenKeys = new Set<string>();
+      for (const item of rawFields) {
+        if (!item || typeof item !== 'object') continue;
+        const rawKey = typeof item.key === 'string' ? item.key.trim().replace(/[^A-Za-z0-9._-]+/g, '') : '';
+        const cleanLabel = scrubLeanField(item.label, 48);
+        if (!rawKey || !cleanLabel || seenKeys.has(rawKey.toLowerCase())) continue;
+        seenKeys.add(rawKey.toLowerCase());
+        const kind: CredentialPromptField['kind'] =
+          item.kind === 'text' || item.kind === 'secret' || item.kind === 'url' ? item.kind : undefined;
+        const placeholder = scrubLeanField(item.placeholder, 120);
+        const rawDefault = typeof item.defaultValue === 'string' ? item.defaultValue.trim() : '';
+        // Never allow secret pre-fills in defaultValue (Zero-Echo safety)
+        const safeDefault =
+          rawDefault &&
+          kind !== 'secret' &&
+          !/password|passwd|pwd|secret|token|cookie|pat|apikey|api[_-]?key|credential|headervalue/i.test(rawKey) &&
+          !/密码|密钥|口令|凭据/i.test(cleanLabel) &&
+          scrubSecretText(rawDefault) === rawDefault
+            ? scrubLeanField(rawDefault, 160)
+            : undefined;
+        out.push(
+          Object.freeze({
+            key: rawKey.slice(0, 48),
+            label: cleanLabel,
+            ...(kind ? { kind } : {}),
+            ...(placeholder ? { placeholder } : {}),
+            ...(typeof item.required === 'boolean' ? { required: item.required } : {}),
+            ...(safeDefault ? { defaultValue: safeDefault } : {})
+          })
+        );
+        if (out.length >= 8) break;
+      }
+      return out.length > 0 ? Object.freeze(out) : undefined;
     };
 
     const emitCandidateCredentialPrompt = (
@@ -1671,13 +1895,25 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         platformHint?: string;
         placeholder?: string;
         reason?: string;
+        fields?: readonly CredentialPromptField[];
+        allowBrowserFallback?: boolean;
+        browserLoginUrl?: string;
       }>
     ): Readonly<{ promptId: string; originHost: string }> => {
       const normHost = normalizeCandidateHost(input.originHost) ?? input.originHost.trim().toLowerCase();
       const promptId = input.promptId?.trim() || `cand-cred-${globalThis.crypto.randomUUID()}`;
       const authMode: CandidateProbeAuthMode =
-        input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : 'token';
+        input.authMode === 'basic' ||
+        input.authMode === 'bearer' ||
+        input.authMode === 'browser-session' ||
+        input.authMode === 'custom-header' ||
+        input.authMode === 'username-password' ||
+        input.authMode === 'multi-field'
+          ? input.authMode
+          : 'token';
       const platformHint = scrubLeanField(input.platformHint, 48) ?? 'unknown';
+      const cleanFields = sanitizePromptFields(input.fields);
+      const cleanBrowserLoginUrl = sanitizeLeanBaseUrl(input.browserLoginUrl);
       const sourceInstanceId = `candidate:${normHost}`;
       for (const [id, entry] of [...pendingCredentialPrompts.entries()]) {
         if (entry.prompt.isCandidateProbe && entry.prompt.originHost?.toLowerCase() === normHost) {
@@ -1691,13 +1927,16 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         label: scrubLeanField(input.label, 80) ?? normHost,
         pluginId: platformHint !== 'unknown' ? `public.${platformHint}` : 'candidate.probe',
         authMode,
-        authChannel: 'Auth-A',
+        authChannel: authMode === 'browser-session' ? 'Auth-B' : 'Auth-A',
         allowedHosts: Object.freeze([normHost]),
         ...(scrubLeanField(input.reason, 200) ? { reason: scrubLeanField(input.reason, 200) } : {}),
         isCandidateProbe: true,
         originHost: normHost,
         platformHint,
-        ...(scrubLeanField(input.placeholder, 120) ? { placeholder: scrubLeanField(input.placeholder, 120) } : {})
+        ...(scrubLeanField(input.placeholder, 120) ? { placeholder: scrubLeanField(input.placeholder, 120) } : {}),
+        ...(cleanFields ? { fields: cleanFields } : {}),
+        ...(input.allowBrowserFallback === true ? { allowBrowserFallback: true } : {}),
+        ...(cleanBrowserLoginUrl ? { browserLoginUrl: cleanBrowserLoginUrl } : {})
       });
       const timer = setTimeout(() => {
         if (pendingCredentialPrompts.delete(promptId)) {
@@ -1711,25 +1950,54 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     };
 
     const seedCandidateProbeCredentialsForManifest = (manifest: TrustedAssetPackageManifest, subject = activeSubject): number => {
-      const subjMap = candidateProbeCredentials.get(subject);
-      if (!subjMap || subjMap.size === 0) return 0;
+      if (closed || isExplicitlyRevoked(subject)) return 0;
       let seeded = 0;
       for (const inst of manifest.topology) {
-        if (inst.authMode === 'public' || inst.authMode === 'browser-session') continue;
-        const candidateHosts = new Set<string>();
-        for (const h of inst.allowedHosts ?? []) {
-          const nh = normalizeCandidateHost(h);
-          if (nh) candidateHosts.add(nh);
+        if (inst.authMode === 'public') continue;
+        if (!Array.isArray(inst.allowedHosts) || inst.allowedHosts.length === 0) continue;
+        const targetBase = deriveBaseUrlFromTopology(inst);
+        if (!targetBase) continue;
+        let targetHost: string;
+        try {
+          targetHost = new URL(targetBase).host.trim().toLowerCase();
+        } catch {
+          continue;
         }
-        const derivedBase = deriveBaseUrlFromTopology(inst);
-        const derivedHost = derivedBase ? normalizeCandidateHost(derivedBase) : undefined;
-        if (derivedHost) candidateHosts.add(derivedHost);
-        let matched: CandidateProbeCredentialEntry | undefined;
-        for (const h of candidateHosts) {
-          matched = findCandidateProbeCredential(subject, h);
-          if (matched) break;
+        if (!targetHost) continue;
+        const allowedLower = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
+        if (!allowedLower.has(targetHost)) continue;
+        const targetBareHost = targetHost.replace(/:(?:80|443)$/, '');
+        const allAllowedMatchTarget = inst.allowedHosts.every(rawHost => {
+          if (typeof rawHost !== 'string' || /^https?:\/\//i.test(rawHost.trim())) return false;
+          const norm = normalizeCandidateHost(rawHost);
+          return Boolean(norm && norm.replace(/:(?:80|443)$/, '') === targetBareHost);
+        });
+        if (!allAllowedMatchTarget) continue;
+
+        const matched = findCandidateProbeCredential(subject, targetHost);
+
+        if (inst.authMode === 'browser-session') {
+          let cookieHeader = matched?.authMode === 'browser-session' ? matched.secretValue : undefined;
+          let expiresAt = matched?.authMode === 'browser-session' ? matched.expiresAt : undefined;
+          if (!cookieHeader) {
+            const cached = readValidCachedCookie(subject, targetHost);
+            if (cached?.cookieHeader) {
+              cookieHeader = cached.cookieHeader;
+              expiresAt = cached.expiresAt;
+            }
+          }
+          if (!cookieHeader) continue;
+          foundation.setCredential(subject, inst.sourceInstanceId, {
+            mode: 'browser-session',
+            cookieHeader,
+            expiresAt: expiresAt ?? new Date(clock() + 8 * 3600 * 1000).toISOString()
+          });
+          syncRunner?.clearSourceSyncBackoff(subject, inst.sourceInstanceId);
+          seeded += 1;
+          continue;
         }
-        if (!matched) continue;
+
+        if (!matched || matched.authMode === 'browser-session') continue;
         foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: matched.secretValue });
         syncRunner?.clearSourceSyncBackoff(subject, inst.sourceInstanceId);
         seeded += 1;
@@ -1775,7 +2043,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       },
       getExpiredAuthSources: () => new Set(syncRunner ? syncRunner.snapshotSyncSchedule().expiredAuthSources : []),
       getWorkshopExtension: () => activeWorkshopExtension,
-      createScopedAbortController, readCachedCookie: (s, h) => capturedCookiesByHost.get(cookieKey(s, h)),
+      createScopedAbortController,
+      readCachedCookie: (s, h) => readValidCachedCookie(s, h),
+      readCandidateProbeCredential: (s, h) => findCandidateProbeCredential(s, h),
+      seedCandidateCredentials: (m, s) => seedCandidateProbeCredentialsForManifest(m, s),
       invalidateReachability: reachabilityChecker.invalidate,
       ensureAutoBackgroundSync: (s, o) => syncRunner?.ensureAutoBackgroundSync(s, o),
       notifyDataChanged: s => notifyBridge(Object.freeze({ kind: 'data-changed', subject: s })),
@@ -1787,9 +2058,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       isClosed: () => closed, getDefaultSubject: () => activeSubject, getActiveGrant,
       topologyBySource, bindingsByInstance, createScopedAbortController,
       checkTopologyReachability: reachabilityChecker.checkTopologyReachability,
-      onCookieCaptured: (s, h, c) => { capturedCookiesByHost.set(cookieKey(s, h), c); },
-      readCachedCookie: (s, h) => capturedCookiesByHost.get(cookieKey(s, h)),
-      clearCachedCookie: (s, h) => { capturedCookiesByHost.delete(cookieKey(s, h)); },
+      onCookieCaptured: (s, h, c) => { recordCapturedLocalCookie(s, h, c); },
+      readCachedCookie: (s, h) => readValidCachedCookie(s, h),
+      clearCachedCookie: (s, h) => { clearCapturedLocalCookie(s, h); },
       resolvePendingCredentialPrompt,
       notifyDataChanged: s => notifyBridge(Object.freeze({ kind: 'data-changed', subject: s })),
       probePortalOverride: deps.probePortal
@@ -3605,7 +3876,26 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const headers: Record<string, string> = { Accept: 'application/json, text/calendar, text/plain, text/html;q=0.8, */*;q=0.5' };
       if (useCred && stored) {
         const hint = (req.platformHint && req.platformHint !== 'auto' ? req.platformHint : stored.platformHint).toLowerCase();
-        if (stored.authMode === 'basic' || ((hint === 'jenkins' || hint === 'confluence') && stored.secretValue.includes(':'))) {
+        if (stored.authMode === 'browser-session') {
+          headers.Cookie = stored.secretValue;
+        } else if (stored.authMode === 'custom-header') {
+          const hName = stored.fields?.headerName?.trim();
+          const hVal = stored.fields?.headerValue?.trim();
+          if (hName && hVal && /^[A-Za-z0-9-]+$/.test(hName)) {
+            headers[hName] = hVal;
+          } else {
+            const colon = stored.secretValue.indexOf(':');
+            if (colon > 0) {
+              const k = stored.secretValue.slice(0, colon).trim();
+              const v = stored.secretValue.slice(colon + 1).trim();
+              if (/^[A-Za-z0-9-]+$/.test(k) && v) headers[k] = v;
+            }
+          }
+        } else if (
+          stored.authMode === 'basic' ||
+          stored.authMode === 'username-password' ||
+          ((hint === 'jenkins' || hint === 'confluence') && stored.secretValue.includes(':'))
+        ) {
           headers.Authorization = `Basic ${Buffer.from(stored.secretValue, 'utf8').toString('base64')}`;
         } else if (stored.authMode === 'bearer' || hint === 'mattermost' || hint === 'github') {
           headers.Authorization = `Bearer ${stored.secretValue}`;
@@ -3614,6 +3904,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         } else {
           headers.Authorization = `Bearer ${stored.secretValue}`;
           headers['PRIVATE-TOKEN'] = stored.secretValue;
+        }
+        if (stored.fields) {
+          for (const [fKey, fVal] of Object.entries(stored.fields)) {
+            if (/^x-[A-Za-z0-9-]+$/i.test(fKey.trim()) && fVal.trim().length > 0) {
+              headers[fKey.trim()] = fVal.trim();
+            }
+          }
         }
       }
       const controller = new AbortController();
@@ -4013,12 +4310,12 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               if (deps.probePortal) return deps.probePortal(input);
               if (!extension.cdpExplorer) throw new Error('Workshop CDP explorer is not loaded');
               return extension.cdpExplorer.summarizeWorkshopPortalProbe(input, {
-                onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { capturedCookiesByHost.set(cookieKey(activeSubject, host), c); },
-                hasLocalCookieForHost: (host: string) => capturedCookiesByHost.has(cookieKey(activeSubject, host))
+                onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { recordCapturedLocalCookie(activeSubject, host, c); },
+                hasLocalCookieForHost: (host: string) => hasCapturedLocalCookie(activeSubject, host)
               });
             },
-            onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { capturedCookiesByHost.set(cookieKey(activeSubject, host), c); },
-            hasLocalCookieForHost: (host: string) => capturedCookiesByHost.has(cookieKey(activeSubject, host)),
+            onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { recordCapturedLocalCookie(activeSubject, host, c); },
+            hasLocalCookieForHost: (host: string) => hasCapturedLocalCookie(activeSubject, host),
             previewCandidateManifest: previewCandidateManifestWithSupersede,
             layerOps: {
               upsertPersonalLayer: (s: string, e: string, g: string, spec: CustomLayerSpec) => foundation.upsertPersonalLayer(s, e, g, spec),

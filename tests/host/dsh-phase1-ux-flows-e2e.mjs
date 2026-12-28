@@ -713,7 +713,7 @@ export async function apply(ctx) {
   await expect(turn2Chip0).toHaveAttribute('aria-pressed', 'true');
   await turn2Followups.locator('[data-workshop-followup-submit]').click();
 
-  const approvalDialog = page.locator('dialog[data-inline-approval-dialog]');
+  const approvalDialog = page.locator('[data-inline-approval-dialog]');
   await expect(approvalDialog).toBeVisible({ timeout: 15_000 });
   await expect(approvalDialog).toContainText('enterprise.acme.phase1@1.0.0');
   await approvalDialog.locator('[data-inline-approval-approver]').fill('maintainer-phase1');

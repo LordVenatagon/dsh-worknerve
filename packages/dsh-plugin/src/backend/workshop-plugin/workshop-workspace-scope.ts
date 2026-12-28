@@ -33,7 +33,7 @@ export const WORKSHOP_WORKFLOW_SCHEMA_VERSION = 'worknerve.workshop-workflow/v1'
 const MAX_CANDIDATE_JSON_BYTES = 512 * 1024;
 const MAX_WORKFLOW_JSON_BYTES = 64 * 1024;
 const MAX_WORKFLOW_HISTORY_ENTRIES = 12;
-const MAX_CHOICE_LABEL_CHARS = 13;
+const MAX_CHOICE_LABEL_CHARS = 36;
 const SAFE_REPO_CONNECTOR_ENTRY_RE = /^[A-Za-z0-9._/-]+\.(?:ts|mts|js|mjs)$/;
 
 export const SKILL_INDEX_HINTS: Readonly<Record<string, string>> = Object.freeze({

@@ -922,6 +922,7 @@ export async function apply(ctx) {
   // 3c) Space Governance Drawer at 780x800 displaying 180-char source label & layer metadata
   await openSpaceGovernanceDrawer();
   await expect(spaceDrawer).toContainText(LONG_180_SOURCE_LABEL.slice(0, 40));
+  await expect(spaceDrawer.locator('[data-delete-personal-layer-row="q05-xss-layer"]')).toBeVisible({ timeout: 10_000 });
 
   const drawerLayout = await measureViewportLayout('governance-drawer-780x800', [
     '[data-space-drawer] [data-space-drawer-close]',

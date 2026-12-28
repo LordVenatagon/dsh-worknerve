@@ -8,9 +8,28 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { ADAPTER_SDK_VERSION, canonicalStableJson, findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, SECRET_SCRUB_PATTERNS, STANDARD_ADAPTER_CAPABILITIES, validateAssetPackageManifest, type AdapterPlugin, type AdapterPluginManifest, type AdapterValidationCaseResult, type AdapterValidationReport, type CustomConnectorModuleSpec, type MappingInput, type MappingOutput, type ReadPort, type ReadRequest, type RunContext, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
-import { computeManifestDigest, createJsonPortalPlugin, deriveEndpointsForTopologyInstance, expandSyncUnits, type BoundSourceInstance, type HttpOperationEndpoint, type PersistentAdapterFoundation, type RollbackHistoryEntry, type RollbackValidationResult, type SetupIntentAnalysis, type StoredPersonalCredential, type SubjectGrantInfo, type UnifiedBusinessContextService } from '@worknerve/core/structure';
+import { computeManifestDigest, createJsonPortalPlugin, deriveBaseUrlFromTopology, deriveEndpointsForTopologyInstance, expandSyncUnits, type BoundSourceInstance, type HttpOperationEndpoint, type PersistentAdapterFoundation, type RollbackHistoryEntry, type RollbackValidationResult, type SetupIntentAnalysis, type StoredPersonalCredential, type SubjectGrantInfo, type UnifiedBusinessContextService } from '@worknerve/core/structure';
 import { purgeBrowserProfileSafe, purgeBrowserProfileSafeSync, sweepInactiveBrowserProfiles, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { createCompositeEnterpriseTransport, type HostFsOps, type HostPathOps } from './local-auth-detector.ts';
+
+export type CandidateProbeAuthMode =
+  | 'token'
+  | 'basic'
+  | 'bearer'
+  | 'browser-session'
+  | 'custom-header'
+  | 'username-password'
+  | 'multi-field';
+
+export type CandidateProbeCredentialEntry = Readonly<{
+  originHost: string;
+  platformHint: string;
+  authMode: CandidateProbeAuthMode;
+  secretValue: string;
+  fields?: Readonly<Record<string, string>>;
+  expiresAt?: string;
+  updatedAt: string;
+}>;
 
 export type PersistedSessionBindingRecord = Readonly<{
   workspaceId: string; sessionId: string; createdAt: number;
@@ -588,6 +607,8 @@ export type AssetLifecycleDeps = Readonly<{
   getWorkshopExtension: () => DynamicWorkshopBridge | undefined;
   createScopedAbortController: () => Readonly<{ controller: AbortController; release: () => void }>;
   readCachedCookie: (subject: string, host: string) => AuthBCapturedHostCookies | undefined;
+  readCandidateProbeCredential?: (subject: string, host: string) => CandidateProbeCredentialEntry | undefined;
+  seedCandidateCredentials?: (manifest: TrustedAssetPackageManifest, subject: string) => number;
   invalidateReachability: () => void;
   ensureAutoBackgroundSync: (subject: string, opts?: Readonly<{ runNow?: boolean }>) => void;
   notifyDataChanged: (subject: string) => void;
@@ -1074,6 +1095,7 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
     }
     const rebindResult = await rebindInstalledPackagesAsync(params.manifestDir);
     warnings.push(...rebindResult.warnings);
+    deps.seedCandidateCredentials?.(params.manifest, subject);
     deps.ensureAutoBackgroundSync(subject, { runNow: false });
     deps.notifyDataChanged(subject);
     const frozenWarnings = Object.freeze(warnings);
@@ -1127,19 +1149,101 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
       } catch (e) { void e; }
     }
 
+    const normalizeHost = (raw: string): string => raw.trim().toLowerCase();
+    const nowMs = (): number => {
+      const parsed = Date.parse(deps.nowIso());
+      return Number.isFinite(parsed) ? parsed : Date.now();
+    };
+    const isIsoExpired = (expiresAt: string | undefined): boolean => {
+      if (!expiresAt) return false;
+      const expMs = Date.parse(expiresAt);
+      return Number.isFinite(expMs) && expMs <= nowMs();
+    };
+
+    const resolveTargetHostForInst = (inst: SourceTopologyInstance): string | undefined => {
+      const targetBase = deriveBaseUrlFromTopology(inst);
+      if (!targetBase) return undefined;
+      let targetHost: string;
+      try {
+        targetHost = normalizeHost(new URL(targetBase).host);
+      } catch {
+        return undefined;
+      }
+      if (!targetHost) return undefined;
+      const allowedLower = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
+      return allowedLower.has(targetHost) ? targetHost : undefined;
+    };
+
+    const findStageACredentialForInst = (inst: SourceTopologyInstance): CandidateProbeCredentialEntry | undefined => {
+      if (!deps.readCandidateProbeCredential) return undefined;
+      const targetHost = resolveTargetHostForInst(inst);
+      if (!targetHost) return undefined;
+      const hit = deps.readCandidateProbeCredential(subject, targetHost);
+      return hit && !isIsoExpired(hit.expiresAt) ? hit : undefined;
+    };
+
+    const extraPreviewHeadersBySource: Record<string, Readonly<Record<string, string>>> = {};
     const customPluginIds = new Set((manifest.customModules ?? []).map(m => m.pluginId));
     for (const inst of manifest.topology) {
-      for (const [k, v] of Object.entries(deriveEndpointsForTopologyInstance(inst))) if (!ephemeralEndpoints[k]) ephemeralEndpoints[k] = v;
+      const stageACred = findStageACredentialForInst(inst);
+      const hasExplicitTokenHeader = typeof inst.scopeConfig?.tokenHeader === 'string' && inst.scopeConfig.tokenHeader.trim().length > 0;
+      const inferredTokenHeader: HttpOperationEndpoint['tokenHeader'] | undefined =
+        !hasExplicitTokenHeader && stageACred
+          ? stageACred.authMode === 'basic' || stageACred.authMode === 'username-password'
+            ? 'basic'
+            : stageACred.authMode === 'bearer'
+              ? 'bearer'
+              : stageACred.authMode === 'token' && stageACred.platformHint === 'gitlab'
+                ? 'private-token'
+                : undefined
+          : undefined;
+
+      if (stageACred) {
+        const extraHeaders: Record<string, string> = {};
+        if (stageACred.authMode === 'custom-header') {
+          const hName = stageACred.fields?.headerName?.trim();
+          const hVal = stageACred.fields?.headerValue?.trim();
+          if (hName && hVal && /^[A-Za-z0-9-]+$/.test(hName)) {
+            extraHeaders[hName] = hVal;
+          } else {
+            const colon = stageACred.secretValue.indexOf(':');
+            if (colon > 0) {
+              const k = stageACred.secretValue.slice(0, colon).trim();
+              const v = stageACred.secretValue.slice(colon + 1).trim();
+              if (/^[A-Za-z0-9-]+$/.test(k) && v) extraHeaders[k] = v;
+            }
+          }
+        }
+        if (stageACred.fields) {
+          for (const [fKey, fVal] of Object.entries(stageACred.fields)) {
+            if (/^x-[A-Za-z0-9-]+$/i.test(fKey.trim()) && fVal.trim().length > 0) {
+              extraHeaders[fKey.trim()] = fVal.trim();
+            }
+          }
+        }
+        if (Object.keys(extraHeaders).length > 0) {
+          extraPreviewHeadersBySource[inst.sourceInstanceId] = Object.freeze(extraHeaders);
+        }
+      }
+
+      for (const [k, v] of Object.entries(deriveEndpointsForTopologyInstance(inst))) {
+        if (!ephemeralEndpoints[k]) {
+          ephemeralEndpoints[k] = inferredTokenHeader ? Object.freeze({ ...v, tokenHeader: inferredTokenHeader }) : v;
+        }
+      }
       const pKey = `${inst.pluginId}@${inst.pluginVersion}`;
       if (!ephemeralPlugins.has(pKey) && !customPluginIds.has(inst.pluginId) && (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal')) {
         ephemeralPlugins.set(pKey, createJsonPortalPlugin({ pluginId: inst.pluginId, pluginVersion: inst.pluginVersion, ...(inst.targetPlatformVersion ? { serverVersion: inst.targetPlatformVersion } : {}) }));
       }
     }
 
-    const transport = createCompositeEnterpriseTransport(ephemeralEndpoints);
+    const transport = createCompositeEnterpriseTransport(ephemeralEndpoints, {
+      ...(Object.keys(extraPreviewHeadersBySource).length > 0 ? { extraHeadersBySource: extraPreviewHeadersBySource } : {})
+    });
     const grant = deps.getActiveGrant(subject);
     const { controller: ac, release } = deps.createScopedAbortController();
     const sourcePreviews: Array<Readonly<Record<string, unknown>>> = [];
+    const discoveredDemandIds = new Set<string>();
     try {
       for (const inst of manifest.topology) {
         const plugin = ephemeralPlugins.get(`${inst.pluginId}@${inst.pluginVersion}`) ?? deps.foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
@@ -1149,16 +1253,46 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
         }
         const allowedOps = new Set(inst.allowedOperations);
         const allowedHosts = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
-        const resolvePreviewCred = (): StoredPersonalCredential | undefined => {
+        const targetHost = resolveTargetHostForInst(inst);
+        const resolvePreviewCred = ():
+          | Readonly<{ source: 'stage-b'; cred: StoredPersonalCredential }>
+          | Readonly<{ source: 'stage-a'; cred: StoredPersonalCredential }>
+          | undefined => {
           if (inst.authMode === 'public') return undefined;
+          // 1. Prefer already-installed Stage-B foundation credentials when present
           if (grant) {
             const h = deps.foundation.broker.resolve(subject, inst.sourceInstanceId, inst.authMode);
-            if (h.ok && h.value.mode !== 'public') { const mat = deps.foundation.broker.consumeForTrustedTransport(h.value.handleId); if (mat) return mat; }
+            if (h.ok && h.value.mode !== 'public') {
+              const mat = deps.foundation.broker.consumeForTrustedTransport(h.value.handleId);
+              if (mat) return { source: 'stage-b', cred: mat };
+            }
           }
+          if (!targetHost) return undefined;
+          // 2. Fall back to Stage-A in-memory candidateProbeCredentials solely for targetHost
+          const cand = findStageACredentialForInst(inst);
+          if (cand && cand.secretValue.trim().length > 0) {
+            if (cand.authMode === 'browser-session') {
+              return {
+                source: 'stage-a',
+                cred: {
+                  mode: 'browser-session',
+                  cookieHeader: cand.secretValue,
+                  expiresAt: cand.expiresAt ?? new Date(nowMs() + 8 * 3600 * 1000).toISOString()
+                }
+              };
+            }
+            if (cand.authMode !== 'custom-header') {
+              return { source: 'stage-a', cred: { mode: 'token', secret: cand.secretValue } };
+            }
+          }
+          // 3. Fall back to local Auth-B cookie cache solely for targetHost
           if (inst.authMode === 'browser-session') {
-            for (const host of inst.allowedHosts) {
-              const mem = deps.readCachedCookie(subject, host);
-              if (mem) return { mode: 'browser-session', cookieHeader: mem.cookieHeader, expiresAt: mem.expiresAt };
+            const mem = deps.readCachedCookie(subject, targetHost);
+            if (mem && mem.cookieHeader.trim().length > 0 && !isIsoExpired(mem.expiresAt)) {
+              return {
+                source: 'stage-a',
+                cred: { mode: 'browser-session', cookieHeader: mem.cookieHeader, expiresAt: mem.expiresAt }
+              };
             }
           }
           return undefined;
@@ -1166,9 +1300,30 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
         const previewPort: ReadPort = {
           async read(operationKey, params, signal) {
             if (!allowedOps.has(operationKey)) return { ok: false, error: { code: 'forbidden', message: `Operation ${operationKey} not allowed` } };
-            const cred = resolvePreviewCred();
-            if (inst.authMode !== 'public' && !cred) return { ok: false, error: { code: 'unauthenticated', message: `No local ${inst.authMode} credential bound for preview` } };
-            return transport({ sourceInstanceId: inst.sourceInstanceId, operationKey, params, allowedHosts: [...allowedHosts], credential: { mode: inst.authMode }, signal }, cred);
+            const resolved = resolvePreviewCred();
+            const cred = resolved?.cred;
+            const hasStageAExtraHeaders = Boolean(extraPreviewHeadersBySource[inst.sourceInstanceId]);
+            const hasCustomHeader = Boolean(!cred && hasStageAExtraHeaders);
+            if (inst.authMode !== 'public' && !cred && !hasCustomHeader) {
+              return { ok: false, error: { code: 'unauthenticated', message: `No local ${inst.authMode} credential bound for preview` } };
+            }
+            const usesStageASecret = resolved?.source === 'stage-a' || hasStageAExtraHeaders;
+            if (usesStageASecret && !targetHost) {
+              return { ok: false, error: { code: 'forbidden', message: 'Target host is not in allowedHosts' } };
+            }
+            const effectiveAllowedHosts = usesStageASecret && targetHost ? [targetHost] : [...allowedHosts];
+            const effectiveMode = hasCustomHeader ? 'public' : (cred ? cred.mode : inst.authMode);
+            return transport(
+              {
+                sourceInstanceId: inst.sourceInstanceId,
+                operationKey,
+                params,
+                allowedHosts: effectiveAllowedHosts,
+                credential: { mode: effectiveMode },
+                signal
+              },
+              hasCustomHeader ? undefined : cred
+            );
           }
         };
         const runCtx: RunContext = {
@@ -1182,20 +1337,47 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
         if (chk.ok) {
           for (const cap of plugin.manifest.capabilities) {
             if (!cap.operationKeys.some(op => allowedOps.has(op))) continue;
-            const firstUnit = expandSyncUnits(inst, cap.key, { nowIso: deps.nowIso })[0];
-            if (!firstUnit) continue;
-            const pageRes = await plugin.connector.readPage(runCtx, { capabilityKey: cap.key, mode: 'baseline', query: firstUnit.query }, previewPort);
-            if (pageRes.ok) {
-              const mapped = plugin.mapper.map({ observations: pageRes.value.observations, observedAt: runCtx.observedAt, sourceInstanceId: inst.sourceInstanceId, ruleSetRef: `${manifest.packageId}@${manifest.packageVersion}`, semanticVersionRef: manifest.packageVersion });
-              if (mapped.requirements?.length) samples.requirements = mapped.requirements.slice(0, 3).map(r => ({ displayId: r.displayId, title: r.title, state: r.state }));
-              if (mapped.tasks?.length) samples.tasks = mapped.tasks.slice(0, 3).map(t => ({ displayId: t.displayId, title: t.title, requirementRef: t.requirementRef ?? null, state: t.state }));
-              if (mapped.codeActivities?.length) samples.codeActivities = mapped.codeActivities.slice(0, 3).map(c => ({ kind: c.kind, branch: c.branch, title: c.title ?? c.message }));
-              if (mapped.deliveryRecords?.length) samples.deliveryRecords = mapped.deliveryRecords.slice(0, 3).map(d => ({ jobName: d.jobName, status: d.status, branch: d.branch }));
-              if (mapped.documents?.length) samples.documents = mapped.documents.slice(0, 3).map(d => ({ id: d.entityId, title: d.title, spaceKey: d.spaceKey ?? null }));
-              if (mapped.discussions?.length) samples.discussions = mapped.discussions.slice(0, 3).map(d => ({ id: d.entityId, title: d.title, author: d.author ?? null }));
-              if (mapped.calendars?.length) samples.calendars = mapped.calendars.slice(0, 2).map(c => ({ role: c.calendarRole, daysCount: c.days.length }));
-              if (pageRes.value.observations.length === 0) warnings.push(`${cap.key}: 0 observations returned`);
-            } else warnings.push(`${cap.key}: ${pageRes.error.code} (${pageRes.error.message ?? ''})`);
+            const units = expandSyncUnits(inst, cap.key, {
+              nowIso: deps.nowIso,
+              ...(discoveredDemandIds.size > 0 ? { activeDemandIds: [...discoveredDemandIds] } : {})
+            });
+            if (!units.length) continue;
+            const maxPreviewUnits = Math.min(units.length, 3);
+            let totalObservationsForCap = 0;
+            let lastCapError: Readonly<{ code: string; message?: string }> | undefined;
+            for (let uIdx = 0; uIdx < maxPreviewUnits; uIdx += 1) {
+              const unit = units[uIdx]!;
+              const pageRes = await plugin.connector.readPage(runCtx, { capabilityKey: cap.key, mode: 'baseline', query: unit.query }, previewPort);
+              if (pageRes.ok) {
+                lastCapError = undefined;
+                totalObservationsForCap += pageRes.value.observations.length;
+                const mapped = plugin.mapper.map({ observations: pageRes.value.observations, observedAt: runCtx.observedAt, sourceInstanceId: inst.sourceInstanceId, ruleSetRef: `${manifest.packageId}@${manifest.packageVersion}`, semanticVersionRef: manifest.packageVersion });
+                if (mapped.requirements?.length) {
+                  for (const r of mapped.requirements) if (r.displayId) discoveredDemandIds.add(r.displayId);
+                  samples.requirements = mapped.requirements.slice(0, 3).map(r => ({ displayId: r.displayId, title: r.title, state: r.state }));
+                }
+                if (mapped.tasks?.length) {
+                  for (const t of mapped.tasks) {
+                    if (t.displayId) discoveredDemandIds.add(t.displayId);
+                    if (t.requirementRef) discoveredDemandIds.add(t.requirementRef);
+                  }
+                  samples.tasks = mapped.tasks.slice(0, 3).map(t => ({ displayId: t.displayId, title: t.title, requirementRef: t.requirementRef ?? null, state: t.state }));
+                }
+                if (mapped.codeActivities?.length) samples.codeActivities = mapped.codeActivities.slice(0, 3).map(c => ({ kind: c.kind, branch: c.branch, title: c.title ?? c.message }));
+                if (mapped.deliveryRecords?.length) samples.deliveryRecords = mapped.deliveryRecords.slice(0, 3).map(d => ({ jobName: d.jobName, status: d.status, branch: d.branch }));
+                if (mapped.documents?.length) samples.documents = mapped.documents.slice(0, 3).map(d => ({ id: d.entityId, title: d.title, spaceKey: d.spaceKey ?? null }));
+                if (mapped.discussions?.length) samples.discussions = mapped.discussions.slice(0, 3).map(d => ({ id: d.entityId, title: d.title, author: d.author ?? null }));
+                if (mapped.calendars?.length) samples.calendars = mapped.calendars.slice(0, 2).map(c => ({ role: c.calendarRole, daysCount: c.days.length }));
+                if (pageRes.value.observations.length > 0) break;
+              } else {
+                lastCapError = pageRes.error;
+              }
+            }
+            if (lastCapError && totalObservationsForCap === 0) {
+              warnings.push(`${cap.key}: ${lastCapError.code} (${lastCapError.message ?? ''})`);
+            } else if (totalObservationsForCap === 0) {
+              warnings.push(`${cap.key}: 0 observations returned`);
+            }
           }
         }
         sourcePreviews.push(Object.freeze({
@@ -1642,7 +1824,17 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
       const stored = creds[inst.sourceInstanceId];
       const hasCachedSession =
         inst.authMode === 'browser-session' &&
-        inst.allowedHosts.some(h => Boolean(deps.readCachedCookie(subject, h)));
+        inst.allowedHosts.some(
+          h =>
+            Boolean(deps.readCachedCookie(subject, h)) ||
+            deps.readCandidateProbeCredential?.(subject, h)?.authMode === 'browser-session'
+        );
+      const hasCandidateToken =
+        inst.authMode === 'token' &&
+        inst.allowedHosts.some(h => {
+          const cand = deps.readCandidateProbeCredential?.(subject, h);
+          return Boolean(cand && cand.authMode !== 'browser-session');
+        });
       const prevInst = prevTopology.get(inst.sourceInstanceId);
       const nextHostsLower = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
       const hostCompatibleWithPrev =
@@ -1657,7 +1849,7 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
         staleSourceIdsToClear.push(inst.sourceInstanceId);
       }
 
-      const preserved = (hasValidStored || hasCachedSession) && hostCompatibleWithPrev && modeCompatibleWithPrev;
+      const preserved = (hasValidStored || hasCachedSession || hasCandidateToken) && hostCompatibleWithPrev && modeCompatibleWithPrev;
       if (preserved) {
         preservedSourceIds.push(inst.sourceInstanceId);
       } else {

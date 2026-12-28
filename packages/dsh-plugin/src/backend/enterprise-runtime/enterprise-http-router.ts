@@ -5,7 +5,12 @@
 import { findForbiddenSecretPath, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
 import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
-import type { createEnterpriseAssetLifecycle, PullSourceKind } from './asset-lifecycle.ts';
+import type {
+  CandidateProbeAuthMode,
+  CandidateProbeCredentialEntry,
+  createEnterpriseAssetLifecycle,
+  PullSourceKind
+} from './asset-lifecycle.ts';
 import type { HostFsOps, HostPathOps, SourceReachabilityEntry } from './local-auth-detector.ts';
 import type { createEnterpriseSyncRunner } from './sync-runner.ts';
 
@@ -23,13 +28,15 @@ export type PersonalLayerHttpSummaryItem = Readonly<{
   hitCount: number;
   sampleTitles: readonly string[];
 }>;
-export type CandidateProbeAuthMode = 'token' | 'basic' | 'bearer';
-export type CandidateProbeCredentialEntry = Readonly<{
-  originHost: string;
-  platformHint: string;
-  authMode: CandidateProbeAuthMode;
-  secretValue: string;
-  updatedAt: string;
+export type { CandidateProbeAuthMode, CandidateProbeCredentialEntry };
+
+export type CredentialPromptField = Readonly<{
+  key: string;
+  label: string;
+  kind?: 'text' | 'secret' | 'url';
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: string;
 }>;
 export type CredentialPromptPayload = Readonly<{
   requestId: string;
@@ -45,6 +52,9 @@ export type CredentialPromptPayload = Readonly<{
   originHost?: string;
   platformHint?: string;
   placeholder?: string;
+  fields?: readonly CredentialPromptField[];
+  allowBrowserFallback?: boolean;
+  browserLoginUrl?: string;
 }>;
 export type ApprovalRequestPayload = Readonly<{ type: 'approval-request'; approvalId: string; packageId: string; packageVersion: string; digest: string; validationReport?: AdapterValidationReport; topologyCount: number; standardsCount: number; customModulesCount: number; limitations: readonly string[] }>;
 export type EnterpriseBridgeEvent =
@@ -300,10 +310,12 @@ export type EnterpriseHttpRouterDeps = Readonly<{
       label?: string;
       platformHint?: string;
       authMode?: CandidateProbeAuthMode;
-      secretValue: string;
+      secretValue?: string;
+      fields?: Readonly<Record<string, string>>;
+      expiresAt?: string;
     }>
   ) =>
-    | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true }>
+    | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true; configuredFields?: readonly string[] }>
     | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
@@ -829,6 +841,16 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     sendJson(res, outcome, 200);
   });
 
+  const VALID_CANDIDATE_PROBE_AUTH_MODES = new Set<CandidateProbeAuthMode>([
+    'token',
+    'basic',
+    'bearer',
+    'browser-session',
+    'custom-header',
+    'username-password',
+    'multi-field'
+  ]);
+
   registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/probe-credential`, async (body, res, subject) => {
     const grant = deps.getActiveGrant(subject);
     if (!grant) {
@@ -839,12 +861,32 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     const label = asNonEmptyString(body.label);
     const platformHint = asNonEmptyString(body.platformHint);
     const rawAuthMode = asNonEmptyString(body.authMode);
-    if (rawAuthMode && rawAuthMode !== 'token' && rawAuthMode !== 'basic' && rawAuthMode !== 'bearer') {
+    if (rawAuthMode && !VALID_CANDIDATE_PROBE_AUTH_MODES.has(rawAuthMode as CandidateProbeAuthMode)) {
       return sendJson(
         res,
-        { ok: false, error: { code: 'invalid-data', message: 'authMode must be "token", "basic", or "bearer"' } },
+        {
+          ok: false,
+          error: {
+            code: 'invalid-data',
+            message:
+              'authMode must be "token", "basic", "bearer", "browser-session", "custom-header", "username-password", or "multi-field"'
+          }
+        },
         400
       );
+    }
+    const rawFieldsRec = asRecord(body.fields);
+    let parsedFields: Record<string, string> | undefined;
+    if (rawFieldsRec) {
+      const acc: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawFieldsRec)) {
+        const cleanKey = k.trim().slice(0, 64);
+        if (!cleanKey || typeof v !== 'string') continue;
+        const cleanVal = v.trim().slice(0, 16_384);
+        if (cleanVal.length > 0) acc[cleanKey] = cleanVal;
+        if (Object.keys(acc).length >= 16) break;
+      }
+      if (Object.keys(acc).length > 0) parsedFields = acc;
     }
     const secretValue =
       typeof body.secretValue === 'string'
@@ -853,11 +895,14 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
           ? body.secret.trim()
           : typeof body.token === 'string'
             ? body.token.trim()
-            : '';
-    if (!originHost || !secretValue) {
+            : typeof body.cookieHeader === 'string'
+              ? body.cookieHeader.trim()
+              : '';
+    const expiresAt = asNonEmptyString(body.expiresAt);
+    if (!originHost || (!secretValue && !parsedFields)) {
       return sendJson(
         res,
-        { ok: false, error: { code: 'invalid-data', message: 'originHost and secretValue are required' } },
+        { ok: false, error: { code: 'invalid-data', message: 'originHost and secretValue (or fields) are required' } },
         400
       );
     }
@@ -867,14 +912,22 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       ...(label ? { label } : {}),
       ...(platformHint ? { platformHint } : {}),
       ...(rawAuthMode ? { authMode: rawAuthMode as CandidateProbeAuthMode } : {}),
-      secretValue
+      ...(secretValue ? { secretValue } : {}),
+      ...(parsedFields ? { fields: parsedFields } : {}),
+      ...(expiresAt ? { expiresAt } : {})
     });
     if (!outcome.ok) {
       return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
     }
     sendJson(
       res,
-      { ok: true, originHost: outcome.originHost, authMode: outcome.authMode, configured: true },
+      {
+        ok: true,
+        originHost: outcome.originHost,
+        authMode: outcome.authMode,
+        configured: true,
+        ...(outcome.configuredFields?.length ? { configuredFields: outcome.configuredFields } : {})
+      },
       200
     );
   });

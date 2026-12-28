@@ -213,10 +213,20 @@ export type WorkshopToolsDeps = Readonly<{
     sourceInstanceId: string;
     originHost: string;
     label: string;
-    authMode: 'token' | 'basic' | 'bearer';
+    authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field';
     platformHint: string;
     placeholder?: string;
     reason?: string;
+    fields?: readonly Readonly<{
+      key: string;
+      label: string;
+      kind?: 'text' | 'secret' | 'url';
+      placeholder?: string;
+      required?: boolean;
+      defaultValue?: string;
+    }>[];
+    allowBrowserFallback?: boolean;
+    browserLoginUrl?: string;
   }>) => Readonly<{ promptId: string; originHost: string }>;
   hasCandidateProbeCredential?: (originHost: string) => boolean;
   fetchCandidateSourceGet?: (req: Readonly<{
@@ -581,7 +591,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         },
         nextChoices: {
           type: 'array',
-          description: '2-4 concise numbered choices (< 14 chars label; Option 1 recommended).',
+          description: '2-4 concise numbered outcome-driven choices (<= 36 chars label; Option 1 recommended).',
           items: {
             type: 'object',
             properties: {
@@ -973,12 +983,12 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     name: workshopRequestProbeCredentialTool,
     host: 'independent',
     description:
-      'Immediately open a native zero-echo masked credential card in DSH during Stage A probing (even before any Adapter is installed) when a platform URL returns 401/403. Credentials are stored strictly in host memory/SQLite and NEVER enter chat or LLM context.',
+      'Immediately open a native zero-echo schema-driven credential card in the DSH Native Dock during Stage A probing (even before any Adapter is installed) when a platform URL returns 401/403 or requires custom multi-field auth. Declare dynamic `fields` matching the actual platform login shape (e.g. tenant+username+password, appKey+appSecret+tokenUrl, or headerName+headerValue). Credentials stay strictly in host memory/SQLite and NEVER enter chat or LLM context.',
     parameters: {
       type: 'object',
       properties: {
         originHost: { type: 'string', description: 'Target platform host[:port] or URL (e.g. gitlab.corp.internal or 127.0.0.1:8080).' },
-        label: { type: 'string', description: 'Human-readable platform name shown on the masked credential card.' },
+        label: { type: 'string', description: 'Human-readable platform name shown on the credential card.' },
         platformHint: {
           type: 'string',
           enum: ['gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal', 'unknown'],
@@ -986,11 +996,45 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         },
         authMode: {
           type: 'string',
-          enum: ['token', 'basic', 'bearer'],
-          description: 'Suggested credential mode (defaults to basic for Jenkins, bearer for GitHub/Mattermost, token otherwise).'
+          enum: ['token', 'basic', 'bearer', 'browser-session', 'custom-header', 'username-password', 'multi-field'],
+          description:
+            'Suggested auth archetype fallback (defaults to basic for Jenkins, bearer for GitHub/Mattermost, token otherwise). Pass explicit `fields` whenever the target platform uses custom or multi-field credentials.'
         },
-        placeholder: { type: 'string', description: 'Optional masked input placeholder text.' },
-        reason: { type: 'string', description: 'Short reason shown to the user on the credential card.' }
+        placeholder: { type: 'string', description: 'Optional single-field masked input placeholder text.' },
+        reason: { type: 'string', description: 'Short plain-language reason shown to the user on the credential card.' },
+        fields: {
+          type: 'array',
+          description:
+            'Context-driven dynamic credential fields matching the actual login shape of the target platform (1, 2, 3, or more fields, e.g. domain/tenant + username + password, appKey + appSecret + tokenUrl, or custom headerName + headerValue).',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: 'Field identifier (e.g. "tenant", "username", "password", "appKey", "appSecret", "headerName", "headerValue").' },
+              label: { type: 'string', description: 'Concise human-readable field label.' },
+              kind: {
+                type: 'string',
+                enum: ['text', 'secret', 'url'],
+                description: 'Input kind ("secret" for masked password/token/secret inputs, "text" or "url" for non-secret inputs).'
+              },
+              placeholder: { type: 'string', description: 'Optional input placeholder.' },
+              required: { type: 'boolean', description: 'Whether this field is required (defaults to true).' },
+              defaultValue: {
+                type: 'string',
+                description: 'Optional non-secret default value (e.g. headerName "X-API-Key" or default tenant code). NEVER pass secrets!'
+              }
+            },
+            required: ['key', 'label'],
+            additionalProperties: false
+          }
+        },
+        allowBrowserFallback: {
+          type: 'boolean',
+          description: 'Set true when the platform also supports 1-click controlled [WorkNerve Agent] browser SSO login.'
+        },
+        browserLoginUrl: {
+          type: 'string',
+          description: 'Optional SSO login URL used when the user triggers controlled browser login.'
+        }
       },
       required: ['originHost'],
       additionalProperties: false
@@ -1010,15 +1054,63 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
       }
       const platformHint = asNonEmptyString(rec?.platformHint) ?? 'unknown';
       const rawAuth = asNonEmptyString(rec?.authMode);
-      const authMode: 'token' | 'basic' | 'bearer' =
-        rawAuth === 'basic' || rawAuth === 'bearer' || rawAuth === 'token'
+      const rawFieldsList = Array.isArray(rec?.fields)
+        ? rec.fields
+            .map(item => {
+              const fr = asRecord(item);
+              const key = asNonEmptyString(fr?.key) ?? asNonEmptyString(fr?.name);
+              const fldLabel = asNonEmptyString(fr?.label);
+              if (!key || !fldLabel) return undefined;
+              const rawKind = asNonEmptyString(fr?.kind) ?? asNonEmptyString(fr?.type);
+              const kind: 'text' | 'secret' | 'url' | undefined =
+                rawKind === 'secret' || rawKind === 'password'
+                  ? 'secret'
+                  : rawKind === 'url'
+                    ? 'url'
+                    : rawKind === 'text'
+                      ? 'text'
+                      : undefined;
+              const fldPlaceholder = asNonEmptyString(fr?.placeholder);
+              const rawDef = asNonEmptyString(fr?.defaultValue);
+              const safeDef =
+                rawDef &&
+                kind !== 'secret' &&
+                !/password|passwd|pwd|secret|token|cookie|pat|apikey|api[_-]?key|credential|headervalue/i.test(key) &&
+                !/密码|密钥|口令|凭据/i.test(fldLabel) &&
+                !findForbiddenSecretPath(rawDef)
+                  ? rawDef.slice(0, 160)
+                  : undefined;
+              return Object.freeze({
+                key: key.slice(0, 48),
+                label: fldLabel.slice(0, 48),
+                ...(kind ? { kind } : {}),
+                ...(fldPlaceholder ? { placeholder: fldPlaceholder.slice(0, 120) } : {}),
+                ...(typeof fr?.required === 'boolean' ? { required: fr.required } : {}),
+                ...(safeDef ? { defaultValue: safeDef } : {})
+              });
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            .slice(0, 8)
+        : [];
+      const authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field' =
+        rawAuth === 'basic' ||
+        rawAuth === 'bearer' ||
+        rawAuth === 'token' ||
+        rawAuth === 'browser-session' ||
+        rawAuth === 'custom-header' ||
+        rawAuth === 'username-password' ||
+        rawAuth === 'multi-field'
           ? rawAuth
-          : defaultAuthModeForPlatform(platformHint);
+          : rawFieldsList.length >= 3
+            ? 'multi-field'
+            : defaultAuthModeForPlatform(platformHint);
       const label = asNonEmptyString(rec?.label) ?? originHost;
       const placeholder = asNonEmptyString(rec?.placeholder) ?? defaultPlaceholderForPlatform(platformHint, authMode);
       const reason =
         asNonEmptyString(rec?.reason) ??
         `需要只读凭据以自动发现 ${label} 可访问的项目、任务或空间（凭据仅存本机，不进入聊天记录）`;
+      const allowBrowserFallback = rec?.allowBrowserFallback === true;
+      const browserLoginUrl = sanitizeWorkflowBaseUrl(rec?.browserLoginUrl);
       const promptId = `cand-cred-${globalThis.crypto.randomUUID()}`;
       const emitted = deps.emitCredentialPrompt
         ? deps.emitCredentialPrompt({
@@ -1030,7 +1122,10 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             authMode,
             platformHint,
             placeholder,
-            reason
+            reason,
+            ...(rawFieldsList.length > 0 ? { fields: Object.freeze(rawFieldsList) } : {}),
+            ...(allowBrowserFallback ? { allowBrowserFallback: true } : {}),
+            ...(browserLoginUrl ? { browserLoginUrl } : {})
           })
         : Object.freeze({ promptId, originHost });
 

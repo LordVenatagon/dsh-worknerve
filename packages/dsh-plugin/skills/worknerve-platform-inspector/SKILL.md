@@ -10,7 +10,7 @@ description: >-
 metadata:
   worknerve-role: inspector
   worknerve-sdk-version: 1.0.0-draft
-  worknerve-asset-revision: "3"
+  worknerve-asset-revision: "4"
 ---
 
 # WorkNerve Platform Inspector
@@ -28,8 +28,8 @@ Inspect target platforms backward from approved consumption goals and hand off v
 **ALL** platform inspection MUST use WorkNerve's native Zero-Echo Workshop tools:
 - `worknerve_workshop_discover`: Inspect built-in SDK plugins, `allowedOperations`, and rule schemas.
 - `worknerve_workshop_probe_source`: Fast read-only `GET` prober for REST/API platforms (GitLab, Jenkins, Confluence, Mattermost, iCal) with Zero-Echo credential injection. Pass optional `sampleQueries` (known IDs from probed portals) for Demand-Driven GitLab MR search and exact `projectsHttpStatus` (never treat HTTP `404` as permission denied); auto-samples Jenkins `sampleBuilds` in one call.
-- `worknerve_workshop_request_probe_credential`: Pop the native masked credential card on `authRequired: true` (`401`/`403`)—never ask for tokens in chat or terminal env vars.
-- `worknerve_workshop_probe_portal`: Authorized headless/headed L0/L1/L2 web portal exploration; Auth-B cookies stay strictly local in the Credential Broker.
+- `worknerve_workshop_request_probe_credential`: Pop the native zero-echo Dock credential card on `authRequired: true` (`401`/`403`)—declare context-driven dynamic `fields` matching the actual platform login shape (e.g. `域账号 + 密码 + 租户码`, `AppKey + AppSecret`, or `Header名 + Header值`, plus `allowBrowserFallback: true` when SSO is also supported) instead of forcing rigid fixed templates; never ask for tokens in chat or terminal env vars.
+- `worknerve_workshop_probe_portal`: Authorized headless/headed L0/L1/L2 web portal exploration; Auth-B cookies stay strictly local in the Credential Broker (reused automatically by Step 4 Dry-Run and Stage B).
 
 ## Prerequisites
 
@@ -48,7 +48,9 @@ Inspect target platforms backward from approved consumption goals and hand off v
 3. **Layered Authorized Observation**: Follow [references/browser-exploration-l0-l2.md](references/browser-exploration-l0-l2.md): start at **L0 passive**, advance to **L1 allow-listed read probes** only on L0-observed query endpoints (including HTTP `POST` read queries), and keep **L2 write / unknown-side-effect** blocked and excluded from `readOnly: true` manifests.
 4. **Dual-Network / Air-Gapped Handoff**: Export zero-secret `SanitizedObservationBundle` (structural schemas & DOM labels only; never raw secrets, cookies, or private payloads).
 5. **Evidence & Grouped Domain Questions**: Batch ambiguities covering workflow-scoped statuses (deployment != requirement completion), date semantics & calendar, standalone todo (`work.task` with optional `requirementRef`), multi-hop correlation (`Jenkins build -> GitLab branch / MR / commit SHA -> task / requirement`), and duplicate-title disambiguation (`candidate` vs `confirmed`).
-6. **Handoff Package**: Emit checkpoint, candidate profile/claims/open questions, verified read-only operations, and verification plan for `worknerve-adapter-builder`.
+6. **Handoff Package & Plain-Language Summary**:
+   - Emit structured checkpoint, candidate profile/claims/open questions, verified read-only operations, and verification plan for `worknerve-adapter-builder`.
+   - **Plain-Language User Communication Rule**: Speak clear business outcomes to the user (which platforms are connected, what requirements/tasks/MRs/builds were recognized, and what happens when they click Option 1); hide raw internal engineering jargon (`/api/json`, `404`, `color=notbuilt`, `6 层零凭据草稿`, `未验证假设`) unless the user asks for technical diagnostics; keep numbered choice titles (`<= 36` chars) crisp and outcome-driven (e.g. `生成并预览企业连接包`, `补连其他平台`).
 
 ## Stop Conditions & Recovery
 
