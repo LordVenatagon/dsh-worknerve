@@ -128,6 +128,29 @@ function requestStageBEnterMap(): void {
   updateStageBBridge({ enterMapRequested: true, batchConnectTriggered: false });
 }
 
+function classifyUnreachableGuidance(
+  evaluation: Extract<HonestRowEvaluation, { kind: 'unreachable' }>,
+  reachReason?: string,
+  reachStatusCode?: number
+): 'tls-untrusted-ca' | 'proxy-error' | 'generic' {
+  const combined = `${evaluation.endpointLabel} ${reachReason ?? ''}`;
+  if (
+    evaluation.isTlsUntrustedCa ||
+    evaluation.diagnosticKind === 'tls-untrusted-ca' ||
+    /\b(?:SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID|UNABLE_TO_GET_ISSUER_CERT)\b|自签.*证书|证书未受信任|untrusted.*ca/i.test(combined)
+  ) {
+    return 'tls-untrusted-ca';
+  }
+  if (
+    reachStatusCode === 407 ||
+    String(evaluation.diagnosticKind ?? '').toLowerCase().includes('proxy') ||
+    /\b(?:proxy|407|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|ERR_PROXY|ECONNREFUSED.*proxy|tunneling socket)\b|代理/i.test(combined)
+  ) {
+    return 'proxy-error';
+  }
+  return 'generic';
+}
+
 export function createStageBLoginCard(React: WorkbenchReact) {
   const h = React.createElement;
 
@@ -292,8 +315,12 @@ export function createStageBLoginCard(React: WorkbenchReact) {
         }, msg('Jenkins 格式：用户名:API Token')));
     };
 
-    const renderFocusRow = ({ item, isPublic, isBrowserAuth, evaluation, isExpanded, showForm }: EvaluatedRow) =>
-      h('div', {
+    const renderFocusRow = ({ item, isPublic, isBrowserAuth, evaluation, isExpanded, showForm }: EvaluatedRow) => {
+      const reach = state.reachabilityMap[item.sourceInstanceId];
+      const unreachableGuidance = evaluation.kind === 'unreachable'
+        ? classifyUnreachableGuidance(evaluation, reach?.reason, reach?.statusCode)
+        : 'generic';
+      return h('div', {
         key: item.sourceInstanceId,
         className: 'wn-stageb-row',
         role: 'listitem',
@@ -303,7 +330,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
           h('div', { className: 'wn-stageb-source-meta' },
             h('strong', { className: 'wn-stageb-source-name' }, item.label),
             evaluation.kind === 'unreachable' && (
-              evaluation.isTlsUntrustedCa
+              unreachableGuidance === 'tls-untrusted-ca'
                 ? h('div', {
                     className: 'wn-tls-meta',
                     'data-diagnostic-kind': 'tls-untrusted-ca'
@@ -313,19 +340,35 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                       h('summary', { 'data-tls-ca-help-toggle': item.sourceInstanceId }, msg('如何信任')),
                       h('p', { className: 'wn-tls-help-body' },
                         msg('在系统根证书中信任企业 CA，或设置环境变量 NODE_EXTRA_CA_CERTS 指向企业根证书 PEM 文件后重启工作台。'))))
-                : h('small', {
-                    className: 'wn-stageb-sub warn',
-                    ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
-                  }, evaluation.endpointLabel)
+                : unreachableGuidance === 'proxy-error'
+                  ? h('div', {
+                      className: 'wn-tls-meta',
+                      'data-diagnostic-kind': 'proxy-error',
+                      'data-proxy-guidance': item.sourceInstanceId
+                    },
+                      h('small', { className: 'wn-stageb-sub warn' }, msg('检测到企业代理阻断或配置异常')),
+                      h('details', { className: 'wn-tls-help' },
+                        h('summary', { 'data-proxy-help-toggle': item.sourceInstanceId }, msg('如何排查代理')),
+                        h('p', { className: 'wn-tls-help-body' },
+                          msg('请检查环境变量 HTTPS_PROXY / HTTP_PROXY 与 NO_PROXY（建议将内网域名加入 NO_PROXY，避免内网请求被代理拦截），调整后重新检查连通状态。'))))
+                  : h('small', {
+                      className: 'wn-stageb-sub warn',
+                      ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
+                    }, evaluation.endpointLabel)
             )),
           evaluation.kind === 'unreachable'
             ? h('div', { className: 'wn-stageb-actions' },
-                evaluation.isTlsUntrustedCa
+                unreachableGuidance === 'tls-untrusted-ca'
                   ? h('span', {
                       className: 'wn-stageb-state warn',
                       'data-tls-ca-warning': item.sourceInstanceId
                     }, msg('证书未受信任'))
-                  : h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
+                  : unreachableGuidance === 'proxy-error'
+                    ? h('span', {
+                        className: 'wn-stageb-state warn',
+                        'data-proxy-warning': item.sourceInstanceId
+                      }, msg('代理阻断'))
+                    : h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
                 !isPublic && h('button', {
                   type: 'button',
                   className: 'wn-stageb-override',
@@ -375,6 +418,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                 : h('span', { className: 'wn-stageb-state ok' },
                     isPublic ? msg('免凭据') : msg('已连接'))),
         showForm && renderInlineCredentialForm(item, isBrowserAuth));
+    };
 
     const vi = state.viewerIdentity;
     const showIdentityPrompt = Boolean(vi && vi.candidates.length > 0 && !vi.matched);
@@ -416,7 +460,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
           initialLoading
             ? h('div', { className: 'wn-stageb-empty' }, msg('正在读取平台连接状态…'))
             : state.sourceRows.length === 0
-              ? h('div', { className: 'wn-stageb-empty' }, msg('当前未声明需要连接的平台数据源。'))
+              ? h('div', { className: 'wn-stageb-empty' }, tr('当前未声明需要连接的业务平台数据源。', 'No business platform data sources declared yet.'))
               : focusRows.map(renderFocusRow)),
 
       !initialLoading && collapsedReadyRows.length > 0 && h('details', {

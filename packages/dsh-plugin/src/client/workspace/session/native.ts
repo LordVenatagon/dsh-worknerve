@@ -1,4 +1,5 @@
 import { msg, term, tr, useLanguage } from '../i18n/locale.ts';
+import type { ProposalEnvelope } from '@worknerve/contracts/adapter-sdk';
 import type {
   BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress,
   NextGenFieldProvenance, NextGenHostArtifact, NextGenWorkspaceSnapshot
@@ -40,9 +41,141 @@ export type NativeSessionSummary = Readonly<{
   status?: string;
 }>;
 
+export type CredentialPromptField = {
+  key?: string;
+  name?: string;
+  label: string;
+  kind?: 'text' | 'secret' | 'url' | 'otp';
+  type?: 'text' | 'password' | 'url' | 'tel' | 'number';
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: string;
+  maxLength?: number;
+};
+
+export type CredentialPrompt = {
+  requestId?: string;
+  promptId?: string;
+  sourceInstanceId?: string;
+  label?: string;
+  pluginId?: string;
+  authMode?: string;
+  authType?: string;
+  authChannel?: string;
+  allowedHosts?: string[];
+  reason?: string;
+  isCandidateProbe?: boolean;
+  originHost?: string;
+  platformHint?: string;
+  placeholder?: string;
+  fields?: readonly CredentialPromptField[];
+  allowBrowserFallback?: boolean;
+  browserLoginUrl?: string;
+  otpLength?: number;
+  expiresAt?: string;
+  expiresInSeconds?: number;
+  qrDataUrl?: string;
+  qrImageUrl?: string;
+  qrSvg?: string;
+  qrCode?: string;
+  qrInstruction?: string;
+};
+
+export type NormalizedCredField = Readonly<{
+  key: string;
+  label: string;
+  kind: 'text' | 'secret' | 'url' | 'otp';
+  placeholder: string;
+  required: boolean;
+  defaultValue: string;
+  maxLength?: number;
+}>;
+
+export type ResolvedCredentialPromptSchema = Readonly<{
+  isCandidateCred: boolean;
+  effectiveAuthMode: string;
+  dockMode: 'form' | 'otp' | 'qr' | 'browser';
+  hasBrowserAction: boolean;
+  credHost: string;
+  credTargetTitle: string;
+  conciseCredHeading: string;
+  credHostChip: string;
+  fields: readonly NormalizedCredField[];
+}>;
+
+export type DockAuthCardRenderProps = Readonly<{
+  prompt: CredentialPrompt;
+  schema: ResolvedCredentialPromptSchema;
+  fieldValues: Readonly<Record<string, string>>;
+  revealed: boolean;
+  busy: boolean;
+  error: string | null;
+  onFieldChange: (key: string, value: string) => void;
+  onToggleReveal: () => void;
+  onSubmit: (overrideValues?: Readonly<Record<string, string>>) => void;
+  onCancel: () => void;
+  onBrowserLogin: () => void;
+  onRefreshQr: () => void;
+  registerFieldRef: (key: string, el: HTMLInputElement | null) => void;
+  browserBtnRef: { current: HTMLButtonElement | null };
+  baseStyles?: string;
+}>;
+
+export type PublishGatePayload = Readonly<{
+  mode?: 'create-and-push' | 'branch-and-mr' | 'direct-push' | string;
+  repoDir?: string;
+  remoteUrl?: string;
+  projectPath?: string;
+  host?: string;
+  targetHost?: string;
+  repo?: string;
+  branchName?: string;
+  targetBranch?: string;
+  version?: string;
+  files?: readonly (string | Readonly<{ path: string; status?: string; added?: number; removed?: number }>)[];
+  changedFiles?: readonly (string | Readonly<{ path: string; status?: string; added?: number; removed?: number }>)[];
+  diffSummary?: Readonly<{ filesChanged?: number; added?: number; removed?: number }>;
+  filesChanged?: number;
+  added?: number;
+  removed?: number;
+  secretScanPassed?: boolean;
+  zeroSecretVerified?: boolean;
+  validationSummary?: Readonly<{
+    passed?: boolean;
+    passedCases?: number;
+    totalCases?: number;
+    summary?: string;
+  }> | null;
+  validationReport?: Readonly<{
+    passed?: boolean;
+    passedCases?: number;
+    totalCases?: number;
+    summary?: string;
+  }> | null;
+  reversibilityNote?: string;
+  reversibility?: string;
+  isDirectMainPush?: boolean;
+  directMainPush?: boolean;
+  manifestDigest?: string;
+  digest?: string;
+}>;
+
+export type PublishGateProposal = ProposalEnvelope<PublishGatePayload>;
+
+export type DockPublishGateCardRenderProps = Readonly<{
+  proposal: PublishGateProposal;
+  busy: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+  baseStyles?: string;
+}>;
+
 export type CreateNativeUIOptions = Readonly<{
   subscribeEnterpriseEvents?: (listener: (ev: { type: string; data?: string }) => void) => () => void;
   skipDefaultBusinessBriefSlot?: boolean;
+  renderDockAuthCard?: (props: DockAuthCardRenderProps) => any;
+  renderDockPublishGateCard?: (props: DockPublishGateCardRenderProps) => any;
 }>;
 
 function inlineNativeIcon(h: WorkbenchReact['createElement'], kind: 'link' | 'chevron-up' | 'chevron-down', size = 16) {
@@ -119,7 +252,7 @@ const WORKSHOP_WORKFLOW_STEPS: ReadonlyArray<{
 }> = [
   { stage: 'S0_DISCOVER', stepNumber: 1, label: '发现与选择平台' },
   { stage: 'S1_PROBE', stepNumber: 2, label: '探测平台字段' },
-  { stage: 'S2_AUTHOR', stepNumber: 3, label: '编排 Adapter 配置' },
+  { stage: 'S2_AUTHOR', stepNumber: 3, label: '配置数据源映射' },
   { stage: 'S3_DRY_RUN', stepNumber: 4, label: '试跑预览验证' },
   { stage: 'S4_APPROVE', stepNumber: 5, label: '人工审批热安装' },
   { stage: 'S5_MEMBER_VERIFY', stepNumber: 6, label: '成员登录点亮地图' }
@@ -173,7 +306,7 @@ function defaultChoicesForWorkflow(wf: WorkshopWorkflowState): readonly Workshop
       {
         id: 'check-progress',
         label: '查看当前进度',
-        prompt: '查看当前 Adapter 初始化进度与可选平台。'
+        prompt: '查看当前数据源接入进度与可选业务平台。'
       }
     ];
   }
@@ -187,7 +320,7 @@ function defaultChoicesForWorkflow(wf: WorkshopWorkflowState): readonly Workshop
       {
         id: 'adjust-adapter',
         label: '调整平台配置',
-        prompt: '我想回到编排阶段调整已配置的企业数据源或映射规则。'
+        prompt: '我想回到配置阶段调整已配置的业务平台数据源或映射规则。'
       }
     ];
   }
@@ -195,13 +328,13 @@ function defaultChoicesForWorkflow(wf: WorkshopWorkflowState): readonly Workshop
     {
       id: 'resume-init',
       label: '继续上次进度',
-      prompt: '请根据当前工作流检查点继续 Adapter 初始化下一步，并给出编号选项。',
+      prompt: '请根据当前工作流检查点继续数据源接入下一步，并给出编号选项。',
       recommended: true
     },
     {
       id: 'step-back',
       label: '回到上一步',
-      prompt: '请回到上一步重新核对并调整当前 Adapter 配置。'
+      prompt: '请回到上一步重新核对并调整当前数据源配置。'
     }
   ];
 }
@@ -323,6 +456,8 @@ function findWorkshopBriefSectionToggle(): HTMLElement | undefined {
     }
     const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     return (
+      text === '数据源接入引导' ||
+      text === 'Data source setup guide' ||
       text === 'Adapter 初始化引导' ||
       text === 'Adapter setup guide' ||
       text === '需求简要' ||
@@ -2355,7 +2490,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       h('div', { className: 'wn-brief-head between' },
         h('strong', { className: 'wn-brief-title' },
           tr(`步骤 ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`, `Step ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`))),
-      h('ol', { className: 'wn-wf-steps', 'aria-label': msg('Adapter 初始化引导') },
+      h('ol', { className: 'wn-wf-steps', 'aria-label': msg('数据源接入引导') },
         steps.map(step =>
           h('li', {
             key: step.stage,
@@ -2413,47 +2548,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         }, msg('重新开始'))));
   }
 
-  type CredentialPromptField = {
-    key?: string;
-    name?: string;
-    label: string;
-    kind?: 'text' | 'secret' | 'url';
-    type?: 'text' | 'password' | 'url';
-    placeholder?: string;
-    required?: boolean;
-    defaultValue?: string;
-  };
-
-  type CredentialPrompt = {
-    requestId?: string;
-    promptId?: string;
-    sourceInstanceId?: string;
-    label?: string;
-    pluginId?: string;
-    authMode?: string;
-    authType?: string;
-    authChannel?: string;
-    allowedHosts?: string[];
-    reason?: string;
-    isCandidateProbe?: boolean;
-    originHost?: string;
-    platformHint?: string;
-    placeholder?: string;
-    fields?: readonly CredentialPromptField[];
-    allowBrowserFallback?: boolean;
-    browserLoginUrl?: string;
-  };
-
   type CredPrompt = CredentialPrompt;
-
-  type NormalizedCredField = Readonly<{
-    key: string;
-    label: string;
-    kind: 'text' | 'secret' | 'url';
-    placeholder: string;
-    required: boolean;
-    defaultValue: string;
-  }>;
 
   const platformNameByHint: Record<string, string> = {
     gitlab: 'GitLab',
@@ -2463,13 +2558,27 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
     ical: 'iCal'
   };
 
-  function resolveCredentialPromptSchema(prompt: CredentialPrompt) {
+  function resolveCredentialPromptSchema(prompt: CredentialPrompt): ResolvedCredentialPromptSchema {
     const isCandidateCred = prompt.isCandidateProbe === true;
     const effectiveAuthMode = (prompt.authMode || prompt.authType || '').trim().toLowerCase();
-    const isBrowserSessionMode = effectiveAuthMode === 'browser-session';
+    const isQrMode =
+      effectiveAuthMode === 'qr' ||
+      effectiveAuthMode === 'qr-login' ||
+      effectiveAuthMode === 'qrcode' ||
+      Boolean(prompt.qrDataUrl || prompt.qrImageUrl || prompt.qrSvg || prompt.qrCode);
+    const isOtpMode =
+      !isQrMode &&
+      (effectiveAuthMode === 'otp' ||
+        effectiveAuthMode === '2fa' ||
+        effectiveAuthMode === 'mfa' ||
+        effectiveAuthMode === 'totp' ||
+        (Array.isArray(prompt.fields) && prompt.fields.length === 1 && prompt.fields[0]?.kind === 'otp'));
+    const isBrowserSessionMode = !isQrMode && !isOtpMode && effectiveAuthMode === 'browser-session';
     const hasBrowserAction =
       isBrowserSessionMode ||
-      prompt.allowBrowserFallback === true ||
+      isQrMode ||
+      isOtpMode ||
+      prompt.allowBrowserFallback !== false ||
       Boolean(typeof prompt.browserLoginUrl === 'string' && prompt.browserLoginUrl.trim());
 
     const rawCredLabel = (prompt.label || '').trim();
@@ -2481,16 +2590,41 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       (rawCredLabel && rawCredLabel !== credHost ? rawCredLabel : (hintPlatformName || rawCredLabel)) ||
       credHost ||
       prompt.sourceInstanceId ||
-      tr('目标平台', 'Target platform');
-    const conciseCredHeading = /(?:凭据|Token|PAT|Cookie|credential|登录)/i.test(credTargetTitle)
-      ? credTargetTitle
-      : `${credTargetTitle} ${tr('只读凭据', 'read-only credential')}`;
+      tr('目标业务平台', 'Target platform');
+    const conciseCredHeading = isOtpMode
+      ? `${credTargetTitle} ${tr('二次验证', '2FA verification')}`
+      : isQrMode
+        ? `${credTargetTitle} ${tr('扫码登录', 'QR sign-in')}`
+        : /(?:凭据|Token|PAT|Cookie|credential|登录)/i.test(credTargetTitle)
+          ? credTargetTitle
+          : `${credTargetTitle} ${tr('只读凭据', 'read-only credential')}`;
     const credHostChip = isCandidateCred
       ? credHost
       : (prompt.allowedHosts ?? []).filter(Boolean).join(', ');
 
     let fields: NormalizedCredField[] | null = null;
-    if (Array.isArray(prompt.fields)) {
+    if (isQrMode) {
+      fields = [];
+    } else if (isOtpMode) {
+      const otpLen = typeof prompt.otpLength === 'number' && Number.isFinite(prompt.otpLength) && prompt.otpLength > 0
+        ? Math.min(12, Math.max(4, Math.floor(prompt.otpLength)))
+        : 6;
+      const firstRaw = Array.isArray(prompt.fields) ? prompt.fields[0] : undefined;
+      fields = [
+        {
+          key: String(firstRaw?.key ?? firstRaw?.name ?? 'otp').trim() || 'otp',
+          label: String(firstRaw?.label ?? tr('一次性验证码', 'Verification code')).trim() || tr('一次性验证码', 'Verification code'),
+          kind: 'otp',
+          placeholder:
+            (typeof firstRaw?.placeholder === 'string' && firstRaw.placeholder.trim()) ||
+            prompt.placeholder ||
+            tr(`输入 ${otpLen} 位验证码`, `Enter ${otpLen}-digit code`),
+          required: true,
+          defaultValue: '',
+          maxLength: firstRaw?.maxLength ?? otpLen
+        }
+      ];
+    } else if (Array.isArray(prompt.fields)) {
       const seenKeys = new Set<string>();
       const normalized: NormalizedCredField[] = [];
       for (let i = 0; i < prompt.fields.length; i += 1) {
@@ -2501,8 +2635,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         const key = seenKeys.has(baseKey) ? `${baseKey}_${i + 1}` : baseKey;
         seenKeys.add(key);
         const label = String(raw.label ?? baseKey).trim() || key;
-        let kind: 'text' | 'secret' | 'url';
-        if (raw.kind === 'secret' || raw.type === 'password') {
+        let kind: 'text' | 'secret' | 'url' | 'otp';
+        if (raw.kind === 'otp') {
+          kind = 'otp';
+        } else if (raw.kind === 'secret' || raw.type === 'password') {
           kind = 'secret';
         } else if (raw.kind === 'url' || raw.type === 'url') {
           kind = 'url';
@@ -2525,8 +2661,16 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
             : label;
         const required = raw.required !== false;
         const defaultValue =
-          kind === 'secret' ? '' : typeof raw.defaultValue === 'string' ? raw.defaultValue : '';
-        normalized.push({ key, label, kind, placeholder, required, defaultValue });
+          kind === 'secret' || kind === 'otp' ? '' : typeof raw.defaultValue === 'string' ? raw.defaultValue : '';
+        normalized.push({
+          key,
+          label,
+          kind,
+          placeholder,
+          required,
+          defaultValue,
+          ...(typeof raw.maxLength === 'number' ? { maxLength: raw.maxLength } : {})
+        });
       }
       if (normalized.length > 0 || (prompt.fields.length === 0 && hasBrowserAction)) {
         fields = normalized;
@@ -2599,9 +2743,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       }
     }
 
+    const dockMode: 'form' | 'otp' | 'qr' | 'browser' = isQrMode
+      ? 'qr'
+      : isOtpMode
+        ? 'otp'
+        : fields.length === 0
+          ? 'browser'
+          : 'form';
+
     return {
       isCandidateCred,
       effectiveAuthMode,
+      dockMode,
       hasBrowserAction,
       credHost,
       credTargetTitle,
@@ -2652,6 +2805,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
   type ApprovalPrompt = {
     type?: 'approval-request';
     approvalId: string;
+    subject?: string;
     packageId: string;
     packageVersion: string;
     digest: string;
@@ -2783,7 +2937,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       h('span', {
         className: 'wn-wf-bar',
         role: 'region',
-        'aria-label': msg('Adapter 初始化引导'),
+        'aria-label': msg('数据源接入引导'),
         'data-workshop-workflow-bar': activeWorkflow.stage
       },
         h('button', {
@@ -2791,7 +2945,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           className: 'wn-wf-status-pill',
           'data-workshop-workflow-stage': activeWorkflow.stage,
           'data-workshop-status-pill': activeWorkflow.stage,
-          title: tr('查看 Adapter 初始化进度与下一步操作', 'Open Adapter setup checklist & next actions'),
+          title: tr('查看数据源接入进度与下一步操作', 'Open data source setup checklist & next actions'),
           onClick: () => openOrFocusWorkshopBriefDrawer(wfWorkspaceId, primaryStarterChip)
         },
           h('span', { className: 'wn-wf-pill-text' },
@@ -2852,7 +3006,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
     return h('span', {
       className: 'wn-native wn-draft-bar',
       role: 'region',
-      'aria-label': msg('Adapter 初始化引导'),
+      'aria-label': msg('数据源接入引导'),
       'data-workshop-draft-bar': activeWorkflow.stage
     },
       h('style', null, styles),
@@ -2901,18 +3055,25 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
     const useChatHook = typeof props?.useChat === 'function' ? props.useChat : useNoopChat;
 
     const [enabled, setEnabled] = React.useState(false);
+    const [localOwnerSubject, setLocalOwnerSubject] = React.useState('');
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
     const [credFieldValues, setCredFieldValues] = React.useState<Record<string, string>>({});
     const [credRevealed, setCredRevealed] = React.useState(false);
     const [credBusy, setCredBusy] = React.useState(false);
     const [credError, setCredError] = React.useState<string | null>(null);
+    const [publishGateProposal, setPublishGateProposal] = React.useState<PublishGateProposal | null>(null);
+    const [publishGateBusy, setPublishGateBusy] = React.useState(false);
+    const [publishGateError, setPublishGateError] = React.useState<string | null>(null);
     const [approvalPrompt, setApprovalPrompt] = React.useState<ApprovalPrompt | null>(null);
     const [approvalBusy, setApprovalBusy] = React.useState(false);
-    const [approverName, setApproverName] = React.useState('');
     const [shaExpanded, setShaExpanded] = React.useState(false);
     const credFieldRefs = React.useRef<Record<string, HTMLInputElement | null>>({});
     const credMountedInputsRef = React.useRef<Set<HTMLInputElement>>(new Set());
     const credBrowserBtnRef = React.useRef<HTMLButtonElement | null>(null);
+    const approvalAcceptBtnRef = React.useRef<HTMLButtonElement | null>(null);
+    const approvalRejectBtnRef = React.useRef<HTMLButtonElement | null>(null);
+    const approvalCloseBtnRef = React.useRef<HTMLButtonElement | null>(null);
+    const approvalShaBtnRef = React.useRef<HTMLButtonElement | null>(null);
 
     const wipeInputEl = (el: HTMLInputElement | null | undefined) => {
       if (!el) return;
@@ -2963,7 +3124,15 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         controller = new AbortController();
         void fetch(base + '/viewer', { cache: 'no-store', signal: controller.signal })
           .then(r => (r.ok ? r.json() : undefined))
-          .then(r => setEnabled(r?.viewer?.nativeSession === true))
+          .then(r => {
+            setEnabled(r?.viewer?.nativeSession === true);
+            const owner = typeof r?.viewer?.subject === 'string' && r.viewer.subject.trim()
+              ? r.viewer.subject.trim()
+              : typeof r?.viewer?.personId === 'string' && r.viewer.personId.trim()
+                ? r.viewer.personId.trim()
+                : '';
+            if (owner) setLocalOwnerSubject(owner);
+          })
           .catch(() => {});
       };
       probe();
@@ -2991,7 +3160,6 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         (nextStage === 'S0_DISCOVER' || nextStage === 'S1_PROBE' || nextStage === 'S2_AUTHOR')
       ) {
         setApprovalPrompt(null);
-        setApproverName('');
         setShaExpanded(false);
       }
     }, [activeWorkflow?.stage, approvalPrompt]);
@@ -3069,6 +3237,24 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           return prev;
         });
       };
+      const openPublishGate = (raw: any) => {
+        const candidate = raw?.proposal && typeof raw.proposal === 'object' ? raw.proposal : raw;
+        if (!candidate || typeof candidate !== 'object' || candidate.kind !== 'publish-gate' || typeof candidate.proposalId !== 'string' || !candidate.proposalId) {
+          return;
+        }
+        setPublishGateBusy(false);
+        setPublishGateError(null);
+        setPublishGateProposal(candidate as PublishGateProposal);
+      };
+      const closePublishGateIfMatches = (payload?: { proposalId?: string; decision?: string } | null) => {
+        setPublishGateProposal(prev => {
+          if (prev && (payload?.decision === 'superseded' || !payload?.proposalId || prev.proposalId === payload.proposalId)) {
+            setPublishGateError(null);
+            return null;
+          }
+          return prev;
+        });
+      };
       const openApproval = (payload: ApprovalPrompt) => {
         if (!payload?.approvalId) return;
         setApprovalBusy(false);
@@ -3081,7 +3267,6 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
             prev &&
             (payload?.decision === 'superseded' || !payload?.approvalId || prev.approvalId === payload.approvalId)
           ) {
-            setApproverName('');
             setShaExpanded(false);
             return null;
           }
@@ -3095,6 +3280,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       es.addEventListener('credential-resolved', (ev: any) => {
         try { closeCredIfMatches(JSON.parse(ev.data)); } catch { /* ignore */ }
       });
+      es.addEventListener('publish-gate', (ev: any) => {
+        try { openPublishGate(JSON.parse(ev.data)); } catch { /* ignore */ }
+      });
+      es.addEventListener('publish-gate-request', (ev: any) => {
+        try { openPublishGate(JSON.parse(ev.data)); } catch { /* ignore */ }
+      });
+      es.addEventListener('proposal-request', (ev: any) => {
+        try { openPublishGate(JSON.parse(ev.data)); } catch { /* ignore */ }
+      });
+      es.addEventListener('publish-gate-resolved', (ev: any) => {
+        try { closePublishGateIfMatches(JSON.parse(ev.data)); } catch { /* ignore */ }
+      });
       es.addEventListener('approval-request', (ev: any) => {
         try { openApproval(JSON.parse(ev.data) as ApprovalPrompt); } catch { /* ignore */ }
       });
@@ -3106,12 +3303,48 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           const payload = JSON.parse(ev.data);
           if (payload?.type === 'credential-request') openCred(payload as CredPrompt);
           else if (payload?.type === 'credential-resolved') closeCredIfMatches(payload);
+          else if (payload?.type === 'publish-gate' || payload?.type === 'publish-gate-request' || payload?.kind === 'publish-gate') openPublishGate(payload);
+          else if (payload?.type === 'publish-gate-resolved') closePublishGateIfMatches(payload);
           else if (payload?.type === 'approval-request') openApproval(payload as ApprovalPrompt);
           else if (payload?.type === 'approval-resolved') closeApprovalIfMatches(payload as ApprovalResolvedPayload);
         } catch { /* ignore */ }
       };
       return () => es.close();
     }, [shouldListenPromptSse]);
+
+    async function submitPublishGate(approved: boolean) {
+      if (!publishGateProposal || publishGateBusy) return;
+      const active = publishGateProposal;
+      setPublishGateBusy(true);
+      setPublishGateError(null);
+      try {
+        const res = await fetch('/__worknerve_enterprise/publish/confirm', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1', 'X-WorkNerve-Control': '1' },
+          body: JSON.stringify({
+            proposalId: active.proposalId,
+            approved,
+            payloadHash: active.payloadHash
+          })
+        });
+        if (res.ok || !approved) {
+          setPublishGateProposal(null);
+          setPublishGateError(null);
+        } else {
+          const data = await res.json().catch(() => null);
+          setPublishGateError(String(data?.error?.message || data?.error || tr('发布确认失败，请核对权限或重新发起。', 'Publish confirmation failed. Please verify access and retry.')));
+        }
+      } catch {
+        if (!approved) {
+          setPublishGateProposal(null);
+        } else {
+          setPublishGateError(tr('无法连接本机发布服务，请重试。', 'Local publish service unavailable. Please retry.'));
+        }
+      } finally {
+        setPublishGateBusy(false);
+      }
+    }
 
     async function submitInlineApproval(approved: boolean) {
       if (!approvalPrompt || approvalBusy) return;
@@ -3123,13 +3356,11 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
           body: JSON.stringify({
             approvalId: approvalPrompt.approvalId,
-            approved,
-            ...(approverName.trim() ? { approvedBy: approverName.trim() } : {})
+            approved
           })
         });
         if (res.ok || !approved) {
           setApprovalPrompt(null);
-          setApproverName('');
           setShaExpanded(false);
         }
       } finally {
@@ -3210,10 +3441,42 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       }
     }
 
-    async function submitInlineCred() {
+    async function refreshInlineQr() {
+      if (!credPrompt || credBusy) return;
+      const active = credPrompt;
+      setCredBusy(true);
+      setCredError(null);
+      try {
+        const resolvedId = active.promptId ?? active.requestId;
+        const res = await fetch('/__worknerve_enterprise/owner/credential-refresh-qr', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
+          body: JSON.stringify({
+            ...(resolvedId ? { requestId: resolvedId, promptId: resolvedId } : {}),
+            ...(active.sourceInstanceId ? { sourceInstanceId: active.sourceInstanceId } : {}),
+            ...(active.originHost ? { originHost: active.originHost } : {})
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && typeof data === 'object') {
+          const nextPrompt = (data.prompt && typeof data.prompt === 'object' ? data.prompt : data) as Partial<CredPrompt>;
+          setCredPrompt(prev => prev ? { ...prev, ...nextPrompt } : prev);
+        } else {
+          setCredError(tr('刷新二维码失败，可重试或改用受控浏览器登录。', 'Could not refresh QR code. Retry or use controlled browser login.'));
+        }
+      } catch {
+        setCredError(tr('刷新二维码失败，可重试或改用受控浏览器登录。', 'Could not refresh QR code. Retry or use controlled browser login.'));
+      } finally {
+        setCredBusy(false);
+      }
+    }
+
+    async function submitInlineCred(overrideValues?: Readonly<Record<string, string>>) {
       if (!credPrompt || credBusy) return;
       const active = credPrompt;
       const schema = resolveCredentialPromptSchema(active);
+      const effectiveValues = overrideValues ?? credFieldValues;
       if (schema.fields.length === 0) {
         if (schema.hasBrowserAction) {
           await invokeInlineBrowserLogin();
@@ -3221,19 +3484,23 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         return;
       }
       const allRequiredFilled =
-        schema.fields.every(f => !f.required || (credFieldValues[f.key] ?? '').trim().length > 0) &&
-        schema.fields.some(f => (credFieldValues[f.key] ?? '').trim().length > 0);
+        schema.fields.every(f => !f.required || (effectiveValues[f.key] ?? '').trim().length > 0) &&
+        schema.fields.some(f => (effectiveValues[f.key] ?? '').trim().length > 0);
       if (!allRequiredFilled) return;
 
       const { cleanFields, derivedSecretValue } = deriveCredentialSubmission(
         schema.effectiveAuthMode,
         schema.fields,
-        credFieldValues
+        effectiveValues
       );
       if (!derivedSecretValue) return;
 
       const rawMode = (active.authMode || active.authType || '').trim();
-      const wireAuthMode = rawMode.toLowerCase() === 'username-password' ? 'basic' : rawMode;
+      const wireAuthMode = schema.dockMode === 'otp'
+        ? 'otp'
+        : rawMode.toLowerCase() === 'username-password'
+          ? 'basic'
+          : rawMode;
 
       setCredBusy(true);
       setCredError(null);
@@ -3272,7 +3539,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
             res = await postProbeCred({ ...reqPayload, authMode: 'token' });
           }
           if (res.ok) {
-            const targetName = active.label || originHost || tr('目标平台', 'Target platform');
+            const targetName = active.label || originHost || tr('目标业务平台', 'Target platform');
             clearCredSessionState();
             const resumePrompt = tr(
               `已完成 ${targetName} 只读凭据安全录入，请立即只读探测可用项目与字段。`,
@@ -3291,6 +3558,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           return;
         }
         const isCookie = schema.effectiveAuthMode === 'browser-session';
+        const isOtp = schema.dockMode === 'otp';
         const res = await fetch('/__worknerve_enterprise/owner/credential', {
           method: 'POST',
           credentials: 'same-origin',
@@ -3305,15 +3573,25 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
                   secretValue: derivedSecretValue,
                   requestId: active.requestId
                 }
-              : {
-                  sourceInstanceId: active.sourceInstanceId,
-                  mode: 'token',
-                  secret: derivedSecretValue,
-                  ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
-                  fields: cleanFields,
-                  secretValue: derivedSecretValue,
-                  requestId: active.requestId
-                }
+              : isOtp
+                ? {
+                    sourceInstanceId: active.sourceInstanceId,
+                    mode: 'otp',
+                    otp: derivedSecretValue,
+                    secret: derivedSecretValue,
+                    fields: cleanFields,
+                    secretValue: derivedSecretValue,
+                    requestId: active.requestId
+                  }
+                : {
+                    sourceInstanceId: active.sourceInstanceId,
+                    mode: 'token',
+                    secret: derivedSecretValue,
+                    ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
+                    fields: cleanFields,
+                    secretValue: derivedSecretValue,
+                    requestId: active.requestId
+                  }
           )
         });
         if (res.ok) {
@@ -3436,6 +3714,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
 
     const canShowTurnChoices = Boolean(
       !credPrompt &&
+      !publishGateProposal &&
       !approvalPrompt &&
       turnClosed &&
       !sessionRunning &&
@@ -3455,10 +3734,50 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       h('path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }));
 
     // -------------------------------------------------------------------------
-    // Priority 1 · Schema-Driven Inline Docked Masked Credential Strip
+    // Priority 1 · In-Place Zero-Echo Dock Auth Card (Form / OTP / QR / Browser)
+    // Enforces Single-Human-Interaction-Per-Step (never stacked with Publish Gate)
     // -------------------------------------------------------------------------
     if (credPrompt) {
       const schema = resolveCredentialPromptSchema(credPrompt);
+      const registerFieldRef = (fieldKey: string, el: HTMLInputElement | null) => {
+        const prev = credFieldRefs.current[fieldKey];
+        if (el) {
+          if (prev && prev !== el) {
+            wipeInputEl(prev);
+            credMountedInputsRef.current.delete(prev);
+          }
+          credFieldRefs.current[fieldKey] = el;
+          credMountedInputsRef.current.add(el);
+        } else {
+          wipeInputEl(prev);
+          if (prev) credMountedInputsRef.current.delete(prev);
+          delete credFieldRefs.current[fieldKey];
+        }
+      };
+      const updateFieldValue = (fieldKey: string, rawNext: unknown) => {
+        const nextVal = typeof rawNext === 'string' ? rawNext : String(rawNext ?? '');
+        setCredFieldValues(prev => (prev[fieldKey] === nextVal ? prev : { ...prev, [fieldKey]: nextVal }));
+        if (credError) setCredError(null);
+      };
+      if (options?.renderDockAuthCard) {
+        return options.renderDockAuthCard({
+          prompt: credPrompt,
+          schema,
+          fieldValues: credFieldValues,
+          revealed: credRevealed,
+          busy: credBusy,
+          error: credError,
+          onFieldChange: updateFieldValue,
+          onToggleReveal: () => setCredRevealed(v => !v),
+          onSubmit: (overrideValues) => void submitInlineCred(overrideValues),
+          onCancel: () => void cancelInlineCred(),
+          onBrowserLogin: () => void invokeInlineBrowserLogin(),
+          onRefreshQr: () => void refreshInlineQr(),
+          registerFieldRef,
+          browserBtnRef: credBrowserBtnRef,
+          baseStyles: styles
+        });
+      }
       const {
         isCandidateCred,
         effectiveAuthMode,
@@ -3521,31 +3840,11 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         }
       };
 
-      const updateFieldValue = (fieldKey: string, rawNext: unknown) => {
-        const nextVal = typeof rawNext === 'string' ? rawNext : String(rawNext ?? '');
-        setCredFieldValues(prev => (prev[fieldKey] === nextVal ? prev : { ...prev, [fieldKey]: nextVal }));
-        if (credError) setCredError(null);
-      };
-
       const renderFieldInput = (f: NormalizedCredField, idx: number) => {
         const isPrimaryInput = idx === primaryInputIdx;
         return h('input', {
           key: f.key,
-          ref: (el: HTMLInputElement | null) => {
-            const prev = credFieldRefs.current[f.key];
-            if (el) {
-              if (prev && prev !== el) {
-                wipeInputEl(prev);
-                credMountedInputsRef.current.delete(prev);
-              }
-              credFieldRefs.current[f.key] = el;
-              credMountedInputsRef.current.add(el);
-            } else {
-              wipeInputEl(prev);
-              if (prev) credMountedInputsRef.current.delete(prev);
-              delete credFieldRefs.current[f.key];
-            }
-          },
+          ref: (el: HTMLInputElement | null) => registerFieldRef(f.key, el),
           type: resolveFieldInputType(f),
           autoComplete: 'off',
           spellCheck: false,
@@ -3721,7 +4020,21 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
     }
 
     // -------------------------------------------------------------------------
-    // Priority 2 · Inline Docked Human Approval Strip (non-blocking!)
+    // Priority 2 · 2-Second 4-Chunk Controlled Publish Gate UI (never stacked with Auth)
+    // -------------------------------------------------------------------------
+    if (publishGateProposal && options?.renderDockPublishGateCard) {
+      return options.renderDockPublishGateCard({
+        proposal: publishGateProposal,
+        busy: publishGateBusy,
+        error: publishGateError,
+        onConfirm: () => void submitPublishGate(true),
+        onCancel: () => void submitPublishGate(false),
+        baseStyles: styles
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Priority 3 · Inline Docked Human Approval Strip (Hardened: Read-Only Owner, Zero Bare-Enter)
     // -------------------------------------------------------------------------
     if (approvalPrompt) {
       const valReport = approvalPrompt.validationReport;
@@ -3743,6 +4056,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
             lim => typeof lim === 'string' && lim.trim().length > 0 && !/^No explicit Holdout cases supplied/i.test(lim.trim())
           )
         : [];
+      const ownerDisplay = (approvalPrompt.subject || '').trim() || localOwnerSubject || tr('当前本机成员', 'Current local owner');
       const shieldSvg = h('svg', { width: 13.5, height: 13.5, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
         h('path', { d: 'M8 1.75L13.25 3.7v4.15c0 3.25-2.18 5.52-5.25 6.4-3.07-.88-5.25-3.15-5.25-6.4V3.7L8 1.75Z' }),
         h('polyline', { points: '5.65 8.1 7.25 9.7 10.45 6.5' }));
@@ -3757,6 +4071,21 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
             e.preventDefault();
             e.stopPropagation();
             void submitInlineApproval(false);
+          } else if (e.key === 'Enter') {
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            const targetEl = e.target as HTMLElement | null;
+            const isExplicitAccept =
+              Boolean(approvalAcceptBtnRef.current) &&
+              targetEl === approvalAcceptBtnRef.current &&
+              (activeEl === null || activeEl === approvalAcceptBtnRef.current);
+            const isOtherButton =
+              targetEl === approvalRejectBtnRef.current ||
+              targetEl === approvalCloseBtnRef.current ||
+              targetEl === approvalShaBtnRef.current;
+            if (!isExplicitAccept && !isOtherButton) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }
         }
       },
@@ -3773,6 +4102,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
               title: valReport?.summary || undefined
             }, valPassed ? tr('✓ 验证通过', '✓ Verified') : tr('✕ 验证未通过', '✕ Validation failed')),
             cleanDigest && h('button', {
+              ref: approvalShaBtnRef,
               type: 'button',
               className: 'wn-approval-sha',
               title: `SHA-256: ${cleanDigest}`,
@@ -3780,6 +4110,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
               onClick: () => setShaExpanded(v => !v)
             }, shaExpanded ? `SHA-256: ${cleanDigest}` : `SHA-256 · ${shortDigest}`)),
           h('button', {
+            ref: approvalCloseBtnRef,
             type: 'button',
             className: 'wn-approval-close',
             'aria-label': msg('关闭'),
@@ -3792,23 +4123,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           h('div', { className: 'wn-approval-limits' },
             `${tr('限制说明', 'Limitations')}: ${meaningfulLimitations.join(' · ')}`),
         h('div', { className: 'wn-approval-actions' },
-          h('input', {
-            type: 'text',
-            value: approverName,
-            'aria-label': msg('审批人标识（可选，默认当前成员）'),
-            placeholder: tr('审批人（可选，默认当前成员）', 'Approver (optional, defaults to current user)'),
-            'data-inline-approval-approver': '',
-            className: 'wn-approval-input',
-            onChange: (e: any) => setApproverName(e.target.value),
-            onKeyDown: (e: any) => {
-              if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229 && !approvalBusy) {
-                e.preventDefault();
-                void submitInlineApproval(true);
-              }
-            }
-          }),
+          h('span', {
+            className: 'wn-approval-owner-chip',
+            'data-inline-approval-owner': ownerDisplay
+          }, tr(`确认人：${ownerDisplay}（本机已认证）`, `Confirmed by: ${ownerDisplay} (local verified)`)),
           h('div', { className: 'wn-approval-btns' },
             h('button', {
+              ref: approvalRejectBtnRef,
               type: 'button',
               className: 'wn-dock-ghost-btn',
               disabled: approvalBusy,
@@ -3816,10 +4137,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
               onClick: () => void submitInlineApproval(false)
             }, msg('拒绝')),
             h('button', {
+              ref: approvalAcceptBtnRef,
               type: 'button',
               className: 'wn-dock-primary-btn',
               disabled: approvalBusy,
               'data-inline-approval-accept': '',
+              onKeyDown: (e: any) => {
+                if (e.key === 'Enter' && typeof document !== 'undefined' && document.activeElement !== approvalAcceptBtnRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              },
               onClick: () => void submitInlineApproval(true)
             }, approvalBusy ? msg('处理中…') : tr('批准并安装', 'Approve & install')))));
     }
@@ -4078,7 +4406,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
     name: 'conversation.session.panel.section',
     id: 'worknerve-workshop-guide',
-    label: () => msg('Adapter 初始化引导'),
+    label: () => msg('数据源接入引导'),
     order: 48,
     inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
   }, WorkshopGuideSection));
@@ -4231,6 +4559,7 @@ body[data-ds-dark-theme] .wn-native,[data-theme="dark"] .wn-native,.dark .wn-nat
 .wn-native button.wn-approval-close:hover:not(:disabled) { background:var(--wn-dsh-hover); color:var(--wn-dsh-fg) }
 .wn-native .wn-approval-limits { font-size:11.5px; line-height:1.4; color:var(--wn-dsh-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .wn-native .wn-approval-actions { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap }
+.wn-native .wn-approval-owner-chip { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); color:var(--wn-dsh-muted); font-size:11.5px; font-weight:520; white-space:nowrap }
 .wn-native .wn-approval-input { flex:1 1 180px; min-width:0; height:32px; box-sizing:border-box; padding:0 10px; border-radius:8px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-input-bg); color:var(--wn-dsh-fg); font-family:var(--wn-dsh-font); font-size:12.5px; line-height:30px; outline:none; transition:border-color 120ms ease,box-shadow 120ms ease,background-color 120ms ease }
 .wn-native .wn-approval-input::placeholder { color:var(--wn-dsh-faint) }
 .wn-native .wn-approval-input:focus-visible { border-color:var(--wn-dsh-accent-ink); background:var(--wn-dsh-surface); box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }

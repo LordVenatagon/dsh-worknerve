@@ -2,14 +2,16 @@
 // Resolves `subject` explicitly per request (`resolveRequestSubject`) to eliminate
 // closure-global `activeSubject` races, and contains ZERO empty `catch {}` blocks.
 
-import { findForbiddenSecretPath, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type ProposalEnvelope, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
 import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
-import type {
-  CandidateProbeAuthMode,
-  CandidateProbeCredentialEntry,
-  createEnterpriseAssetLifecycle,
-  PullSourceKind
+import {
+  FORBIDDEN_APPROVER_RE,
+  type CandidateProbeAuthMode,
+  type CandidateProbeCredentialEntry,
+  type createEnterpriseAssetLifecycle,
+  type GitPullAuthOptions,
+  type PullSourceKind
 } from './asset-lifecycle.ts';
 import {
   admitOwner,
@@ -236,6 +238,47 @@ document.getElementById('btn-refresh').onclick=refreshAll;document.getElementByI
 </script></body></html>`;
 }
 
+export type PublishGateHttpPort = Readonly<{
+  proposePublish: (input: Readonly<{
+    subject: string;
+    authGeneration: number;
+    spaceId?: string;
+    sessionId?: string;
+    repoDir: string;
+    remoteUrl: string;
+    projectPath: string;
+    mode: 'create-and-push' | 'branch-and-mr';
+    branchName: string;
+    targetBranch: string;
+    version: string;
+    validationReport?: AdapterValidationReport;
+  }>) => Promise<
+    | Readonly<{ ok: true; proposal: ProposalEnvelope<any> }>
+    | Readonly<{ ok: false; status?: number; error: Readonly<{ code: string; message: string; file?: string }> }>
+  >;
+  confirmPublish: (input: Readonly<{
+    proposalId: string;
+    subject: string;
+    authGeneration: number;
+    confirmedByHuman: string;
+    payloadHash?: string;
+    token?: string;
+  }>) => Promise<
+    | Readonly<{ ok: true; remoteUrl: string; pullUrl: string; version: string; mrUrl?: string; confirmedBy?: string; manifestDigest?: string }>
+    | Readonly<{ ok: false; status?: number; error: Readonly<{ code: string; message: string }> }>
+  >;
+  cancelPublish?: (input: Readonly<{
+    proposalId: string;
+    subject: string;
+  }>) =>
+    | Readonly<{ ok: true; cancelled: true; proposalId: string }>
+    | Readonly<{ ok: false; status?: number; error: Readonly<{ code: string; message: string }> }>
+    | Promise<
+        | Readonly<{ ok: true; cancelled: true; proposalId: string }>
+        | Readonly<{ ok: false; status?: number; error: Readonly<{ code: string; message: string }> }>
+      >;
+}>;
+
 export type EnterpriseHttpRouterDeps = Readonly<{
   foundation: PersistentAdapterFoundation; businessContext: UnifiedBusinessContextService;
   lifecycle: ReturnType<typeof createEnterpriseAssetLifecycle>; syncRunner: ReturnType<typeof createEnterpriseSyncRunner>;
@@ -327,6 +370,8 @@ export type EnterpriseHttpRouterDeps = Readonly<{
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
   resolvePendingCredentialPrompt: (requestId: string | undefined, sourceInstanceId: string, outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => boolean;
+  publishGate?: PublishGateHttpPort;
+  getPublishGate?: () => PublishGateHttpPort | undefined;
   bridgeListeners: Set<(event: EnterpriseBridgeEvent) => void>; notifyBridge: (event: EnterpriseBridgeEvent) => void;
   logError: (context: string, err: unknown) => void;
 }>;
@@ -626,14 +671,28 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     const source = asNonEmptyString(body.source);
     const registry = asNonEmptyString(body.registry);
     const expectedDigest = asNonEmptyString(body.expectedDigest);
-    const approvedBy = asNonEmptyString(body.approvedBy);
+    const rawApprovedBy = asNonEmptyString(body.approvedBy);
+    if (rawApprovedBy && FORBIDDEN_APPROVER_RE.test(rawApprovedBy)) {
+      return sendJson(res, { ok: false, error: { code: 'forbidden', message: 'External human owner confirmation is required' } }, 403);
+    }
+    const rawGitAuth = asRecord(body.gitAuth);
+    const gitAuth: GitPullAuthOptions | undefined = rawGitAuth
+      ? Object.freeze({
+          ...(asNonEmptyString(rawGitAuth.token) ? { token: asNonEmptyString(rawGitAuth.token)! } : {}),
+          ...(asNonEmptyString(rawGitAuth.username) ? { username: asNonEmptyString(rawGitAuth.username)! } : {}),
+          ...(asNonEmptyString(rawGitAuth.password) ? { password: asNonEmptyString(rawGitAuth.password)! } : {}),
+          ...(asNonEmptyString(rawGitAuth.headerName) ? { headerName: asNonEmptyString(rawGitAuth.headerName)! } : {}),
+          ...(asNonEmptyString(rawGitAuth.headerValue) ? { headerValue: asNonEmptyString(rawGitAuth.headerValue)! } : {})
+        })
+      : undefined;
     const outcome = await deps.lifecycle.installFromSource({
       ...(source ? { source } : {}),
       ...(rawKind ? { kind: rawKind as PullSourceKind } : {}),
       ...(registry ? { registry } : {}),
+      ...(gitAuth ? { gitAuth } : {}),
       approve: body.approve === true,
       ...(expectedDigest ? { expectedDigest } : {}),
-      ...(approvedBy ? { approvedBy } : {}),
+      approvedBy: `owner:${subject}`,
       subject
     });
     if (!outcome.ok) {
@@ -753,7 +812,10 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     'browser-session',
     'custom-header',
     'username-password',
-    'multi-field'
+    'multi-field',
+    'form',
+    'otp',
+    'qr'
   ]);
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/probe-credential`, async (body, res, subject) => {
@@ -774,7 +836,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
           error: {
             code: 'invalid-data',
             message:
-              'authMode must be "token", "basic", "bearer", "browser-session", "custom-header", "username-password", or "multi-field"'
+              'authMode must be "token", "basic", "bearer", "browser-session", "custom-header", "username-password", "multi-field", "form", "otp", or "qr"'
           }
         },
         400
@@ -793,6 +855,19 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       }
       if (Object.keys(acc).length > 0) parsedFields = acc;
     }
+    const otpCode = asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code);
+    const qrToken = asNonEmptyString(body.qrToken) ?? asNonEmptyString(body.qrSessionId);
+    const formUser = asNonEmptyString(body.username);
+    const formPass = typeof body.password === 'string' && body.password.trim().length > 0 ? body.password.trim() : undefined;
+    if (formUser || formPass || otpCode || qrToken) {
+      parsedFields = {
+        ...(parsedFields ?? {}),
+        ...(formUser ? { username: formUser } : {}),
+        ...(formPass ? { password: formPass } : {}),
+        ...(otpCode ? { otpCode } : {}),
+        ...(qrToken ? { qrToken } : {})
+      };
+    }
     const secretValue =
       typeof body.secretValue === 'string'
         ? body.secretValue.trim()
@@ -802,7 +877,11 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
             ? body.token.trim()
             : typeof body.cookieHeader === 'string'
               ? body.cookieHeader.trim()
-              : '';
+              : otpCode ?? qrToken ?? (formUser && formPass ? `${formUser}:${formPass}` : '');
+    const normalizedAuthMode: CandidateProbeAuthMode | undefined =
+      rawAuthMode === 'form'
+        ? 'username-password'
+        : (rawAuthMode as CandidateProbeAuthMode | undefined);
     const expiresAt = asNonEmptyString(body.expiresAt);
     if (!originHost || (!secretValue && !parsedFields)) {
       return sendJson(
@@ -816,7 +895,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       originHost,
       ...(label ? { label } : {}),
       ...(platformHint ? { platformHint } : {}),
-      ...(rawAuthMode ? { authMode: rawAuthMode as CandidateProbeAuthMode } : {}),
+      ...(normalizedAuthMode ? { authMode: normalizedAuthMode } : {}),
       ...(secretValue ? { secretValue } : {}),
       ...(parsedFields ? { fields: parsedFields } : {}),
       ...(expiresAt ? { expiresAt } : {})
@@ -1056,7 +1135,17 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
   registerEnterprisePostRoute(`${enterpriseBasePath}/approve-package`, async (body, res, subject) => {
     const approvalId = asNonEmptyString(body.approvalId);
     const approved = body.approved !== false;
-    const approvedBy = asNonEmptyString(body.approvedBy) ?? `owner:${subject}`;
+    // R2-14 hardening: bind approvedBy strictly to authenticated local owner `subject`;
+    // NEVER trust free-text `approverName` from request body, and fail closed on spoofed agent identities.
+    const rawRequestedApprover = asNonEmptyString(body.approvedBy) ?? asNonEmptyString(body.approverName);
+    if (rawRequestedApprover && FORBIDDEN_APPROVER_RE.test(rawRequestedApprover)) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'forbidden', message: 'Authenticated local owner identity is required (agent self-approval forbidden)' } },
+        403
+      );
+    }
+    const approvedBy = `owner:${subject}`;
 
     if (approvalId && deps.pendingApprovalRequests.has(approvalId)) {
       const entry = deps.pendingApprovalRequests.get(approvalId)!;
@@ -1158,6 +1247,34 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       finalizeConnected(false);
       return sendJson(res, { ok: true, data: { subject, sourceInstanceId, method, stored: true } }, 200);
     };
+    if (method === 'form' || method === 'otp' || method === 'qr') {
+      const fieldsRec = asRecord(body.fields);
+      const formUser = asNonEmptyString(body.username) ?? asNonEmptyString(fieldsRec?.username);
+      const formPass = asNonEmptyString(body.password) ?? asNonEmptyString(fieldsRec?.password);
+      const otpCode = asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code) ?? asNonEmptyString(fieldsRec?.otpCode);
+      const cookieVal = asNonEmptyString(body.cookieHeader) ?? asNonEmptyString(body.cookie) ?? asNonEmptyString(body.qrToken);
+      const inst = deps.topologyBySource.get(sourceInstanceId);
+      if ((method === 'qr' || inst?.authMode === 'browser-session') && cookieVal) {
+        const result = await deps.handleOperatorCommand('set-cookie', {
+          subject,
+          sourceInstanceId,
+          cookieHeader: cookieVal,
+          expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+        });
+        if (result.ok) finalizeConnected(deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true }));
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      const composedSecret =
+        asNonEmptyString(body.secret) ??
+        otpCode ??
+        (formUser && formPass ? `${formUser}:${formPass}` : formPass ?? cookieVal);
+      if (!composedSecret) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Missing credential payload for method "${method}"` } }, 400);
+      }
+      const result = await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: composedSecret });
+      if (result.ok) finalizeConnected(deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true }));
+      return sendJson(res, result, result.ok ? 200 : 400);
+    }
     if (method === 'env') {
       const envVar = asNonEmptyString(body.envVar);
       if (!envVar || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envVar)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid envVar is required' } }, 400);
@@ -1242,14 +1359,127 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     }
   }));
 
+  // R2-14: Controlled Auto-Create/Push/MR Publish Gate (delegated via optional port;
+  // zero static import of workshop-plugin/* so lean runtime boundary holds).
+  registerOwnerPostRoute(`${enterpriseBasePath}/publish/propose`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) {
+      return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    }
+    const gate = deps.getPublishGate?.() ?? deps.publishGate;
+    if (!gate) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'workshop-inactive', message: 'Controlled publish gate requires active Workshop extension' } },
+        503
+      );
+    }
+    const repoDir = asNonEmptyString(body.repoDir);
+    const remoteUrl = asNonEmptyString(body.remoteUrl);
+    const projectPath = asNonEmptyString(body.projectPath);
+    const rawMode = asNonEmptyString(body.mode);
+    const branchName = asNonEmptyString(body.branchName);
+    const targetBranch = asNonEmptyString(body.targetBranch) ?? 'main';
+    const version = asNonEmptyString(body.version);
+    if (!repoDir || !remoteUrl || !projectPath || !branchName || !version || (rawMode !== 'create-and-push' && rawMode !== 'branch-and-mr')) {
+      return sendJson(
+        res,
+        {
+          ok: false,
+          error: {
+            code: 'invalid-data',
+            message: 'repoDir, remoteUrl, projectPath, mode ("create-and-push" | "branch-and-mr"), branchName, and version are required'
+          }
+        },
+        400
+      );
+    }
+    const outcome = await gate.proposePublish({
+      subject,
+      authGeneration: grant.generationNumber,
+      ...(asNonEmptyString(body.spaceId) ? { spaceId: asNonEmptyString(body.spaceId)! } : {}),
+      ...(asNonEmptyString(body.sessionId) ? { sessionId: asNonEmptyString(body.sessionId)! } : {}),
+      repoDir,
+      remoteUrl,
+      projectPath,
+      mode: rawMode,
+      branchName,
+      targetBranch,
+      version,
+      ...(asRecord(body.validationReport) ? { validationReport: body.validationReport as unknown as AdapterValidationReport } : {})
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status ?? 400);
+    }
+    sendJson(res, { ok: true, proposal: outcome.proposal }, 200);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/publish/confirm`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) {
+      return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    }
+    const gate = deps.getPublishGate?.() ?? deps.publishGate;
+    if (!gate) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'workshop-inactive', message: 'Controlled publish gate requires active Workshop extension' } },
+        503
+      );
+    }
+    const proposalId = asNonEmptyString(body.proposalId);
+    if (!proposalId) {
+      return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'proposalId is required' } }, 400);
+    }
+    // P0 #1: Explicit user rejection (`approved: false`) MUST cancel & invalidate
+    // the proposal with ZERO Git execution!
+    if (body.approved === false) {
+      if (typeof gate.cancelPublish === 'function') {
+        const cancelled = await gate.cancelPublish({ proposalId, subject });
+        if (!cancelled.ok) {
+          return sendJson(res, { ok: false, error: cancelled.error }, cancelled.status ?? 400);
+        }
+      }
+      return sendJson(res, { ok: true, cancelled: true, proposalId }, 200);
+    }
+    // Strictly bind confirmedByHuman from authenticated local owner `subject`;
+    // NEVER trust free-text approverName / confirmedByHuman from request body!
+    const rawSuppliedApprover = asNonEmptyString(body.approverName) ?? asNonEmptyString(body.confirmedByHuman);
+    if (rawSuppliedApprover && FORBIDDEN_APPROVER_RE.test(rawSuppliedApprover)) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'forbidden', message: 'Authenticated local owner confirmation is required' } },
+        403
+      );
+    }
+    const payloadHash = asNonEmptyString(body.payloadHash);
+    const token = asNonEmptyString(body.token);
+    const outcome = await gate.confirmPublish({
+      proposalId,
+      subject,
+      authGeneration: grant.generationNumber,
+      confirmedByHuman: `owner:${subject}`,
+      ...(payloadHash ? { payloadHash } : {}),
+      ...(token ? { token } : {})
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status ?? 400);
+    }
+    sendJson(res, outcome, 200);
+  });
+
   registerOwnerPostRoute(`${enterpriseBasePath}/owner/approve-install`, async (body, res, subject) => {
     const manifestPath = asNonEmptyString(body.manifestPath);
     if (!manifestPath || !deps.fsOps.existsSync(manifestPath)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
+    const rawApprover = asNonEmptyString(body.approvedBy) ?? asNonEmptyString(body.approverName);
+    if (rawApprover && FORBIDDEN_APPROVER_RE.test(rawApprover)) {
+      return sendJson(res, { ok: false, error: { code: 'forbidden', message: 'Authenticated local owner identity is required' } }, 403);
+    }
     const manifest = JSON.parse(deps.fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
     const digest = asNonEmptyString(body.approvedDigest) ?? (await computeManifestDigest(manifest));
     const ownerWsCwd = asNonEmptyString(body.workspaceCwd);
     const outcome = await deps.lifecycle.approveAndPackageAdapter({
-      manifest, approvedDigest: digest, approvedBy: asNonEmptyString(body.approvedBy) ?? `owner:${subject}`,
+      manifest, approvedDigest: digest, approvedBy: `owner:${subject}`,
       subject, manifestDir: deps.pathOps.dirname(manifestPath),
       ...(ownerWsCwd ? { activeWorkshopWorkspaceCwd: ownerWsCwd } : {}),
       customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(digest),
@@ -1278,10 +1508,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     const mode = asNonEmptyString(body.mode);
     const requestId = asNonEmptyString(body.requestId);
     const autoSync = body.autoSync !== false;
-    if (mode === 'token' || mode === 'browser-session') {
-      const result = mode === 'token'
-        ? await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: body.secret })
-        : await deps.handleOperatorCommand('set-cookie', { subject, sourceInstanceId, cookieHeader: body.cookieHeader, expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString() });
+    const finalizeOwnerCred = (result: any) => {
       if (result.ok && sourceInstanceId) {
         deps.syncRunner.clearSourceSyncBackoff(subject, sourceInstanceId);
         const resolved = deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
@@ -1289,6 +1516,38 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
         if (autoSync && !resolved) deps.syncRunner.triggerQuietBackgroundSync(subject, { force: true });
       }
       return sendJson(res, result, result.ok ? 200 : 400);
+    };
+    if (mode === 'token' || mode === 'browser-session') {
+      const result = mode === 'token'
+        ? await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: body.secret })
+        : await deps.handleOperatorCommand('set-cookie', { subject, sourceInstanceId, cookieHeader: body.cookieHeader, expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString() });
+      return finalizeOwnerCred(result);
+    }
+    if (mode === 'otp' || mode === 'form' || mode === 'qr') {
+      const fieldsRec = asRecord(body.fields);
+      const formUser = asNonEmptyString(body.username) ?? asNonEmptyString(fieldsRec?.username);
+      const formPass = asNonEmptyString(body.password) ?? asNonEmptyString(fieldsRec?.password);
+      const otpCode = asNonEmptyString(body.otp) ?? asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code) ?? asNonEmptyString(fieldsRec?.otpCode);
+      const cookieVal = asNonEmptyString(body.cookieHeader) ?? asNonEmptyString(body.cookie) ?? asNonEmptyString(body.qrToken);
+      const inst = sourceInstanceId ? deps.topologyBySource.get(sourceInstanceId) : undefined;
+      if ((mode === 'qr' || inst?.authMode === 'browser-session') && cookieVal) {
+        const result = await deps.handleOperatorCommand('set-cookie', {
+          subject,
+          sourceInstanceId,
+          cookieHeader: cookieVal,
+          expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+        });
+        return finalizeOwnerCred(result);
+      }
+      const composedSecret =
+        asNonEmptyString(body.secret) ??
+        otpCode ??
+        (formUser && formPass ? `${formUser}:${formPass}` : formPass ?? cookieVal);
+      if (!composedSecret) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Missing credential payload for mode "${mode}"` } }, 400);
+      }
+      const result = await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: composedSecret });
+      return finalizeOwnerCred(result);
     }
     sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Unsupported credential mode' } }, 400);
   });

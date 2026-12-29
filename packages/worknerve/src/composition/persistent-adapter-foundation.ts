@@ -69,6 +69,7 @@ import {
   type ListFactsOptions,
   type RecordSourceWatermarkInput,
   type SourceWatermarkRecord,
+  type SpaceAdapterAclRecord,
   type SyncedEntityInput,
   type SyncedLinkHintInput,
   type WitnessedFactRecord
@@ -370,6 +371,66 @@ export async function openPersistentAdapterFoundation(
     }
   }
 
+  function normalizeSpaceId(spaceId: string | undefined): string {
+    return typeof spaceId === 'string' && spaceId.trim().length > 0 ? spaceId.trim() : DEFAULT_SPACE_ID;
+  }
+
+  function deriveAutoSeedCapabilitiesForTopology(inst: SourceTopologyInstance): readonly string[] {
+    const plugin = base.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
+    if (plugin) {
+      const allowedOps = new Set(inst.allowedOperations);
+      const caps = plugin.manifest.capabilities
+        .filter(c => c.operationKeys.some(op => allowedOps.has(op)))
+        .map(c => c.key);
+      if (caps.length > 0) return Object.freeze([...new Set(caps)]);
+    }
+    return Object.freeze(['*']);
+  }
+
+  function seedDefaultRootSpaceAclsForManifest(
+    manifest: TrustedAssetPackageManifest,
+    grantedByHuman: string,
+    preserveExistingRows = false
+  ): void {
+    const existingRootSources = preserveExistingRows
+      ? new Set(store.listAllSpaceAdapterAclsForSpace(DEFAULT_SPACE_ID).map(r => r.sourceInstanceId))
+      : undefined;
+    for (const inst of manifest.topology) {
+      if (existingRootSources?.has(inst.sourceInstanceId)) continue;
+      store.grantSpaceAdapterAcl({
+        spaceId: DEFAULT_SPACE_ID,
+        sourceInstanceId: inst.sourceInstanceId,
+        allowedCapabilities: deriveAutoSeedCapabilitiesForTopology(inst),
+        grantedByHuman,
+        grantCommitSeq: 0
+      });
+    }
+  }
+
+  function checkAdapterSpaceAcl(
+    spaceId: string | undefined,
+    sourceInstanceId: string,
+    capability?: string,
+    options?: Readonly<{ enforceUnseededNonDefault?: boolean }>
+  ): Readonly<{ allowed: true }> | Readonly<{ allowed: false; message: string }> {
+    const targetSpace = normalizeSpaceId(spaceId);
+    const hasAclPolicy = store.hasAnySpaceAdapterAcl();
+    if (!hasAclPolicy) {
+      if (targetSpace === DEFAULT_SPACE_ID || options?.enforceUnseededNonDefault !== true) {
+        return { allowed: true };
+      }
+    }
+    if (store.isAdapterAllowedForSpace(targetSpace, sourceInstanceId, capability)) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      message:
+        `Adapter ${sourceInstanceId} is not authorized by space_adapter_acl for space ${targetSpace}` +
+        (capability ? ` (capability ${capability})` : '')
+    };
+  }
+
   function createEmptySubjectState(): SubjectHydratedState {
     const enterprise = base.assets.getEnterprisePackage()?.manifest;
     return {
@@ -568,6 +629,7 @@ export async function openPersistentAdapterFoundation(
           `${installed.error.code} ${installed.error.message ?? ''}`.trim()
         );
       }
+      seedDefaultRootSpaceAclsForManifest(manifest, row.approvedBy, true);
     }
 
     // Hydrate subject grants solely into base.broker (single source of truth!).
@@ -930,6 +992,7 @@ export async function openPersistentAdapterFoundation(
             installedAt: nowIso()
           });
           const committed = base.assets.commitPreparedInstall(prepared.value);
+          seedDefaultRootSpaceAclsForManifest(manifest, approval.approvedBy, false);
           if (manifest.scope === 'enterprise') {
             rebuildAllEnginesForActiveRules();
           }
@@ -1156,6 +1219,7 @@ export async function openPersistentAdapterFoundation(
     request: ReadRequest;
     runId: string;
     scopeKey: string;
+    spaceId?: string;
     signal: AbortSignal;
     reconcileBaseline?: boolean;
     reconcileEntityKinds?: readonly NormalizedEntityKind[];
@@ -1174,6 +1238,16 @@ export async function openPersistentAdapterFoundation(
     if (closed) {
       return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
+    const targetSpaceId = normalizeSpaceId(params.spaceId);
+    const preAcl = checkAdapterSpaceAcl(
+      targetSpaceId,
+      params.binding.sourceInstanceId,
+      params.request.capabilityKey,
+      { enforceUnseededNonDefault: true }
+    );
+    if (!preAcl.allowed) {
+      return { ok: false, error: { code: 'forbidden', message: preAcl.message } };
+    }
     const fence: EpochFenceInput = {
       accessEpoch: params.accessEpoch,
       generation: params.generation
@@ -1184,6 +1258,13 @@ export async function openPersistentAdapterFoundation(
         try {
           store.runInBusinessTransaction(() => {
             assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:sync-failure');
+            const aclCheck = checkAdapterSpaceAcl(
+              targetSpaceId,
+              params.binding.sourceInstanceId,
+              params.request.capabilityKey,
+              { enforceUnseededNonDefault: true }
+            );
+            if (!aclCheck.allowed) return;
             const priorHealth = store
               .loadSourceHealth(params.subject)
               .find(h => h.sourceInstanceId === params.binding.sourceInstanceId);
@@ -1191,7 +1272,7 @@ export async function openPersistentAdapterFoundation(
             // Append an immutable SyncFailure fact without ever touching or wiping source_watermarks.
             store.appendFact({
               subject: params.subject,
-              spaceId: DEFAULT_SPACE_ID,
+              spaceId: targetSpaceId,
               principalKind: 'adapter',
               principalId: params.binding.sourceInstanceId,
               occHlc: at,
@@ -1321,9 +1402,20 @@ export async function openPersistentAdapterFoundation(
 
     let committedRevision = 1;
     const resolvedQuarantines: string[] = [];
+    let aclDeniedMessage: string | undefined;
     try {
       committedRevision = store.runInBusinessTransaction(() => {
         assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:commit');
+        const commitAcl = checkAdapterSpaceAcl(
+          targetSpaceId,
+          params.binding.sourceInstanceId,
+          params.request.capabilityKey,
+          { enforceUnseededNonDefault: true }
+        );
+        if (!commitAcl.allowed) {
+          aclDeniedMessage = commitAcl.message;
+          return store.getCommitRevision(params.subject);
+        }
 
         // J02-A: Resolve 'pending-verification' quarantines ONLY when post-upgrade sync delivers clean records for that groupKey.
         if (verifiedGroupCandidates.size > 0) {
@@ -1381,7 +1473,7 @@ export async function openPersistentAdapterFoundation(
         const observedMs = Number.isFinite(parsedObservedMs) ? parsedObservedMs : Math.trunc(clock());
         const watermarkFact = store.appendFact({
           subject: params.subject,
-          spaceId: DEFAULT_SPACE_ID,
+          spaceId: targetSpaceId,
           principalKind: 'adapter',
           principalId: params.binding.sourceInstanceId,
           occHlc: updatedAt,
@@ -1399,7 +1491,7 @@ export async function openPersistentAdapterFoundation(
         });
         store.recordSourceWatermark({
           subject: params.subject,
-          spaceId: DEFAULT_SPACE_ID,
+          spaceId: targetSpaceId,
           sourceInstanceId: params.binding.sourceInstanceId,
           observedMs,
           commitSeq: watermarkFact.commitSeq
@@ -1415,6 +1507,10 @@ export async function openPersistentAdapterFoundation(
         return { ok: false, error: { code: 'revoked', message: error.message } };
       }
       throw error;
+    }
+    if (aclDeniedMessage) {
+      subjectStates.delete(params.subject);
+      return { ok: false, error: { code: 'forbidden', message: aclDeniedMessage } };
     }
 
     revisionJournal.hydrate(params.subject, committedRevision);
@@ -2108,14 +2204,25 @@ export async function openPersistentAdapterFoundation(
   ): AdapterResult<WitnessedFactRecord> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     try {
+      let forbiddenMessage: string | undefined;
       const committed = store.runInBusinessTransaction(() => {
         assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'appendWitnessFact');
+        if (fact.principalKind === 'adapter') {
+          const acl = checkAdapterSpaceAcl(fact.spaceId, fact.principalId);
+          if (!acl.allowed) {
+            forbiddenMessage = acl.message;
+            return undefined;
+          }
+        }
         return store.appendFact({
           ...fact,
           subject,
           committedAt: fact.committedAt ?? nowIso()
         });
       });
+      if (forbiddenMessage || !committed) {
+        return { ok: false, error: { code: 'forbidden', message: forbiddenMessage ?? 'Adapter forbidden for space' } };
+      }
       return { ok: true, value: committed };
     } catch (error) {
       if (error instanceof EpochFenceError) {
@@ -2146,10 +2253,19 @@ export async function openPersistentAdapterFoundation(
   ): AdapterResult<SourceWatermarkRecord> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     try {
+      let forbiddenMessage: string | undefined;
       const recorded = store.runInBusinessTransaction(() => {
         assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'recordSourceWatermark');
+        const acl = checkAdapterSpaceAcl(input.spaceId, input.sourceInstanceId);
+        if (!acl.allowed) {
+          forbiddenMessage = acl.message;
+          return undefined;
+        }
         return store.recordSourceWatermark({ ...input, subject });
       });
+      if (forbiddenMessage || !recorded) {
+        return { ok: false, error: { code: 'forbidden', message: forbiddenMessage ?? 'Adapter forbidden for space' } };
+      }
       return { ok: true, value: recorded };
     } catch (error) {
       if (error instanceof EpochFenceError) {
@@ -2157,6 +2273,51 @@ export async function openPersistentAdapterFoundation(
       }
       throw error;
     }
+  }
+
+  function grantSpaceAdapterAcl(
+    input: Readonly<{
+      spaceId: string;
+      sourceInstanceId: string;
+      allowedCapabilities?: readonly string[];
+      grantedByHuman: string;
+      grantCommitSeq?: number;
+    }>
+  ): SpaceAdapterAclRecord {
+    ensureOpen();
+    return store.grantSpaceAdapterAcl({
+      spaceId: input.spaceId,
+      sourceInstanceId: input.sourceInstanceId,
+      allowedCapabilities:
+        input.allowedCapabilities && input.allowedCapabilities.length > 0
+          ? input.allowedCapabilities
+          : ['*'],
+      grantedByHuman: input.grantedByHuman,
+      grantCommitSeq: input.grantCommitSeq ?? 0
+    });
+  }
+
+  function revokeSpaceAdapterAcl(
+    spaceId: string,
+    sourceInstanceId: string,
+    revokedAt?: string
+  ): boolean {
+    ensureOpen();
+    return store.revokeSpaceAdapterAcl(spaceId, sourceInstanceId, revokedAt ?? nowIso());
+  }
+
+  function listSpaceAdapterAcls(spaceId?: string): readonly SpaceAdapterAclRecord[] {
+    ensureOpen();
+    return store.listActiveSpaceAdapterAcls(spaceId);
+  }
+
+  function isAdapterAllowedForSpace(
+    spaceId: string,
+    sourceInstanceId: string,
+    capability?: string
+  ): boolean {
+    if (closed) return false;
+    return store.isAdapterAllowedForSpace(spaceId, sourceInstanceId, capability);
   }
 
   function listSourceWatermarks(
@@ -2365,6 +2526,10 @@ export async function openPersistentAdapterFoundation(
   const persistingAssets = Object.freeze({
     installPackage: installAssetPackage,
     stageInstall: stageAssetPackageInstall,
+    installSpaceOverlay: base.assets.installSpaceOverlay,
+    unmountSpaceOverlay: base.assets.unmountSpaceOverlay,
+    listSpaceOverlays: base.assets.listSpaceOverlays,
+    resolveSpaceTopology: base.assets.resolveSpaceTopology,
     unmountSystemPackage,
     getEnterprisePackage: base.assets.getEnterprisePackage,
     getSystemPackage: base.assets.getSystemPackage,
@@ -2433,6 +2598,10 @@ export async function openPersistentAdapterFoundation(
     recordSourceWatermark,
     listSourceWatermarks,
     resolveMaxWatermarkAtEvalTime,
+    grantSpaceAdapterAcl,
+    revokeSpaceAdapterAcl,
+    listSpaceAdapterAcls,
+    isAdapterAllowedForSpace,
     saveScheduleHistory,
     listScheduleHistory,
     bindWorkshopWorkspace,

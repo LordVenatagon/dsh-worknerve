@@ -15,6 +15,67 @@ import {
 
 export { buildWorkNerveAgentBannerScript, type WorkNerveAgentBannerOptions };
 
+export type CdpInjectCookie = Readonly<{
+  name: string;
+  value: string;
+  domain: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  expires?: number;
+}>;
+
+export type LoginFormKind =
+  | 'none'
+  | 'password-form'
+  | 'form-with-otp'
+  | 'otp'
+  | 'qr'
+  | 'captcha'
+  | 'webauthn'
+  | 'sso-redirect';
+
+export type LoginFormRecommendedChannel =
+  | 'none'
+  | 'dock-form'
+  | 'dock-otp'
+  | 'dock-qr'
+  | 'visible-browser';
+
+export type LoginFormInspectionDomInput = Readonly<{
+  html?: string;
+  url?: string;
+  hasPasswordInput?: boolean;
+  hasUsernameInput?: boolean;
+  hasOtpInput?: boolean;
+  hasQrElement?: boolean;
+  hasCaptcha?: boolean;
+  hasWebAuthn?: boolean;
+  hasSsoRedirect?: boolean;
+  csrfFieldNames?: readonly string[];
+}>;
+
+export type LoginFormInspectionResult = Readonly<{
+  kind: LoginFormKind;
+  recommendedChannel: LoginFormRecommendedChannel;
+  requiresVisibleBrowser: boolean;
+  hasUsernameField: boolean;
+  hasPasswordField: boolean;
+  hasOtpField: boolean;
+  hasQrLogin: boolean;
+  hasCaptcha: boolean;
+  hasWebAuthn: boolean;
+  hasSsoRedirect: boolean;
+  csrfFieldNames: readonly string[];
+  suggestedFields: readonly Readonly<{
+    key: string;
+    label: string;
+    kind: 'text' | 'secret';
+    required: boolean;
+  }>[];
+  reason: string;
+}>;
+
 export type CdpBrowserProbeOptions = Readonly<{
   url: string;
   mode: 'headless-explore' | 'headed-login';
@@ -26,6 +87,7 @@ export type CdpBrowserProbeOptions = Readonly<{
   executablePath?: string;
   cookieDomainFilter?: string;
   waitForCookieNames?: readonly string[];
+  cookies?: readonly CdpInjectCookie[];
   probeMutationUrls?: readonly Readonly<{ method: string; url: string }>[];
   persistentProfileDir?: string;
   additionalUrls?: readonly string[];
@@ -64,6 +126,8 @@ export type CdpBrowserProbeResult = Readonly<{
   browserClosed?: boolean;
   detectedLoginForm?: boolean;
   loginRequired?: boolean;
+  loginFormInspection?: LoginFormInspectionResult;
+  injectedCookiesCount?: number;
   httpStatus?: number;
   redirectLocation?: string;
   browserPath?: string;
@@ -86,6 +150,7 @@ export type WorkshopPortalProbeInput = Readonly<{
   version?: string;
   headed?: boolean;
   timeoutMs?: number;
+  cookies?: readonly CdpInjectCookie[];
   persistentProfileDir?: string;
   additionalUrls?: readonly string[];
 }>;
@@ -224,6 +289,303 @@ const HEADED_LOGIN_TIMEOUT_HINT =
 
 const HEADED_LOGIN_CLOSED_HINT =
   '有头登录窗口已关闭且未捕获登录态；请先向用户说明并询问是否重新打开，严禁静默重试或调用 cua/chrome-devtools/pwsh。';
+
+const CAPTCHA_HTML_RE =
+  /g-recaptcha|recaptcha|h-captcha|hcaptcha|cf-turnstile|turnstile|geetest|nc-container|slide[-_]?verify|slider[-_]?captcha|captcha[-_]?img|img[-_]?captcha|图形验证码|滑块验证|人机验证|拼图验证/i;
+const WEBAUTHN_HTML_RE = /navigator\.credentials|webauthn|passkey|fido2|u2f|security[-_]?key/i;
+const PASSWORD_INPUT_RE = /<input\b[^>]*\btype\s*=\s*["']?password["']?[^>]*>/i;
+const USERNAME_INPUT_RE =
+  /<input\b[^>]*\b(?:name|id|autocomplete|placeholder)\s*=\s*["'][^"']*(?:username|user|login|account|email|phone|mobile|emp|staff|账号|用户名|邮箱|手机|工号)[^"']*["'][^>]*>/i;
+const OTP_INPUT_RE =
+  /autocomplete\s*=\s*["']?one-time-code["']?|<input\b[^>]*\b(?:name|id|placeholder|aria-label)\s*=\s*["'][^"']*(?:otp|totp|2fa|mfa|sms[-_]?code|verify[-_]?code|passcode|dynamic[-_]?code|动态码|短信验证码|手机验证码)[^"']*["'][^>]*>/i;
+const QR_LOGIN_RE =
+  /(?:qr[-_]?code|scan[-_]?login|wechat[-_]?qr|dingtalk[-_]?qr|feishu[-_]?qr|data-qr|id\s*=\s*["'][^"']*qr[^"']*["']|class\s*=\s*["'][^"']*qr[-_]?code[^"']*["']|扫码登录|二维码登录)/i;
+const SSO_REDIRECT_RE =
+  /(?:saml|oidc|oauth2?\/authorize|cas\/login|sso[-_]?login|单点登录|企业微信登录|钉钉登录|飞书登录)/i;
+const HIDDEN_INPUT_TAG_RE = /<input\b[^>]*\btype\s*=\s*["']?hidden["']?[^>]*>/gi;
+const INPUT_NAME_ATTR_RE = /\b(?:name|id)\s*=\s*["']([^"']{1,64})["']/i;
+const CSRF_FIELD_NAME_RE = /csrf|xsrf|_token|authenticity_token|__requestverificationtoken|nonce|state/i;
+
+/**
+ * Formats injected cookies cleanly for CDP `Network.setCookies` before
+ * headless navigation so post-SSO verification stays authenticated (`T1-01`).
+ */
+export function formatCdpSetCookiesParams(
+  cookies: readonly CdpInjectCookie[],
+  fallbackUrl?: string | URL
+): Readonly<{
+  cookies: readonly Readonly<{
+    name: string;
+    value: string;
+    domain: string;
+    path: string;
+    secure: boolean;
+    httpOnly: boolean;
+    expires?: number;
+  }>[];
+}> {
+  let parsedFallback: URL | undefined;
+  if (fallbackUrl) {
+    try {
+      parsedFallback = fallbackUrl instanceof URL ? fallbackUrl : new URL(fallbackUrl);
+    } catch {
+      parsedFallback = undefined;
+    }
+  }
+
+  const out: Array<Readonly<{
+    name: string;
+    value: string;
+    domain: string;
+    path: string;
+    secure: boolean;
+    httpOnly: boolean;
+    expires?: number;
+  }>> = [];
+  const seen = new Set<string>();
+
+  for (const raw of cookies) {
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    const value = typeof raw?.value === 'string' ? raw.value : '';
+    if (!name || /[\r\n;=]/.test(name) || /[\r\n]/.test(value)) continue;
+    const rawDomain = typeof raw?.domain === 'string' ? raw.domain.trim() : (parsedFallback?.hostname ?? '');
+    const domain = rawDomain.replace(/:\d+$/, '').toLowerCase();
+    if (!domain || /[\s/\\]/.test(domain)) continue;
+    const path = typeof raw?.path === 'string' && raw.path.startsWith('/') ? raw.path : '/';
+    const secure = typeof raw?.secure === 'boolean'
+      ? raw.secure
+      : (parsedFallback ? parsedFallback.protocol === 'https:' : false);
+    const httpOnly = typeof raw?.httpOnly === 'boolean' ? raw.httpOnly : false;
+    const key = `${domain}|${path}|${name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(Object.freeze({
+      name,
+      value,
+      domain,
+      path,
+      secure,
+      httpOnly,
+      ...(typeof raw?.expires === 'number' && Number.isFinite(raw.expires) && raw.expires > 0
+        ? { expires: raw.expires }
+        : {})
+    }));
+  }
+
+  return Object.freeze({ cookies: Object.freeze(out) });
+}
+
+/**
+ * Converts a stored local `Cookie` header string (`k1=v1; k2=v2`) into
+ * `CdpInjectCookie[]` scoped strictly to the target URL host.
+ */
+export function parseCookieHeaderToCdpCookies(
+  cookieHeader: string,
+  targetUrl: string | URL
+): readonly CdpInjectCookie[] {
+  if (!cookieHeader || !cookieHeader.trim()) return Object.freeze([]);
+  let parsed: URL;
+  try {
+    parsed = targetUrl instanceof URL ? targetUrl : new URL(targetUrl);
+  } catch {
+    return Object.freeze([]);
+  }
+  const domain = parsed.hostname.toLowerCase();
+  const secure = parsed.protocol === 'https:';
+  const out: CdpInjectCookie[] = [];
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    const value = part.slice(eqIdx + 1).trim();
+    if (!name || !value) continue;
+    out.push(Object.freeze({ name, value, domain, path: '/', secure, httpOnly: false }));
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Inspects sanitized login page HTML or DOM metadata (`R2-12`) to classify
+ * plain username+password forms (with hidden CSRF fields), OTP/2FA fields,
+ * QR login containers, vs CAPTCHA / WebAuthn / anti-bot gates.
+ * NEVER bypasses CAPTCHA or WebAuthn — always marks `requiresVisibleBrowser: true`.
+ */
+export function inspectLoginFormStructure(
+  htmlOrDom: string | LoginFormInspectionDomInput
+): LoginFormInspectionResult {
+  const domInput: LoginFormInspectionDomInput =
+    typeof htmlOrDom === 'string' ? { html: htmlOrDom } : (htmlOrDom ?? {});
+  const html = typeof domInput.html === 'string' ? domInput.html : '';
+
+  const csrfSet = new Set<string>();
+  for (const explicitName of domInput.csrfFieldNames ?? []) {
+    if (typeof explicitName === 'string' && explicitName.trim()) {
+      csrfSet.add(explicitName.trim().slice(0, 64));
+    }
+  }
+  if (html) {
+    HIDDEN_INPUT_TAG_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = HIDDEN_INPUT_TAG_RE.exec(html)) !== null) {
+      const nameMatch = INPUT_NAME_ATTR_RE.exec(m[0] ?? '');
+      const fieldName = nameMatch?.[1]?.trim();
+      if (fieldName && CSRF_FIELD_NAME_RE.test(fieldName)) {
+        csrfSet.add(fieldName);
+      }
+    }
+  }
+
+  const hasCaptcha = domInput.hasCaptcha === true || CAPTCHA_HTML_RE.test(html);
+  const hasWebAuthn = domInput.hasWebAuthn === true || WEBAUTHN_HTML_RE.test(html);
+  const hasPasswordField = domInput.hasPasswordInput === true || PASSWORD_INPUT_RE.test(html);
+  const hasUsernameField =
+    domInput.hasUsernameInput === true ||
+    USERNAME_INPUT_RE.test(html) ||
+    (hasPasswordField && /<input\b[^>]*\btype\s*=\s*["']?(?:text|email|tel)["']?[^>]*>/i.test(html));
+  const hasOtpField = domInput.hasOtpInput === true || OTP_INPUT_RE.test(html);
+  const hasQrLogin = domInput.hasQrElement === true || QR_LOGIN_RE.test(html);
+  const hasSsoRedirect =
+    domInput.hasSsoRedirect === true ||
+    SSO_REDIRECT_RE.test(html) ||
+    (typeof domInput.url === 'string' && /(?:sso|saml|oidc|oauth2?\/authorize|cas\/login)/i.test(domInput.url));
+
+  const csrfFieldNames = Object.freeze([...csrfSet]);
+
+  if (hasWebAuthn) {
+    return Object.freeze({
+      kind: 'webauthn',
+      recommendedChannel: 'visible-browser',
+      requiresVisibleBrowser: true,
+      hasUsernameField,
+      hasPasswordField,
+      hasOtpField,
+      hasQrLogin,
+      hasCaptcha,
+      hasWebAuthn: true,
+      hasSsoRedirect,
+      csrfFieldNames,
+      suggestedFields: Object.freeze([]),
+      reason: '检测到硬件密钥 / Passkey / WebAuthn 认证，需在受控可见浏览器窗口由本人完成验证。'
+    });
+  }
+
+  if (hasCaptcha) {
+    return Object.freeze({
+      kind: 'captcha',
+      recommendedChannel: 'visible-browser',
+      requiresVisibleBrowser: true,
+      hasUsernameField,
+      hasPasswordField,
+      hasOtpField,
+      hasQrLogin,
+      hasCaptcha: true,
+      hasWebAuthn: false,
+      hasSsoRedirect,
+      csrfFieldNames,
+      suggestedFields: Object.freeze([]),
+      reason: '检测到图形验证码 / 滑块 / 人机验证，WorkNerve 严禁绕过验证，请使用 [WorkNerve Agent] 可见浏览器窗口手动完成登录。'
+    });
+  }
+
+  if (hasQrLogin && !hasPasswordField) {
+    return Object.freeze({
+      kind: 'qr',
+      recommendedChannel: 'dock-qr',
+      requiresVisibleBrowser: false,
+      hasUsernameField,
+      hasPasswordField: false,
+      hasOtpField,
+      hasQrLogin: true,
+      hasCaptcha: false,
+      hasWebAuthn: false,
+      hasSsoRedirect,
+      csrfFieldNames,
+      suggestedFields: Object.freeze([]),
+      reason: '检测到扫码登录容器，可直接在工作台原位扫码卡片完成登录（或随时改用受控浏览器）。'
+    });
+  }
+
+  if (hasOtpField && !hasPasswordField) {
+    return Object.freeze({
+      kind: 'otp',
+      recommendedChannel: 'dock-otp',
+      requiresVisibleBrowser: false,
+      hasUsernameField,
+      hasPasswordField: false,
+      hasOtpField: true,
+      hasQrLogin,
+      hasCaptcha: false,
+      hasWebAuthn: false,
+      hasSsoRedirect,
+      csrfFieldNames,
+      suggestedFields: Object.freeze([
+        Object.freeze({ key: 'otpCode', label: '一次性验证码', kind: 'secret' as const, required: true })
+      ]),
+      reason: '检测到短信 / 动态口令（OTP/2FA）验证，可直接在工作台原位零回显卡片输入验证码。'
+    });
+  }
+
+  if (hasPasswordField) {
+    const suggested: Array<Readonly<{ key: string; label: string; kind: 'text' | 'secret'; required: boolean }>> = [
+      Object.freeze({ key: 'username', label: '账号', kind: 'text', required: true }),
+      Object.freeze({ key: 'password', label: '密码', kind: 'secret', required: true })
+    ];
+    if (hasOtpField) {
+      suggested.push(Object.freeze({ key: 'otpCode', label: '验证码', kind: 'secret', required: true }));
+    }
+    return Object.freeze({
+      kind: hasOtpField ? 'form-with-otp' : 'password-form',
+      recommendedChannel: 'dock-form',
+      requiresVisibleBrowser: false,
+      hasUsernameField,
+      hasPasswordField: true,
+      hasOtpField,
+      hasQrLogin,
+      hasCaptcha: false,
+      hasWebAuthn: false,
+      hasSsoRedirect,
+      csrfFieldNames,
+      suggestedFields: Object.freeze(suggested),
+      reason: csrfFieldNames.length > 0
+        ? `检测到标准账号密码表单（含隐藏 CSRF 字段 ${csrfFieldNames.join(', ')}），推荐在工作台原位零回显凭据卡完成登录。`
+        : '检测到标准账号密码表单，推荐在工作台原位零回显凭据卡完成登录。'
+    });
+  }
+
+  if (hasSsoRedirect) {
+    return Object.freeze({
+      kind: 'sso-redirect',
+      recommendedChannel: 'visible-browser',
+      requiresVisibleBrowser: true,
+      hasUsernameField: false,
+      hasPasswordField: false,
+      hasOtpField: false,
+      hasQrLogin: false,
+      hasCaptcha: false,
+      hasWebAuthn: false,
+      hasSsoRedirect: true,
+      csrfFieldNames,
+      suggestedFields: Object.freeze([]),
+      reason: '检测到企业统一单点登录（SSO/OAuth/SAML）跳转，请确认后在 [WorkNerve Agent] 可见浏览器完成登录。'
+    });
+  }
+
+  return Object.freeze({
+    kind: 'none',
+    recommendedChannel: 'none',
+    requiresVisibleBrowser: false,
+    hasUsernameField: false,
+    hasPasswordField: false,
+    hasOtpField: false,
+    hasQrLogin: false,
+    hasCaptcha: false,
+    hasWebAuthn: false,
+    hasSsoRedirect: false,
+    csrfFieldNames,
+    suggestedFields: Object.freeze([]),
+    reason: '未检测到登录表单或反爬挑战。'
+  });
+}
 
 function stripWorkNerveTitlePrefix(rawTitle: string): string {
   return String(rawTitle || '').replace(/^\[WorkNerve Agent\]\s*/i, '');
@@ -1078,6 +1440,14 @@ export async function exploreTargetWithCdp(
     });
 
     await cdp.send('Network.enable', {});
+    let injectedCookiesCount = 0;
+    if (options.cookies && options.cookies.length > 0) {
+      const formatted = formatCdpSetCookiesParams(options.cookies, targetUrl);
+      if (formatted.cookies.length > 0) {
+        await cdp.send('Network.setCookies', { cookies: [...formatted.cookies] }, 3_000).catch(() => undefined);
+        injectedCookiesCount = formatted.cookies.length;
+      }
+    }
     if (isHeadless) {
       await cdp.send('Fetch.enable', {
         patterns: [{ urlPattern: '*', requestStage: 'Request' }]
@@ -1678,6 +2048,36 @@ export async function exploreTargetWithCdp(
           allQueriesUnauthorized
         );
 
+    let loginFormInspection: LoginFormInspectionResult | undefined;
+    if (isHeadless && (detectedLoginForm || loginRequired)) {
+      try {
+        const htmlEval = await cdp.send('Runtime.evaluate', {
+          expression: `(() => {
+            const clone = document.documentElement ? document.documentElement.cloneNode(true) : null;
+            if (!clone) return '';
+            for (const inp of clone.querySelectorAll('input')) {
+              if (inp.getAttribute('type') !== 'submit' && inp.getAttribute('type') !== 'button') {
+                inp.removeAttribute('value');
+              }
+            }
+            return String(clone.outerHTML || '').slice(0, 65536);
+          })()`,
+          returnByValue: true
+        }, 2_000);
+        const sanitizedHtml = typeof htmlEval?.result?.value === 'string' ? htmlEval.result.value : '';
+        loginFormInspection = inspectLoginFormStructure({
+          html: sanitizedHtml,
+          url: finalUrl,
+          hasPasswordInput: detectedLoginForm
+        });
+      } catch {
+        loginFormInspection = inspectLoginFormStructure({
+          url: finalUrl,
+          hasPasswordInput: detectedLoginForm
+        });
+      }
+    }
+
     if (!isHeadless && headedTimedOut && !hasCookieNow) {
       return Object.freeze({
         ok: false,
@@ -1703,6 +2103,8 @@ export async function exploreTargetWithCdp(
       browserClosed: true,
       detectedLoginForm,
       loginRequired,
+      ...(loginFormInspection ? { loginFormInspection } : {}),
+      ...(injectedCookiesCount > 0 ? { injectedCookiesCount } : {}),
       ...(effectiveHttpStatus !== undefined ? { httpStatus: effectiveHttpStatus } : {}),
       ...(firstDocumentRedirectLocation ? { redirectLocation: firstDocumentRedirectLocation } : {}),
       browserPath,
@@ -1750,6 +2152,7 @@ export async function summarizeWorkshopPortalProbe(
   hooks?: Readonly<{
     onLocalCookieCaptured?: (host: string, cookie: CdpCapturedHostCookies) => void;
     hasLocalCookieForHost?: (host: string) => boolean;
+    getLocalCookieForHost?: (host: string) => CdpCapturedHostCookies | undefined;
   }>
 ): Promise<Readonly<Record<string, unknown>>> {
   const parsed = new URL(input.url);
@@ -1784,6 +2187,17 @@ export async function summarizeWorkshopPortalProbe(
   const entryParsed = new URL(entryUrl);
 
   const isHeaded = input.headed === true;
+  let cookiesToInject: readonly CdpInjectCookie[] | undefined =
+    input.cookies && input.cookies.length > 0 ? input.cookies : undefined;
+  if (!isHeaded && !cookiesToInject && hooks?.getLocalCookieForHost) {
+    const cached =
+      hooks.getLocalCookieForHost(parsed.host) ??
+      hooks.getLocalCookieForHost(entryParsed.host);
+    if (cached?.cookieHeader?.trim()) {
+      const parsedCookies = parseCookieHeaderToCdpCookies(cached.cookieHeader, entryUrl);
+      if (parsedCookies.length > 0) cookiesToInject = parsedCookies;
+    }
+  }
   const cdpRes = await exploreTargetWithCdp({
     url: entryUrl,
     mode: isHeaded ? 'headed-login' : 'headless-explore',
@@ -1794,6 +2208,7 @@ export async function summarizeWorkshopPortalProbe(
     ...(browserPath ? { executablePath: browserPath } : {}),
     ...(allowedReadOnlyPaths.length > 0 ? { allowedReadOnlyPaths } : {}),
     ...(probeMutationUrls.length > 0 ? { probeMutationUrls } : {}),
+    ...(cookiesToInject && cookiesToInject.length > 0 ? { cookies: cookiesToInject } : {}),
     ...(input.persistentProfileDir ? { persistentProfileDir: input.persistentProfileDir } : {}),
     ...(input.additionalUrls && input.additionalUrls.length > 0 ? { additionalUrls: input.additionalUrls } : {}),
     cookieDomainFilter: entryParsed.hostname
@@ -2033,8 +2448,11 @@ export async function summarizeWorkshopPortalProbe(
         (!cookieCaptured && cdpRes.loginRequired === true)
       );
 
+  const loginFormInspection = cdpRes.loginFormInspection;
   const nextActionHint = !isHeaded && loginRequired
-    ? HEADLESS_LOGIN_DETECTED_HINT
+    ? (loginFormInspection && !loginFormInspection.requiresVisibleBrowser && loginFormInspection.recommendedChannel !== 'none'
+        ? `${loginFormInspection.reason} 可优先调用 worknerve_workshop_request_probe_credential 在工作台原位完成零回显登录，或按需改用带 [WorkNerve Agent] 标识条的受控浏览器。`
+        : HEADLESS_LOGIN_DETECTED_HINT)
     : undefined;
 
   return Object.freeze({
@@ -2050,6 +2468,8 @@ export async function summarizeWorkshopPortalProbe(
     ...(redirectLocation ? { redirectLocation } : {}),
     detectedLoginForm,
     loginRequired,
+    ...(loginFormInspection ? { loginFormInspection } : {}),
+    ...(cdpRes.injectedCookiesCount ? { injectedCookiesCount: cdpRes.injectedCookiesCount } : {}),
     ...(nextActionHint ? { nextActionHint } : {}),
     authMode: 'browser-session',
     cookieCapturedLocally: cookieCaptured,

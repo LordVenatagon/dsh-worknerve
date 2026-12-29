@@ -41,6 +41,12 @@ import {
   createPerceptionEvolutionRepo,
   initPerceptionEvolutionSchema
 } from './perception-evolution-repo.ts';
+import {
+  createSpaceAclRepo,
+  initSpaceAclSchema,
+  type SpaceAdapterAclGrantInput,
+  type SpaceAdapterAclRecord
+} from './space-acl-repo.ts';
 
 export {
   DEFAULT_CHECKPOINT_SCOPE_KEY,
@@ -54,6 +60,8 @@ export {
   type RecordSourceWatermarkInput,
   type SourceCheckpointInput,
   type SourceWatermarkRecord,
+  type SpaceAdapterAclGrantInput,
+  type SpaceAdapterAclRecord,
   type SyncBatchInput,
   type SyncedEntityInput,
   type SyncedEntityRecord,
@@ -152,6 +160,7 @@ export function createAdapterFoundationStore(
   initPerceptionEvolutionSchema(businessDb);
   initBindingSessionSchema(businessDb);
   initFactLogSchema(businessDb);
+  initSpaceAclSchema(businessDb);
 
   let closed = false;
   function ensureOpen(): void {
@@ -163,6 +172,7 @@ export function createAdapterFoundationStore(
   const perceptionEvolutionRepo = createPerceptionEvolutionRepo(businessDb, ensureOpen);
   const bindingSessionRepo = createBindingSessionRepo(businessDb, ensureOpen);
   const factLogRepo = createFactLogRepo(businessDb, ensureOpen);
+  const spaceAclRepo = createSpaceAclRepo(businessDb, ensureOpen);
 
   const upsertGrantStmt = businessDb.prepare(`
     INSERT INTO subject_grants (subject, active, access_epoch, generation)
@@ -343,6 +353,7 @@ export function createAdapterFoundationStore(
     ...perceptionEvolutionRepo,
     ...bindingSessionRepo,
     ...factLogRepo,
+    ...spaceAclRepo,
     saveGrant,
     loadGrant,
     loadGrants,

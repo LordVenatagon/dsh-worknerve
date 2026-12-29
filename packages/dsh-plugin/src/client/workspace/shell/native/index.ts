@@ -1,6 +1,6 @@
 // Shell composition entry for WorkNerve native DSH UI:
-// Keeps `session/native.ts` free of any `shell/` imports while composing the
-// minimal Work-Hosted SessionBriefSidebar into `conversation.session.panel.section`.
+// Keeps `session/native.ts` free of any `shell/`, `map/`, or `styles/` imports while
+// composing `DockAuthCard`, `DockPublishGateCard`, and `SessionBriefSidebar`.
 import type { BusinessTarget } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../../atlas/WorkbenchApp.ts';
 import { msg } from '../../i18n/locale.ts';
@@ -12,14 +12,22 @@ import {
   type WorkshopOpenOptions
 } from '../../session/native.ts';
 import { subscribeEnterpriseEvents } from '../useConnectionCapabilities.ts';
+import { createDockAuthCard } from './DockAuthCard.ts';
+import { createDockPublishGateCard } from './DockPublishGateCard.ts';
 import { createSessionBriefSidebar } from './SessionBriefSidebar.ts';
 
 export type { NativeUI, SessionBindTarget, SessionCarryOverMeta, WorkshopOpenOptions };
+export { createDockAuthCard, createDockPublishGateCard };
 
 export function createNativeUI(React: WorkbenchReact, ctx: any): NativeUI {
+  const DockAuthCard = createDockAuthCard(React);
+  const DockPublishGateCard = createDockPublishGateCard(React);
+
   const core = createCoreNativeUI(React, ctx, {
     subscribeEnterpriseEvents,
-    skipDefaultBusinessBriefSlot: true
+    skipDefaultBusinessBriefSlot: true,
+    renderDockAuthCard: (props) => React.createElement(DockAuthCard, props),
+    renderDockPublishGateCard: (props) => React.createElement(DockPublishGateCard, props)
   });
 
   const SessionBriefSidebar = createSessionBriefSidebar(React, {

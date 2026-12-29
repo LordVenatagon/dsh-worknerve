@@ -158,8 +158,12 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const itemStale = (kind === 'task' && Boolean(v.tasks.get(id)?.reference?.stale))
     || Boolean(standaloneEntity?.reference?.stale)
     || Boolean(itemSource && v.snapshot.dataQuality?.staleSources?.some(s => s.source === itemSource));
+  const rawEntitySpaceId = (inspectedEntity as { spaceId?: unknown } | undefined)?.spaceId;
+  const itemSpaceId = typeof rawEntitySpaceId === 'string' && rawEntitySpaceId.trim()
+    ? rawEntitySpaceId.trim()
+    : (v.snapshot.dataQuality?.spaceId || 's_root');
   const inspectorEpistemic = deriveEpistemicAssessment(v.snapshot.dataQuality, {
-    ...(itemSource ? { spaceId: itemSource } : {}),
+    spaceId: itemSpaceId,
     ...(matchedQuarantine ? { itemDriftedReason: matchedQuarantine.reason } : {}),
     itemStale
   });

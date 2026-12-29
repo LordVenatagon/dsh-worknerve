@@ -15,11 +15,12 @@ import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import { purgeBrowserProfileSafe, resolveBrowserProfileDir, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type PublishGateHttpPort, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { classifySourceNetworkError, createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, TLS_UNTRUSTED_CA_REASON, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
+import { classifyNetworkDiagnostics, fingerprintHttpPlatform, normalizeSourceOriginKey, type DetectedHttpPlatform, type FingerprintAuthScheme, type HttpFingerprintInput, type HttpPlatformFingerprint, type NetworkDiagnosticCategory, type NetworkDiagnosticsResult } from './protocol-fingerprint.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
-export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+export { checkAdapterSdkCompatibility, classifyNetworkDiagnostics, classifySourceNetworkError, enterpriseBasePath, fingerprintHttpPlatform, normalizeSourceOriginKey, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type DetectedHttpPlatform, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type FingerprintAuthScheme, type HostFsOps, type HostPathOps, type HttpFingerprintInput, type HttpPlatformFingerprint, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkDiagnosticCategory, type NetworkDiagnosticsResult, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
 
 export type ConfirmedSubjectViewerIdentity = Readonly<{
   personId: string;
@@ -163,6 +164,7 @@ export type DynamicWorkshopWorkspaceScopeBridge = Readonly<{
 export type DynamicWorkshopActivationInput = DynamicWorkshopBridge & Readonly<{
   pluginName?: string; packageRootDir?: string; packageVersion?: string; skillsDir?: string; cliScriptPath?: string;
   toolNames?: readonly string[];
+  publishGate?: PublishGateHttpPort;
   cdpExplorer?: Readonly<{ summarizeWorkshopPortalProbe: (input: any, hooks?: any) => Promise<Readonly<Record<string, unknown>>> }>;
   workspaceScope?: DynamicWorkshopWorkspaceScopeBridge;
   registerWorkshopTools?: (targetCtx: any, deps: any, toolsService?: any, onDisposer?: (dispose: () => void) => void) => readonly unknown[];
@@ -170,7 +172,7 @@ export type DynamicWorkshopActivationInput = DynamicWorkshopBridge & Readonly<{
 export type EnterpriseWorkshopHostDeps = Readonly<{
   businessDbPath: string; credentialDbPath: string; skillsDir?: string; packageRootDir?: string; artifactOutputDir?: string;
   cliScriptPath?: string; nodeExecutablePath?: string; defaultSubject?: string; llmMode?: 'offline' | 'live'; role?: 'workbench' | 'unified';
-  syncIntervalSec?: number; trace?: boolean; endpointsConfig?: unknown; plugins: readonly AdapterPlugin[];
+  syncIntervalSec?: number; workspaceCacheTtlMs?: number; trace?: boolean; endpointsConfig?: unknown; plugins: readonly AdapterPlugin[];
   probePortal?: (input: WorkshopProbePortalInput) => Promise<Readonly<Record<string, unknown>>>;
   fsOps?: HostFsOps; pathOps?: HostPathOps;
   openFoundation?: (options: Readonly<{ businessDbPath: string; credentialDbPath: string; plugins: readonly AdapterPlugin[]; endpoints: Readonly<Record<string, HttpOperationEndpoint>> }>) => Promise<PersistentAdapterFoundation>;
@@ -184,6 +186,7 @@ export type AttachEnterpriseWorkshopOptions = Readonly<{ suppressReadyLog?: bool
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_WORKFLOW_JSON_BYTES = 64 * 1024;
 const MAX_WORKFLOW_HISTORY_ENTRIES = 12;
+const DEFAULT_WORKSPACE_CACHE_TTL_MS = 30_000;
 const DEFAULT_WORKSHOP_WORKSPACE_TITLE = 'WorkNerve Adapter 工作坊';
 const WORKSHOP_MARKER_FILE = 'worknerve-adapter.workspace.json';
 const WORKSHOP_MARKER_SCHEMA_VERSION = 'worknerve.workshop-workspace/v1';
@@ -446,8 +449,20 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
   const trace = deps.trace === true;
   const fsOps = deps.fsOps ?? defaultFsOps;
   const pathOps = deps.pathOps ?? defaultPathOps;
+  const workspaceCacheTtlMs =
+    typeof deps.workspaceCacheTtlMs === 'number' && Number.isFinite(deps.workspaceCacheTtlMs) && deps.workspaceCacheTtlMs >= 0
+      ? deps.workspaceCacheTtlMs
+      : DEFAULT_WORKSPACE_CACHE_TTL_MS;
+  const stageBExtraHeadersBySource: Record<string, Record<string, string>> = {};
   const openFoundation = deps.openFoundation ?? (async ({ businessDbPath, credentialDbPath, plugins, endpoints }) =>
-    openPersistentAdapterFoundation({ businessDbPath, credentialDbPath, plugins, transport: createCompositeEnterpriseTransport(endpoints), clock, nowIso }));
+    openPersistentAdapterFoundation({
+      businessDbPath,
+      credentialDbPath,
+      plugins,
+      transport: createCompositeEnterpriseTransport(endpoints, { extraHeadersBySource: stageBExtraHeadersBySource }),
+      clock,
+      nowIso
+    }));
   const buildChecklist = deps.buildMemberOnboardingChecklist ?? buildMemberOnboardingChecklist;
   const planUpdate = deps.planWorkshopUpdate ?? planWorkshopUpdate;
   const checkRollback = deps.validateSafeRollback ?? validateSafeRollback;
@@ -472,10 +487,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     const bindingsByInstance = new Map<string, readonly BoundSourceInstance[]>();
     const topologyBySource = new Map<string, SourceTopologyInstance>();
     const activeControllers = new Set<AbortController>();
-    const cachedWorkspaceBySubject = new Map<string, { dataEpoch: number; generation: string; result: UnifiedBusinessQueryResult }>();
+    const cachedWorkspaceBySubject = new Map<string, { dataEpoch: number; generation: string; cachedAtMs: number; result: UnifiedBusinessQueryResult }>();
     const bridgeListeners = new Set<(event: EnterpriseBridgeEvent) => void>();
     const capturedCookiesByHost = new Map<string, AuthBCapturedHostCookies>();
     const candidateProbeCredentials = new Map<string, Map<string, CandidateProbeCredentialEntry>>();
+    const stageBAuthHeadersBySubject = new Map<string, Map<string, Readonly<Record<string, string>>>>();
     const pendingCredentialPrompts = new Map<string, { prompt: CredentialPromptPayload; resolve: (r: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void; timer: ReturnType<typeof setTimeout> }>();
     const pendingApprovalRequests = new Map<string, PendingApprovalEntry>();
     const knownWorkspaceIdToCwd = new Map<string, string>();
@@ -1550,30 +1566,60 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       activeControllers.add(controller);
       return { controller, release: () => { activeControllers.delete(controller); } };
     };
-    const resolvePendingCredentialPrompt = (requestId: string | undefined, sourceInstanceId: string, outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>): boolean => {
-      let matchedId = requestId;
-      if (!matchedId) {
-        for (const [id, entry] of pendingCredentialPrompts.entries()) if (entry.prompt.sourceInstanceId === sourceInstanceId) { matchedId = id; break; }
+    const resolvePendingCredentialPrompt = (
+      requestId: string | undefined,
+      sourceInstanceId: string,
+      outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>
+    ): boolean => {
+      const cleanReqId = typeof requestId === 'string' && requestId.trim().length > 0 ? requestId.trim() : undefined;
+      const cleanSource = typeof sourceInstanceId === 'string' ? sourceInstanceId.trim() : '';
+      const normSourceKey = cleanSource ? normalizeSourceOriginKey(cleanSource) : undefined;
+      let matchedId = cleanReqId && pendingCredentialPrompts.has(cleanReqId) ? cleanReqId : undefined;
+      if (!matchedId && cleanReqId) {
+        for (const [id, entry] of pendingCredentialPrompts.entries()) {
+          if (entry.prompt.promptId === cleanReqId || entry.prompt.requestId === cleanReqId) {
+            matchedId = id;
+            break;
+          }
+        }
+      }
+      if (!matchedId && cleanSource) {
+        const cleanSourceLower = cleanSource.toLowerCase();
+        for (const [id, entry] of pendingCredentialPrompts.entries()) {
+          const entryOrigin = entry.prompt.originHost?.toLowerCase();
+          if (
+            entry.prompt.sourceInstanceId === cleanSource ||
+            entry.prompt.sourceInstanceId.toLowerCase() === cleanSourceLower ||
+            (entryOrigin && (entryOrigin === cleanSourceLower || (normSourceKey && entryOrigin === normSourceKey.toLowerCase())))
+          ) {
+            matchedId = id;
+            break;
+          }
+        }
       }
       if (!matchedId || !pendingCredentialPrompts.has(matchedId)) return false;
       const entry = pendingCredentialPrompts.get(matchedId)!;
       pendingCredentialPrompts.delete(matchedId);
       clearTimeout(entry.timer);
       notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: matchedId }));
-      entry.resolve(outcome);
+      try {
+        entry.resolve(Object.freeze({ ...outcome }));
+      } catch (e) {
+        void e;
+      }
       return true;
     };
 
-    const normalizeCandidateHost = (raw: string | undefined): string | undefined => {
-      if (typeof raw !== 'string') return undefined;
-      const trimmed = raw.trim();
-      if (!trimmed || /\s/.test(trimmed)) return undefined;
+    const normalizeCandidateHost = (raw: string | undefined): string | undefined => normalizeSourceOriginKey(raw);
+
+    const extractHostAndSubpath = (normalizedKey: string): Readonly<{ bareHost: string; path: string }> | undefined => {
       try {
-        const parsed = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
-        if (parsed.username || parsed.password) return undefined;
-        if (!/^https?:\/\//i.test(trimmed) && (parsed.pathname !== '/' || parsed.search || parsed.hash)) return undefined;
-        return parsed.host.toLowerCase();
+        const parsed = /^https?:\/\//i.test(normalizedKey)
+          ? new URL(normalizedKey)
+          : new URL(`https://${normalizedKey}`);
+        const bareHost = parsed.host.toLowerCase().replace(/:(?:80|443)$/, '');
+        const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+        return Object.freeze({ bareHost, path: cleanPath === '/' ? '' : cleanPath });
       } catch {
         return undefined;
       }
@@ -1581,6 +1627,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
     const clearSubjectCandidateProbeCredentials = (subject: string) => {
       candidateProbeCredentials.delete(subject);
+      const subjStageB = stageBAuthHeadersBySubject.get(subject);
+      if (subjStageB) {
+        for (const sourceId of subjStageB.keys()) {
+          delete stageBExtraHeadersBySource[sourceId];
+        }
+        stageBAuthHeadersBySubject.delete(subject);
+      }
     };
 
     const recordCapturedLocalCookie = (subject: string, host: string, c: AuthBCapturedHostCookies) => {
@@ -1672,17 +1725,41 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
     const findCandidateProbeCredential = (subject: string, hostOrUrl: string): CandidateProbeCredentialEntry | undefined => {
       if (closed || isExplicitlyRevoked(subject)) return undefined;
-      const normHost = normalizeCandidateHost(hostOrUrl);
-      if (!normHost) return undefined;
+      const normKey = normalizeCandidateHost(hostOrUrl);
+      if (!normKey) return undefined;
       const subjMap = candidateProbeCredentials.get(subject);
       if (!subjMap || subjMap.size === 0) return undefined;
-      const exact = subjMap.get(normHost);
+      const exact = subjMap.get(normKey);
       if (exact && !isCandidateEntryExpired(exact)) return exact;
-      const bareHost = normHost.replace(/:(?:80|443)$/, '');
-      for (const [k, v] of subjMap.entries()) {
-        if (k.replace(/:(?:80|443)$/, '') === bareHost && !isCandidateEntryExpired(v)) return v;
+
+      const queryParts = extractHostAndSubpath(normKey);
+      if (!queryParts) return undefined;
+
+      // 1) Scheme-agnostic exact host+subpath match or longest subpath prefix match on the same host
+      //    (guarantees https://rd.corp/gitlab and https://rd.corp/jenkins NEVER collide — T1-02).
+      let bestPrefixMatch: CandidateProbeCredentialEntry | undefined;
+      let bestPrefixLen = -1;
+      let bareHostFallback: CandidateProbeCredentialEntry | undefined;
+
+      for (const [storedKey, entry] of subjMap.entries()) {
+        if (isCandidateEntryExpired(entry)) continue;
+        const storedParts = extractHostAndSubpath(storedKey);
+        if (!storedParts || storedParts.bareHost !== queryParts.bareHost) continue;
+        if (storedParts.path === queryParts.path) return entry;
+        if (storedParts.path.length > 0) {
+          const isPrefix =
+            queryParts.path.length > storedParts.path.length &&
+            queryParts.path.startsWith(`${storedParts.path}/`);
+          if (isPrefix && storedParts.path.length > bestPrefixLen) {
+            bestPrefixLen = storedParts.path.length;
+            bestPrefixMatch = entry;
+          }
+        } else if (!bareHostFallback) {
+          // Host-only fallback ONLY for stored entries with no subpath (backward compat).
+          bareHostFallback = entry;
+        }
       }
-      return undefined;
+      return bestPrefixMatch ?? bareHostFallback;
     };
 
     const synthesizeCandidateSecretFromFields = (
@@ -1828,8 +1905,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const sourceId = `candidate:${normHost}`;
       let resolved = resolvePendingCredentialPrompt(input.promptId, sourceId, { ok: true });
       if (!resolved) {
+        const normHostLower = normHost.toLowerCase();
         for (const [id, entry] of [...pendingCredentialPrompts.entries()]) {
-          if (entry.prompt.originHost?.toLowerCase() === normHost) {
+          if (entry.prompt.originHost?.toLowerCase() === normHostLower) {
             resolved = resolvePendingCredentialPrompt(id, entry.prompt.sourceInstanceId, { ok: true });
             break;
           }
@@ -1899,7 +1977,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         allowBrowserFallback?: boolean;
         browserLoginUrl?: string;
       }>
-    ): Readonly<{ promptId: string; originHost: string }> => {
+    ): Readonly<{
+      promptId: string;
+      originHost: string;
+      waitForResolution: () => Promise<Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>>;
+    }> => {
       const normHost = normalizeCandidateHost(input.originHost) ?? input.originHost.trim().toLowerCase();
       const promptId = input.promptId?.trim() || `cand-cred-${globalThis.crypto.randomUUID()}`;
       const authMode: CandidateProbeAuthMode =
@@ -1939,14 +2021,112 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         ...(cleanBrowserLoginUrl ? { browserLoginUrl: cleanBrowserLoginUrl } : {})
       });
       const timer = setTimeout(() => {
-        if (pendingCredentialPrompts.delete(promptId)) {
-          notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: promptId }));
-        }
+        resolvePendingCredentialPrompt(promptId, sourceInstanceId, {
+          ok: false,
+          cancelled: true,
+          reason: 'timed-out-waiting-for-user-input'
+        });
       }, 300_000);
       if (typeof timer.unref === 'function') timer.unref();
-      pendingCredentialPrompts.set(promptId, { prompt, resolve: () => {}, timer });
+      let settled = false;
+      let resolveCompletion!: (r: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void;
+      const completion = new Promise<Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>>(res => {
+        resolveCompletion = res;
+      });
+      const resolveOnce = (outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => {
+        if (settled) return;
+        settled = true;
+        resolveCompletion(Object.freeze({ ...outcome }));
+      };
+      pendingCredentialPrompts.set(promptId, { prompt, resolve: resolveOnce, timer });
       notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
-      return Object.freeze({ promptId, originHost: normHost });
+      return Object.freeze({ promptId, originHost: normHost, waitForResolution: () => completion });
+    };
+
+    const extractStageBCredentialFromCandidate = (
+      matched: CandidateProbeCredentialEntry
+    ): Readonly<{ secret: string; extraHeaders?: Readonly<Record<string, string>> }> => {
+      const extraHeaders: Record<string, string> = {};
+      const pickField = (...names: readonly string[]): string | undefined => {
+        if (!matched.fields) return undefined;
+        const lowerSet = new Set(names.map(n => n.toLowerCase()));
+        for (const [k, v] of Object.entries(matched.fields)) {
+          if (lowerSet.has(k.toLowerCase()) && v.trim().length > 0) return v.trim();
+        }
+        return undefined;
+      };
+
+      if (matched.fields) {
+        for (const [k, v] of Object.entries(matched.fields)) {
+          const cleanKey = k.trim();
+          const cleanVal = v.trim();
+          if (/^x-[A-Za-z0-9-]+$/i.test(cleanKey) && cleanVal.length > 0) {
+            extraHeaders[cleanKey] = cleanVal;
+          }
+        }
+      }
+
+      if (matched.authMode === 'custom-header') {
+        let headerName = pickField('headerName', 'header', 'headerKey');
+        let headerValue = pickField('headerValue', 'apiKey', 'keyValue');
+        if ((!headerName || !headerValue) && matched.secretValue.includes(':')) {
+          const colon = matched.secretValue.indexOf(':');
+          const parsedName = matched.secretValue.slice(0, colon).trim();
+          const parsedVal = matched.secretValue.slice(colon + 1).trim();
+          if (!headerName && /^[A-Za-z0-9-]+$/.test(parsedName)) headerName = parsedName;
+          if (!headerValue && parsedVal) headerValue = parsedVal;
+        }
+        if (headerName && headerValue && /^[A-Za-z0-9-]+$/.test(headerName)) {
+          extraHeaders[headerName] = headerValue;
+        }
+        const cleanSecret = headerValue || matched.secretValue;
+        return Object.freeze({
+          secret: cleanSecret,
+          ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders: Object.freeze(extraHeaders) } : {})
+        });
+      }
+
+      if (matched.authMode === 'multi-field' && matched.fields) {
+        const headerName = pickField('headerName', 'header', 'headerKey');
+        const headerValue = pickField('headerValue', 'keyValue');
+        if (headerName && headerValue && /^[A-Za-z0-9-]+$/.test(headerName)) {
+          extraHeaders[headerName] = headerValue;
+        }
+        const username = pickField('username', 'user', 'account', 'login', 'domainUser', 'workNo', 'employeeId');
+        const password = pickField('password', 'passwd', 'pass', 'apiToken', 'pat');
+        const appId = pickField('appKey', 'appId', 'clientId', 'accessKeyId');
+        const appSecret = pickField('appSecret', 'clientSecret', 'accessKeySecret', 'secretKey');
+        const primaryToken = pickField('token', 'secret', 'apiKey', 'headerValue', 'keyValue');
+        // Preserve structured non-primary header/tenant fields cleanly without cramming raw JSON into Bearer token (T1-04).
+        for (const [k, v] of Object.entries(matched.fields)) {
+          const cleanKey = k.trim();
+          const cleanVal = v.trim();
+          if (!cleanKey || !cleanVal) continue;
+          const lower = cleanKey.toLowerCase();
+          if (
+            lower === 'tenant' || lower === 'tenantid' || lower === 'orgid' ||
+            lower === 'workspaceid' || lower === 'region' || lower === 'appid' || lower === 'appkey'
+          ) {
+            const headerKey = `X-WorkNerve-Auth-${cleanKey.replace(/[^A-Za-z0-9-]/g, '-')}`;
+            if (!extraHeaders[headerKey]) extraHeaders[headerKey] = cleanVal;
+          }
+        }
+        const cleanSecret =
+          (username && password ? `${username}:${password}` : undefined) ??
+          (appId && appSecret ? `${appId}:${appSecret}` : undefined) ??
+          primaryToken ??
+          Object.values(matched.fields).find(v => v.trim().length > 0)?.trim() ??
+          matched.secretValue;
+        return Object.freeze({
+          secret: cleanSecret,
+          ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders: Object.freeze(extraHeaders) } : {})
+        });
+      }
+
+      return Object.freeze({
+        secret: matched.secretValue,
+        ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders: Object.freeze(extraHeaders) } : {})
+      });
     };
 
     const seedCandidateProbeCredentialsForManifest = (manifest: TrustedAssetPackageManifest, subject = activeSubject): number => {
@@ -1970,11 +2150,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         const allAllowedMatchTarget = inst.allowedHosts.every(rawHost => {
           if (typeof rawHost !== 'string' || /^https?:\/\//i.test(rawHost.trim())) return false;
           const norm = normalizeCandidateHost(rawHost);
-          return Boolean(norm && norm.replace(/:(?:80|443)$/, '') === targetBareHost);
+          const parts = norm ? extractHostAndSubpath(norm) : undefined;
+          return Boolean(parts && parts.bareHost === targetBareHost);
         });
         if (!allAllowedMatchTarget) continue;
 
-        const matched = findCandidateProbeCredential(subject, targetHost);
+        // T1-02: Look up by full targetBase (preserving subpath such as /gitlab vs /jenkins)
+        const matched = findCandidateProbeCredential(subject, targetBase);
 
         if (inst.authMode === 'browser-session') {
           let cookieHeader = matched?.authMode === 'browser-session' ? matched.secretValue : undefined;
@@ -1998,7 +2180,18 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         }
 
         if (!matched || matched.authMode === 'browser-session') continue;
-        foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: matched.secretValue });
+        // T1-04: Preserve custom-header / multi-field auth payloads without cramming JSON into Bearer token
+        const extracted = extractStageBCredentialFromCandidate(matched);
+        foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: extracted.secret });
+        if (extracted.extraHeaders && Object.keys(extracted.extraHeaders).length > 0) {
+          let subjHeaders = stageBAuthHeadersBySubject.get(subject);
+          if (!subjHeaders) {
+            subjHeaders = new Map();
+            stageBAuthHeadersBySubject.set(subject, subjHeaders);
+          }
+          subjHeaders.set(inst.sourceInstanceId, extracted.extraHeaders);
+          stageBExtraHeadersBySource[inst.sourceInstanceId] = { ...extracted.extraHeaders };
+        }
         syncRunner?.clearSourceSyncBackoff(subject, inst.sourceInstanceId);
         seeded += 1;
       }
@@ -2307,13 +2500,28 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (closed) return { ok: false as const, reason: 'unavailable' as const };
       const g = getActiveGrant(subject);
       if (!g) return { ok: false as const, reason: 'revoked' as const };
+      const nowMs = clock();
       const cached = cachedWorkspaceBySubject.get(subject);
-      if (!options && cached && cached.dataEpoch === dataEpoch && cached.generation === g.generation) {
+      if (
+        !options &&
+        cached &&
+        cached.dataEpoch === dataEpoch &&
+        cached.generation === g.generation &&
+        nowMs >= cached.cachedAtMs &&
+        nowMs - cached.cachedAtMs < workspaceCacheTtlMs
+      ) {
         return { ok: true as const, result: cached.result };
       }
       const res = businessContext.queryWorkspace(subject, g.accessEpoch, g.generation, options);
       if (!res.ok) return { ok: false as const, reason: 'revoked' as const };
-      if (!options) cachedWorkspaceBySubject.set(subject, { dataEpoch, generation: g.generation, result: res.value });
+      if (!options) {
+        cachedWorkspaceBySubject.set(subject, {
+          dataEpoch,
+          generation: g.generation,
+          cachedAtMs: nowMs,
+          result: res.value
+        });
+      }
       return { ok: true as const, result: res.value };
     };
 
@@ -3784,14 +3992,30 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         case 'set-token': {
           const target = asNonEmptyString(payload.subject), sid = asNonEmptyString(payload.sourceInstanceId), secret = asNonEmptyString(payload.secret);
           if (!target || !sid || !secret) return err('invalid-data', 'set-token requires subject, sourceInstanceId, and secret');
+          // T1-10: Re-grant owner session cleanly when an authenticated owner submits fresh credentials
+          // (e.g. after RESET_LOCAL_DATA), preventing permanent 403 lockout.
+          let regranted = false;
+          if (!getActiveGrant(target)) {
+            foundation.grant(target);
+            knownSubjects.add(target);
+            regranted = true;
+            notifyBridge(Object.freeze({ kind: 'granted', subject: target }));
+          }
           foundation.setCredential(target, sid, { mode: 'token', secret }); syncRunner.clearSourceSyncBackoff(target, sid);
-          return ok(Object.freeze({ subject: target, sourceInstanceId: sid, mode: 'token', stored: true }));
+          return ok(Object.freeze({ subject: target, sourceInstanceId: sid, mode: 'token', stored: true, ...(regranted ? { regranted: true } : {}) }));
         }
         case 'set-cookie': {
           const target = asNonEmptyString(payload.subject), sid = asNonEmptyString(payload.sourceInstanceId), ch = asNonEmptyString(payload.cookieHeader), exp = asNonEmptyString(payload.expiresAt);
           if (!target || !sid || !ch || !exp || !Number.isFinite(Date.parse(exp))) return err('invalid-data', 'set-cookie requires subject, sourceInstanceId, cookieHeader, and valid ISO expiresAt');
+          let regranted = false;
+          if (!getActiveGrant(target)) {
+            foundation.grant(target);
+            knownSubjects.add(target);
+            regranted = true;
+            notifyBridge(Object.freeze({ kind: 'granted', subject: target }));
+          }
           foundation.setCredential(target, sid, { mode: 'browser-session', cookieHeader: ch, expiresAt: exp }); syncRunner.clearSourceSyncBackoff(target, sid);
-          return ok(Object.freeze({ subject: target, sourceInstanceId: sid, mode: 'browser-session', expiresAt: exp, stored: true }));
+          return ok(Object.freeze({ subject: target, sourceInstanceId: sid, mode: 'browser-session', expiresAt: exp, stored: true, ...(regranted ? { regranted: true } : {}) }));
         }
         case 'check': return wrap(await syncRunner.runCheckForSubject(subject));
         case 'sync': return wrap(await syncRunner.runSyncForSubject(subject, { force: payload.force !== false, reconcileBaseline: payload.reconcileBaseline === true }));
@@ -3869,7 +4093,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         return Object.freeze({ ok: false, status: 0, contentType: '', bodyText: '', finalUrl: currentUrl.href, headers: Object.freeze({}), usedCredential: false, hasStoredCredential: false, error: 'Only http/https URLs are permitted' });
       }
       const originHost = currentUrl.host.toLowerCase();
-      const stored = findCandidateProbeCredential(activeSubject, originHost);
+      // T1-02: Lookup using full URL (preserving subpath) so /gitlab and /jenkins never collide.
+      const stored = findCandidateProbeCredential(activeSubject, currentUrl.href);
       const hasStoredCredential = Boolean(stored);
       const useCred = req.useStoredCredential !== false && Boolean(stored);
       const timeoutMs = Math.min(6_000, Math.max(500, typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) ? req.timeoutMs : 6_000));
@@ -3879,16 +4104,19 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         if (stored.authMode === 'browser-session') {
           headers.Cookie = stored.secretValue;
         } else if (stored.authMode === 'custom-header') {
-          const hName = stored.fields?.headerName?.trim();
-          const hVal = stored.fields?.headerValue?.trim();
-          if (hName && hVal && /^[A-Za-z0-9-]+$/.test(hName)) {
-            headers[hName] = hVal;
-          } else {
-            const colon = stored.secretValue.indexOf(':');
-            if (colon > 0) {
-              const k = stored.secretValue.slice(0, colon).trim();
-              const v = stored.secretValue.slice(colon + 1).trim();
-              if (/^[A-Za-z0-9-]+$/.test(k) && v) headers[k] = v;
+          const extracted = extractStageBCredentialFromCandidate(stored);
+          if (extracted.extraHeaders) Object.assign(headers, extracted.extraHeaders);
+        } else if (stored.authMode === 'multi-field') {
+          const extracted = extractStageBCredentialFromCandidate(stored);
+          if (extracted.extraHeaders) Object.assign(headers, extracted.extraHeaders);
+          const looksLikeJsonPayload = extracted.secret.startsWith('{') && extracted.secret.endsWith('}');
+          if (!looksLikeJsonPayload && extracted.secret.length > 0) {
+            if ((hint === 'jenkins' || hint === 'confluence') && extracted.secret.includes(':')) {
+              headers.Authorization = `Basic ${Buffer.from(extracted.secret, 'utf8').toString('base64')}`;
+            } else if (hint === 'gitlab') {
+              headers['PRIVATE-TOKEN'] = extracted.secret;
+            } else if (!extracted.extraHeaders || Object.keys(extracted.extraHeaders).length === 0) {
+              headers.Authorization = `Bearer ${extracted.secret}`;
             }
           }
         } else if (
@@ -3999,7 +4227,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       buildViewerIdentityPayload, setViewerIdentityForSubject, recoverNetworkForSubject,
       submitEverydayFeedbackReport, resetLocalDataForSubject, storeCandidateProbeCredential,
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
-      resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
+      resolvePendingCredentialPrompt, getPublishGate: () => activeWorkshopExtension?.publishGate,
+      bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
     });
 
@@ -4114,8 +4343,20 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             const requestId = `cred-${globalThis.crypto.randomUUID()}`;
             const prompt: CredentialPromptPayload = Object.freeze({ requestId, sourceInstanceId: sid, label: inst.label || sid, pluginId: inst.pluginId, authMode: inst.authMode, authChannel: inst.authMode === 'browser-session' ? 'Auth-B' : inst.authMode === 'token' ? 'Auth-A' : 'public', allowedHosts: Object.freeze([...inst.allowedHosts]), ...(asNonEmptyString(rec?.reason) ? { reason: asNonEmptyString(rec?.reason) } : {}) });
             const outcome = await new Promise<Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>>(resP => {
-              const timer = setTimeout(() => { if (pendingCredentialPrompts.delete(requestId)) { notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId })); resP({ ok: false, reason: 'timed-out-waiting-for-user-input' }); } }, 120_000);
-              pendingCredentialPrompts.set(requestId, { prompt, resolve: resP, timer });
+              let settled = false;
+              const settleOnce = (result: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => {
+                if (settled) return;
+                settled = true;
+                resP(Object.freeze({ ...result }));
+              };
+              const timer = setTimeout(() => {
+                if (pendingCredentialPrompts.delete(requestId)) {
+                  notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId }));
+                  settleOnce({ ok: false, cancelled: true, reason: 'timed-out-waiting-for-user-input' });
+                }
+              }, 120_000);
+              if (typeof timer.unref === 'function') timer.unref();
+              pendingCredentialPrompts.set(requestId, { prompt, resolve: settleOnce, timer });
               notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
             });
             return outcome.ok ? finishSync('prompt') : fail(outcome.reason ?? 'cancelled', outcome.reason ?? 'cancelled', { ...outcome, sourceInstanceId: sid, method });
@@ -4134,6 +4375,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       activeControllers.clear();
       capturedCookiesByHost.clear();
       candidateProbeCredentials.clear();
+      stageBAuthHeadersBySubject.clear();
+      for (const k of Object.keys(stageBExtraHeadersBySource)) delete stageBExtraHeadersBySource[k];
+      for (const [reqId, entry] of [...pendingCredentialPrompts.entries()]) {
+        pendingCredentialPrompts.delete(reqId);
+        clearTimeout(entry.timer);
+        try { entry.resolve(Object.freeze({ ok: false, cancelled: true, reason: 'host-closed' })); } catch (e) { void e; }
+      }
       knownWorkspaceIdToCwd.clear();
       supersedePendingApprovals(activeSubject, 'host-closed');
       foundation.close();
@@ -4530,6 +4778,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       deletePersonalLayerForSubject,
       installFromSource: lifecycle.installFromSource,
       getAdapterDetails: lifecycle.buildAdapterDetailsPayload,
+      getStageBSourceAuthHeaders: (sourceInstanceId: string, subject = activeSubject) =>
+        stageBAuthHeadersBySubject.get(subject)?.get(sourceInstanceId),
+      emitCandidateCredentialPrompt,
       bridge
     });
 

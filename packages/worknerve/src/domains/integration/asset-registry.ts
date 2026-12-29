@@ -10,6 +10,7 @@ import {
   type EnterpriseStandardCategory,
   type EnterpriseStandardSpec,
   type SemanticDescriptor,
+  type SourceTopologyInstance,
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
 
@@ -25,20 +26,30 @@ export type InstalledAssetPackage = Readonly<{
   approval: ExternalApprovalRecord;
 }>;
 
+export type SpaceOverlayPackage = Readonly<{
+  spaceId: string;
+  overlayKey: string;
+  installed: InstalledAssetPackage;
+}>;
+
 export type LayeredStandardEntry = Readonly<{
   sourceScope: AssetScope;
   packageId: string;
   packageVersion: string;
   systemId?: string;
+  spaceId?: string;
   standard: EnterpriseStandardSpec;
 }>;
 
 export type ProjectedContextAssets = Readonly<{
+  spaceId?: string;
   enterprisePackage?: Readonly<{ packageId: string; packageVersion: string; digest: string }>;
   systemPackages: readonly Readonly<{ systemId: string; packageId: string; packageVersion: string; digest: string }>[];
+  spaceOverlays?: readonly Readonly<{ spaceId: string; overlayKey: string; packageId: string; packageVersion: string; digest: string }>[];
   standards: readonly LayeredStandardEntry[];
   semantics: readonly SemanticDescriptor[];
   consumptionHints: readonly ConsumptionHint[];
+  topology?: readonly SourceTopologyInstance[];
   calendarPolicy?: CalendarPolicySpec;
 }>;
 
@@ -209,11 +220,18 @@ export function compareSemver(a: string, b: string): number | undefined {
 export function createTrustedAssetRegistry() {
   let enterprisePackage: InstalledAssetPackage | undefined;
   const systemPackages = new Map<string, InstalledAssetPackage>();
+  const spaceOverlays = new Map<string, Map<string, InstalledAssetPackage>>();
 
-  async function prepareInstall(
+  function normalizeSpaceId(spaceId: string | undefined): string | undefined {
+    if (typeof spaceId !== 'string') return undefined;
+    const trimmed = spaceId.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  async function validateAndCheckDigest(
     manifest: TrustedAssetPackageManifest,
     approval: ExternalApprovalRecord
-  ): Promise<AdapterResult<PreparedAssetInstall>> {
+  ): Promise<AdapterResult<string>> {
     const valid = validateAssetPackageManifest(manifest);
     if (!valid.ok) {
       return {
@@ -239,63 +257,81 @@ export function createTrustedAssetRegistry() {
         }
       };
     }
+    return { ok: true, value: actualDigest };
+  }
+
+  function validateSystemOverlayConstraints(
+    manifest: TrustedAssetPackageManifest
+  ): AdapterResult<true> {
+    if (manifest.calendarPolicy !== undefined) {
+      return {
+        ok: false,
+        error: {
+          code: 'forbidden',
+          message: 'System package cannot override enterprise calendarPolicy red lines'
+        }
+      };
+    }
+    if (manifest.authorities.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'forbidden',
+          message: 'System package cannot override enterprise source authority declarations'
+        }
+      };
+    }
+    if (manifest.dependsOnEnterprise) {
+      if (!enterprisePackage || enterprisePackage.manifest.packageId !== manifest.dependsOnEnterprise.packageId) {
+        return {
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message: `Missing required enterprise package ${manifest.dependsOnEnterprise.packageId}`
+          }
+        };
+      }
+      const cmp = compareSemver(
+        enterprisePackage.manifest.packageVersion,
+        manifest.dependsOnEnterprise.minVersion
+      );
+      if (cmp === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message:
+              `Invalid semver version comparison: enterprise ${enterprisePackage.manifest.packageVersion} ` +
+              `vs minVersion ${manifest.dependsOnEnterprise.minVersion}`
+          }
+        };
+      }
+      if (cmp < 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message:
+              `Enterprise package ${enterprisePackage.manifest.packageId}@${enterprisePackage.manifest.packageVersion} ` +
+              `is older than required minVersion ${manifest.dependsOnEnterprise.minVersion}`
+          }
+        };
+      }
+    }
+    return { ok: true, value: true };
+  }
+
+  async function prepareInstall(
+    manifest: TrustedAssetPackageManifest,
+    approval: ExternalApprovalRecord
+  ): Promise<AdapterResult<PreparedAssetInstall>> {
+    const digestRes = await validateAndCheckDigest(manifest, approval);
+    if (!digestRes.ok) return digestRes;
+    const actualDigest = digestRes.value;
 
     if (manifest.scope === 'system') {
-      if (manifest.calendarPolicy !== undefined) {
-        return {
-          ok: false,
-          error: {
-            code: 'forbidden',
-            message: 'System package cannot override enterprise calendarPolicy red lines'
-          }
-        };
-      }
-      if (manifest.authorities.length > 0) {
-        return {
-          ok: false,
-          error: {
-            code: 'forbidden',
-            message: 'System package cannot override enterprise source authority declarations'
-          }
-        };
-      }
-      if (manifest.dependsOnEnterprise) {
-        if (!enterprisePackage || enterprisePackage.manifest.packageId !== manifest.dependsOnEnterprise.packageId) {
-          return {
-            ok: false,
-            error: {
-              code: 'unsupported',
-              message: `Missing required enterprise package ${manifest.dependsOnEnterprise.packageId}`
-            }
-          };
-        }
-        const cmp = compareSemver(
-          enterprisePackage.manifest.packageVersion,
-          manifest.dependsOnEnterprise.minVersion
-        );
-        if (cmp === undefined) {
-          return {
-            ok: false,
-            error: {
-              code: 'unsupported',
-              message:
-                `Invalid semver version comparison: enterprise ${enterprisePackage.manifest.packageVersion} ` +
-                `vs minVersion ${manifest.dependsOnEnterprise.minVersion}`
-            }
-          };
-        }
-        if (cmp < 0) {
-          return {
-            ok: false,
-            error: {
-              code: 'unsupported',
-              message:
-                `Enterprise package ${enterprisePackage.manifest.packageId}@${enterprisePackage.manifest.packageVersion} ` +
-                `is older than required minVersion ${manifest.dependsOnEnterprise.minVersion}`
-            }
-          };
-        }
-      }
+      const sysValid = validateSystemOverlayConstraints(manifest);
+      if (!sysValid.ok) return sysValid;
       const systemId = manifest.systemId!;
       const previous = systemPackages.get(systemId)?.manifest;
       const revisionImpact = previous ? classifyAssetRevision(previous, manifest) : undefined;
@@ -321,11 +357,107 @@ export function createTrustedAssetRegistry() {
 
   async function installPackage(
     manifest: TrustedAssetPackageManifest,
-    approval: ExternalApprovalRecord
+    approval: ExternalApprovalRecord,
+    options?: Readonly<{ spaceId?: string }>
   ): Promise<AdapterResult<PreparedAssetInstall>> {
+    const targetSpace = normalizeSpaceId(options?.spaceId);
+    if (targetSpace && targetSpace !== 's_root') {
+      return installSpaceOverlay(targetSpace, manifest, approval);
+    }
     const prepared = await prepareInstall(manifest, approval);
     if (!prepared.ok) return prepared;
     return { ok: true, value: commitPreparedInstall(prepared.value) };
+  }
+
+  /**
+   * Composable Multi-Space Overlay (B-03):
+   * Mounts an additive space-scoped package (system or space-scoped enterprise overlay) onto
+   * `spaceId` without clobbering the base enterprise package or unrelated spaces.
+   */
+  async function installSpaceOverlay(
+    spaceId: string,
+    manifest: TrustedAssetPackageManifest,
+    approval: ExternalApprovalRecord
+  ): Promise<AdapterResult<PreparedAssetInstall>> {
+    const cleanSpace = normalizeSpaceId(spaceId);
+    if (!cleanSpace) {
+      return { ok: false, error: { code: 'invalid-data', message: 'Valid non-empty spaceId is required' } };
+    }
+    const digestRes = await validateAndCheckDigest(manifest, approval);
+    if (!digestRes.ok) return digestRes;
+    const actualDigest = digestRes.value;
+    if (manifest.scope === 'system') {
+      const sysValid = validateSystemOverlayConstraints(manifest);
+      if (!sysValid.ok) return sysValid;
+    }
+    const overlayKey = manifest.scope === 'system' ? manifest.systemId! : manifest.packageId;
+    let bucket = spaceOverlays.get(cleanSpace);
+    if (!bucket) {
+      bucket = new Map();
+      spaceOverlays.set(cleanSpace, bucket);
+    }
+    const previous = bucket.get(overlayKey)?.manifest;
+    const revisionImpact = previous ? classifyAssetRevision(previous, manifest) : undefined;
+    const installed: InstalledAssetPackage = Object.freeze({ manifest, digest: actualDigest, approval });
+    bucket.set(overlayKey, installed);
+    return { ok: true, value: Object.freeze({ installed, ...(revisionImpact ? { revisionImpact } : {}) }) };
+  }
+
+  function unmountSpaceOverlay(spaceId: string, overlayKey: string): boolean {
+    const cleanSpace = normalizeSpaceId(spaceId);
+    if (!cleanSpace) return false;
+    const bucket = spaceOverlays.get(cleanSpace);
+    if (!bucket) return false;
+    const deleted = bucket.delete(overlayKey);
+    if (bucket.size === 0) spaceOverlays.delete(cleanSpace);
+    return deleted;
+  }
+
+  function listSpaceOverlays(spaceId?: string): readonly SpaceOverlayPackage[] {
+    const cleanSpace = normalizeSpaceId(spaceId);
+    const out: SpaceOverlayPackage[] = [];
+    if (cleanSpace) {
+      const bucket = spaceOverlays.get(cleanSpace);
+      if (bucket) {
+        for (const [overlayKey, installed] of bucket.entries()) {
+          out.push(Object.freeze({ spaceId: cleanSpace, overlayKey, installed }));
+        }
+      }
+      return Object.freeze(out);
+    }
+    for (const [sid, bucket] of spaceOverlays.entries()) {
+      for (const [overlayKey, installed] of bucket.entries()) {
+        out.push(Object.freeze({ spaceId: sid, overlayKey, installed }));
+      }
+    }
+    return Object.freeze(out);
+  }
+
+  function resolveSpaceTopology(
+    spaceId?: string,
+    systemIds?: readonly string[]
+  ): readonly SourceTopologyInstance[] {
+    const bySourceId = new Map<string, SourceTopologyInstance>();
+    const addTopology = (pkg: InstalledAssetPackage | undefined) => {
+      if (!pkg) return;
+      for (const inst of pkg.manifest.topology) {
+        bySourceId.set(inst.sourceInstanceId, inst);
+      }
+    };
+    addTopology(enterprisePackage);
+    for (const systemId of systemIds ?? []) {
+      addTopology(systemPackages.get(systemId));
+    }
+    const cleanSpace = normalizeSpaceId(spaceId);
+    if (cleanSpace) {
+      const bucket = spaceOverlays.get(cleanSpace);
+      if (bucket) {
+        for (const overlay of bucket.values()) {
+          addTopology(overlay);
+        }
+      }
+    }
+    return Object.freeze([...bySourceId.values()]);
   }
 
   function unmountSystemPackage(systemId: string): boolean {
@@ -333,6 +465,7 @@ export function createTrustedAssetRegistry() {
   }
 
   function projectContextAssets(query: Readonly<{
+    spaceId?: string;
     systemIds?: readonly string[];
     categories?: readonly EnterpriseStandardCategory[];
     surface?: 'workbench' | 'agent';
@@ -342,8 +475,10 @@ export function createTrustedAssetRegistry() {
     const semantics: SemanticDescriptor[] = [];
     const consumptionHints: ConsumptionHint[] = [];
     const matchedSystems: { systemId: string; packageId: string; packageVersion: string; digest: string }[] = [];
+    const matchedOverlays: { spaceId: string; overlayKey: string; packageId: string; packageVersion: string; digest: string }[] = [];
+    const includedDigests = new Set<string>();
 
-    const appendFrom = (pkg: InstalledAssetPackage) => {
+    const appendFrom = (pkg: InstalledAssetPackage, overlaySpaceId?: string) => {
       for (const standard of pkg.manifest.standards) {
         if (allowedCategories && !allowedCategories.has(standard.category)) continue;
         standards.push(Object.freeze({
@@ -351,6 +486,7 @@ export function createTrustedAssetRegistry() {
           packageId: pkg.manifest.packageId,
           packageVersion: pkg.manifest.packageVersion,
           ...(pkg.manifest.systemId ? { systemId: pkg.manifest.systemId } : {}),
+          ...(overlaySpaceId ? { spaceId: overlaySpaceId } : {}),
           standard
         }));
       }
@@ -361,7 +497,10 @@ export function createTrustedAssetRegistry() {
       }
     };
 
-    if (enterprisePackage) appendFrom(enterprisePackage);
+    if (enterprisePackage) {
+      appendFrom(enterprisePackage);
+      includedDigests.add(enterprisePackage.digest);
+    }
     const requestedSystems = query.systemIds ?? [];
     for (const systemId of requestedSystems) {
       const sysPkg = systemPackages.get(systemId);
@@ -373,9 +512,33 @@ export function createTrustedAssetRegistry() {
         digest: sysPkg.digest
       }));
       appendFrom(sysPkg);
+      includedDigests.add(sysPkg.digest);
     }
 
+    const cleanSpace = normalizeSpaceId(query.spaceId);
+    if (cleanSpace) {
+      const bucket = spaceOverlays.get(cleanSpace);
+      if (bucket) {
+        for (const [overlayKey, overlayPkg] of bucket.entries()) {
+          matchedOverlays.push(Object.freeze({
+            spaceId: cleanSpace,
+            overlayKey,
+            packageId: overlayPkg.manifest.packageId,
+            packageVersion: overlayPkg.manifest.packageVersion,
+            digest: overlayPkg.digest
+          }));
+          if (!includedDigests.has(overlayPkg.digest)) {
+            appendFrom(overlayPkg, cleanSpace);
+            includedDigests.add(overlayPkg.digest);
+          }
+        }
+      }
+    }
+
+    const mergedTopology = cleanSpace ? resolveSpaceTopology(cleanSpace, requestedSystems) : undefined;
+
     return Object.freeze({
+      ...(cleanSpace ? { spaceId: cleanSpace } : {}),
       ...(enterprisePackage ? {
         enterprisePackage: Object.freeze({
           packageId: enterprisePackage.manifest.packageId,
@@ -384,9 +547,11 @@ export function createTrustedAssetRegistry() {
         })
       } : {}),
       systemPackages: Object.freeze(matchedSystems),
+      ...(cleanSpace ? { spaceOverlays: Object.freeze(matchedOverlays) } : {}),
       standards: Object.freeze(standards),
       semantics: Object.freeze(semantics),
       consumptionHints: Object.freeze(consumptionHints),
+      ...(mergedTopology ? { topology: mergedTopology } : {}),
       ...(enterprisePackage?.manifest.calendarPolicy ? { calendarPolicy: enterprisePackage.manifest.calendarPolicy } : {})
     });
   }
@@ -395,6 +560,10 @@ export function createTrustedAssetRegistry() {
     prepareInstall,
     commitPreparedInstall,
     installPackage,
+    installSpaceOverlay,
+    unmountSpaceOverlay,
+    listSpaceOverlays,
+    resolveSpaceTopology,
     unmountSystemPackage,
     getEnterprisePackage: () => enterprisePackage,
     getSystemPackage: (systemId: string) => systemPackages.get(systemId),

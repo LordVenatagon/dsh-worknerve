@@ -836,7 +836,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                           }, mutedRuleId ? msg('取消静音') : msg('静音此源')))),
                       !isPublic && isExpanded && renderInlineCredentialStrip(item, isBrowserAuth ? renewLabel : undefined));
                   }))
-            : h('small', { className: 'wn-ap-muted' }, msg('尚未配置企业平台连接，可通过对话快速探索并组装。'))),
+            : h('small', { className: 'wn-ap-muted' }, tr('尚未配置业务平台连接，点击「接入数据源」即可通过对话完成探索与启用。', 'No business platform connections configured yet. Open Connect Data Sources to explore and enable them in chat.'))),
 
         // ===================================================================
         // Chunk 2 · 我的个人图层与生效规范 ([data-adapter-details-card])
@@ -886,7 +886,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             state.correlationRules.length === 0 &&
             state.standards.length === 0 &&
             state.layers.length === 0 &&
-            h('small', { className: 'wn-ap-muted' }, msg('接入企业平台后，此处将透明展示已启用平台、跨平台关联规则、企业规范与自定义图层。')),
+            h('small', { className: 'wn-ap-muted' }, tr('接入业务平台后，此处将透明展示已启用数据源、跨平台关联规则、团队规范与自定义图层。', 'Once connected, active data sources, correlation rules, standards, and custom layers appear here.')),
 
           // Compact summary of shared layers
           state.layers.length > 0 && h('div', { className: 'wn-sd-compact-row' },
@@ -978,7 +978,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 },
                   h('div', { className: 'wn-sd-ws-meta' },
                     h('div', { className: 'wn-ap-row' },
-                      h('strong', null, primaryWorkshopWs?.label || msg('WorkNerve Adapter 工作坊')),
+                      h('strong', null, primaryWorkshopWs?.label || msg('接入数据源')),
                       h('span', { className: 'wn-sd-badge ok' },
                         primaryWorkshopWs
                           ? (primaryWorkshopWs.mode === 'bound-repo' ? msg('已绑定仓库') : msg('默认工作区'))
@@ -1004,7 +1004,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                         startChatAction();
                       }
                     }
-                  }, msg('打开工作坊工作区'))),
+                  }, msg('接入数据源'))),
 
                 extraBoundWorkspaces.map(ws =>
                   h('div', {
@@ -1038,7 +1038,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
 
                 candidateWorkspaces.length > 0
                   ? h('div', { className: 'wn-sd-list-block' },
-                      h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
+                      h('small', { className: 'wn-ap-muted' }, tr('检测到本地数据源配置仓库候选（需确认绑定后生效）', 'Local data source config repo candidates detected (bind to activate)')),
                       candidateWorkspaces.map(cand =>
                         h('div', {
                           key: cand.cwd,
@@ -1061,7 +1061,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                   : workshopWs && h('small', {
                       className: 'wn-ap-muted wn-sd-ws-hint',
                       'data-workshop-bind-empty-hint': ''
-                    }, msg('如需绑定本地 Adapter Git 仓库，请先在 DSH 左侧栏添加该目录，随后即可在此处绑定。'))),
+                    }, tr('如需绑定本地数据源配置 Git 仓库，请先在 DSH 左侧栏添加该目录，随后即可在此处绑定。', 'To bind a local data source config Git repo, add its folder in the DSH left sidebar first so it appears here.'))),
 
           state.isInstalled && renderCandidates(state.visibleCandidates),
 

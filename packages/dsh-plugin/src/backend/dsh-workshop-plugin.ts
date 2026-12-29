@@ -27,6 +27,7 @@ import {
   exploreTargetWithCdp,
   summarizeWorkshopPortalProbe
 } from './workshop-plugin/cdp-explorer.ts';
+import { createControlledPublishGate } from './workshop-plugin/controlled-publish-gate.ts';
 import {
   compileAndLoadL2CustomModules,
   hotRegisterL2CustomModules
@@ -108,6 +109,7 @@ export type WorkshopExtension = Readonly<{
   packager: WorkshopPackagerApi;
   l2HotLoader: WorkshopL2HotLoaderApi;
   workspaceScope: WorkshopWorkspaceScopeApi;
+  publishGate: ReturnType<typeof createControlledPublishGate>;
   createWorkshopTools: typeof createWorkshopTools;
   registerWorkshopTools: typeof registerWorkshopTools;
 }>;
@@ -203,6 +205,7 @@ export function createWorkshopExtension(explicitPackageRootDir?: string): Worksh
     packager: workshopPackagerApi,
     l2HotLoader: workshopL2HotLoaderApi,
     workspaceScope: workshopWorkspaceScopeApi,
+    publishGate: createControlledPublishGate(),
     createWorkshopTools,
     registerWorkshopTools
   });

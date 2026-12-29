@@ -1580,3 +1580,61 @@ body[data-ds-dark-theme] .wn-sbs,[data-theme="dark"] .wn-sbs,.dark .wn-sbs { --w
 .wn-sbs-pre { margin:2px 0 0; padding:7px 9px; max-height:180px; overflow:auto; font-size:11px; line-height:1.45; white-space:pre-wrap; word-break:break-word; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 9%,transparent); background:color-mix(in srgb,currentColor 3%,transparent); font-family:ui-monospace,SFMono-Regular,Consolas,monospace }
 .wn-sbs-err { color:var(--wn-sbs-err); font-size:11.5px }
 `;
+
+/* Wave 3 · In-Place Zero-Echo Dock Auth Card (Form / OTP / Dark-Mode-Safe QR) & 4-Chunk Publish Gate */
+export const dockAuthPublishStyles = `
+.wn-dock-auth,.wn-publish-gate { --wn-dsh-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif); --wn-dsh-mono:var(--dsh-font-family-code,var(--dsh-font-family-code-default,"SF Mono","JetBrains Mono","Fira Code",Consolas,monospace)); --wn-dsh-surface:#ffffff; --wn-dsh-subtle:#f7f8fa; --wn-dsh-input-bg:#f8f9fb; --wn-dsh-pill-bg:rgba(15,17,21,.05); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045)); --wn-dsh-border:rgba(15,17,21,.095); --wn-dsh-border-strong:rgba(15,17,21,.14); --wn-dsh-divider:rgba(15,17,21,.065); --wn-dsh-fg:var(--dsw-alias-label-primary,#0f1115); --wn-dsh-body:var(--dsw-alias-label-secondary,#343942); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#68707c); --wn-dsh-faint:var(--dsw-alias-label-caption,#8a929e); --wn-dsh-accent:var(--dsw-alias-button-info-fill,#2557d6); --wn-dsh-accent-hover:var(--dsw-alias-button-info-hover,#1d49be); --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#2557d6); --wn-dsh-on-accent:var(--dsw-alias-label-on-color,#ffffff); --wn-dsh-accent-soft:rgba(37,87,214,.065); --wn-dsh-accent-border:rgba(37,87,214,.24); --wn-dsh-focus-ring:rgba(37,87,214,.18); --wn-dsh-disabled-bg:rgba(15,17,21,.065); --wn-dsh-disabled-fg:rgba(15,17,21,.34); --wn-dsh-ok:#157a4c; --wn-dsh-ok-soft:rgba(21,122,76,.08); --wn-dsh-ok-border:rgba(21,122,76,.22); --wn-dsh-warn:#b45309; --wn-dsh-warn-soft:rgba(180,83,9,.09); --wn-dsh-warn-border:rgba(180,83,9,.28); --wn-dsh-err:#c82829; --wn-dsh-err-soft:rgba(200,40,41,.07); --wn-dsh-err-border:rgba(200,40,41,.24) }
+body[data-ds-dark-theme] .wn-dock-auth,body[data-ds-dark-theme] .wn-publish-gate,[data-theme="dark"] .wn-dock-auth,[data-theme="dark"] .wn-publish-gate,.dark .wn-dock-auth,.dark .wn-publish-gate { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-warn:#f0a868; --wn-dsh-warn-soft:rgba(240,168,104,.11); --wn-dsh-warn-border:rgba(240,168,104,.30); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-dock-auth,:root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-publish-gate { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-warn:#f0a868; --wn-dsh-warn-soft:rgba(240,168,104,.11); --wn-dsh-warn-border:rgba(240,168,104,.30); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
+}
+
+.wn-dock-auth { container-type:inline-size; padding:8px 12px 9px; gap:7px }
+.wn-dock-auth .wn-dock-zero-echo-pill { display:inline-flex; align-items:center; gap:4px; flex:none; padding:1.5px 8px; border-radius:999px; border:1px solid var(--wn-dsh-ok-border); background:var(--wn-dsh-ok-soft); color:var(--wn-dsh-ok); font-size:11px; font-weight:580; line-height:16px; white-space:nowrap }
+.wn-dock-auth .wn-dock-otp-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.wn-dock-auth .wn-dock-otp-input { flex:0 1 196px; min-width:132px; height:38px; box-sizing:border-box; padding:0 12px; border-radius:9px; border:1px solid var(--wn-dsh-border-strong); background:var(--wn-dsh-input-bg); color:var(--wn-dsh-fg); font-family:var(--wn-dsh-mono); font-size:17px; font-weight:600; letter-spacing:0.32em; text-align:center; font-variant-numeric:tabular-nums; outline:none; transition:border-color 120ms ease,box-shadow 120ms ease,background-color 120ms ease }
+.wn-dock-auth .wn-dock-otp-input::placeholder { letter-spacing:0.06em; font-size:12.5px; font-weight:450; color:var(--wn-dsh-faint) }
+.wn-dock-auth .wn-dock-otp-input:focus-visible { border-color:var(--wn-dsh-accent-ink); background:var(--wn-dsh-surface); box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }
+.wn-dock-auth .wn-dock-countdown { font-family:var(--wn-dsh-mono); font-size:11.5px; color:var(--wn-dsh-muted); font-variant-numeric:tabular-nums; white-space:nowrap }
+.wn-dock-auth .wn-dock-countdown.is-expired { color:var(--wn-dsh-err); font-weight:560 }
+.wn-dock-auth .wn-dock-qr-row { display:flex; align-items:center; gap:12px; padding:6px 8px; border-radius:10px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); min-width:0 }
+/* Mandatory white quiet-zone for QR scannability in both Light and Dark Mode */
+.wn-dock-auth .wn-dock-qr-frame { flex:none; display:inline-flex; align-items:center; justify-content:center; width:108px; height:108px; box-sizing:border-box; background:#ffffff !important; color:#0f1115 !important; padding:8px; border-radius:8px; border:1px solid rgba(15,17,21,.12); box-shadow:0 1px 3px rgba(0,0,0,.08) }
+.wn-dock-auth .wn-dock-qr-img { display:block; width:92px; height:92px; object-fit:contain; image-rendering:pixelated; background:#ffffff }
+.wn-dock-auth .wn-dock-qr-fallback { font-family:var(--wn-dsh-mono); font-size:10.5px; line-height:1.35; text-align:center; color:#0f1115; word-break:break-all; overflow:hidden; max-height:92px }
+.wn-dock-auth .wn-dock-qr-meta { display:flex; flex-direction:column; gap:6px; flex:1 1 auto; min-width:0 }
+.wn-dock-auth .wn-dock-qr-instr { font-size:12.5px; line-height:1.42; color:var(--wn-dsh-body) }
+.wn-dock-auth .wn-dock-qr-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.wn-dock-auth .wn-dock-escape-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-top:4px; border-top:1px solid var(--wn-dsh-divider); min-width:0 }
+.wn-dock-auth .wn-dock-escape-sub { font-size:11px; line-height:1.4; color:var(--wn-dsh-muted); min-width:0 }
+.wn-dock-auth button.wn-dock-escape-btn { flex:none; height:24px; padding:0 8px; border-radius:6px; border:1px solid var(--wn-dsh-border); background:transparent; color:var(--wn-dsh-body); display:inline-flex; align-items:center; gap:4px; font-size:11.5px; font-weight:500; line-height:1; white-space:nowrap; cursor:pointer }
+.wn-dock-auth button.wn-dock-escape-btn:hover:not(:disabled) { background:var(--wn-dsh-hover); border-color:var(--wn-dsh-border-strong); color:var(--wn-dsh-fg) }
+.wn-dock-auth button.wn-dock-escape-btn:focus-visible { outline:none; box-shadow:0 0 0 2px var(--wn-dsh-focus-ring) }
+
+/* 2-Second 4-Chunk Controlled Publish Gate UI */
+.wn-publish-gate { padding:10px 12px; gap:7px }
+.wn-publish-gate .wn-pg-chunk { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap }
+.wn-publish-gate .wn-pg-what { justify-content:space-between }
+.wn-publish-gate .wn-pg-what-main { display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0; flex:1 1 auto }
+.wn-publish-gate .wn-pg-verb { font-size:13px; font-weight:620; color:var(--wn-dsh-fg); white-space:nowrap }
+.wn-publish-gate .wn-pg-arrow { color:var(--wn-dsh-faint); font-size:12px }
+.wn-publish-gate .wn-pg-target { padding:1.5px 7px; border-radius:5.5px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); color:var(--wn-dsh-fg); font-family:var(--wn-dsh-mono); font-size:11.5px; font-weight:520; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-publish-gate .wn-pg-proofs { justify-content:space-between; font-size:12px; color:var(--wn-dsh-body); padding:4px 8px; border-radius:8px; background:var(--wn-dsh-subtle); border:1px solid var(--wn-dsh-divider) }
+.wn-publish-gate .wn-pg-proof-line { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; font-variant-numeric:tabular-nums }
+.wn-publish-gate .wn-pg-sep { color:var(--wn-dsh-faint) }
+.wn-publish-gate .wn-pg-ok { color:var(--wn-dsh-ok); font-weight:560 }
+.wn-publish-gate .wn-pg-fail { color:var(--wn-dsh-err); font-weight:600 }
+.wn-publish-gate .wn-pg-owner-chip { display:inline-flex; align-items:center; gap:4px; padding:1px 7px; border-radius:999px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-surface); color:var(--wn-dsh-muted); font-size:11px; font-weight:520; white-space:nowrap }
+.wn-publish-gate .wn-pg-reversibility { font-size:12px; line-height:1.42; color:var(--wn-dsh-muted); padding:2px 2px }
+.wn-publish-gate .wn-pg-reversibility.is-warn { padding:5px 9px; border-radius:7px; border:1px solid var(--wn-dsh-warn-border); background:var(--wn-dsh-warn-soft); color:var(--wn-dsh-warn); font-weight:550 }
+.wn-publish-gate .wn-pg-actions { justify-content:space-between; padding-top:4px; border-top:1px solid var(--wn-dsh-divider) }
+.wn-publish-gate .wn-pg-cta-group { display:inline-flex; align-items:center; gap:6px; margin-left:auto }
+.wn-publish-gate .wn-pg-diff-panel { display:grid; gap:5px; padding:7px 9px; border-radius:8px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-subtle); font-size:11.5px }
+.wn-publish-gate .wn-pg-digest { font-family:var(--wn-dsh-mono); font-size:11px; color:var(--wn-dsh-muted); word-break:break-all }
+.wn-publish-gate .wn-pg-file-list { margin:0; padding:0; list-style:none; max-height:144px; overflow-y:auto; display:grid; gap:2px }
+.wn-publish-gate .wn-pg-file-item { display:flex; align-items:center; justify-content:space-between; gap:8px; font-family:var(--wn-dsh-mono); font-size:11px; color:var(--wn-dsh-body) }
+.wn-publish-gate .wn-pg-err { font-size:11.5px; color:var(--wn-dsh-err); font-weight:550 }
+@media (prefers-reduced-motion:reduce) {
+  .wn-dock-auth .wn-dock-otp-input { transition:none }
+}
+`;

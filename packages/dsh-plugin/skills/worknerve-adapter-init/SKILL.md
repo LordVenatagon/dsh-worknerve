@@ -25,16 +25,18 @@ Guide Stage A enterprise adapter onboarding and resumption through an objective-
 
 1. **Reconcile Objective Truth First**: Reconcile `.worknerve/workflow.json` (`worknerve_workshop_workflow` `get | update | rewind | reset`) against `<worknerve-workshop-context>`. Objective truth wins: installed + synced -> `COMPLETED`; installed + pending login -> `S5_MEMBER_VERIFY`; `manifest.json` without dry-run -> offer skip to `S3_DRY_RUN`.
 2. **Rule 1 — Zero Presetting on Turn 1**: In `S0_DISCOVER` Turn 1, **NEVER** dump a preset catalog or pre-assume GitLab/Jenkins/iCal. Give a 1–2 line objective status and ask for the first platform URL(s).
-3. **Rule 2 — Strict `URL -> Immediate Auth/Login -> Demand-Driven Discovery` Order**: Never ask users to hand-type GitLab `group/repo` paths, static Jenkins job names, or terminal env vars:
-   - Connect GitLab/Jenkins via **URL + Auth + Correlation ID Rules** (Demand-Driven: requirement/task ID MR search via `sampleQueries` + my MRs + local workspace / System Adapter anchors); `projects` / `groups` / `jobs` are strictly **optional** filters, NEVER required.
-   - Run `worknerve_workshop_probe_source` (REST/GitLab/Jenkins/Confluence/Mattermost/iCal; pass `sampleQueries` for GitLab; Jenkins auto-samples `sampleBuilds`) or `worknerve_workshop_probe_portal` headless (web portals).
-   - On `authRequired: true` (`401`/`403`): **IMMEDIATELY** call `worknerve_workshop_request_probe_credential`—declare dynamic `fields` matching the actual platform login shape (e.g. `域账号 + 密码 + 租户码`, `AppKey + AppSecret`, or `Header名 + Header值`, plus optional `allowBrowserFallback: true` rather than rigid templates), then re-run `probe_source`.
-   - On `loginRequired: true` / `detectedLoginForm: true` (Browser SSO): stop, inform the user (`检测到浏览器 SSO 登录页，WorkNerve 不会自动填密或点击登录；确认后我将弹出带 [WorkNerve Agent] 标识条的浏览器窗口供你手动登录`), and wait for confirmation before headed login.
+3. **Rule 2 — Zero-Cred OSS Onboarding & Strict `URL -> Minimal Auth -> Demand-Driven Discovery` Order**: Never ask users to hand-type GitLab `group/repo` paths, static Jenkins job names, or terminal env vars:
+   - **Zero-Cred OSS Stage A (`R2-13`)**: For standard known OSS platforms (`gitlab`, `jenkins`, `github`, `jira`, `confluence`, `ical`), address-only Stage A assembly (`skipStageACredential: true`) is the default — **NEVER** force builders to enter personal tokens/passwords at Stage A unless they explicitly request live sampling! Preserving subpaths (e.g. `https://rd.corp/gitlab` vs `https://rd.corp/jenkins`) is mandatory.
+   - Connect GitLab/Jenkins via **URL + Optional Auth + Correlation ID Rules** (Demand-Driven: requirement/task ID MR search via `sampleQueries` + my MRs + local workspace / System Adapter anchors); `projects` / `groups` / `jobs` are strictly **optional** filters, NEVER required.
+   - Run `worknerve_workshop_probe_source` (REST/GitLab/Jenkins/Jira/Confluence/Mattermost/iCal; pass `sampleQueries` for GitLab; Jenkins auto-samples `sampleBuilds`) or `worknerve_workshop_probe_portal` headless (custom web portals).
+   - On `authRequired: true` (`401`/`403`) for custom portals or when the user asks for live sampling: **IMMEDIATELY** call `worknerve_workshop_request_probe_credential`—declare dynamic `fields` matching the actual platform login shape (plain username+password form, OTP/2FA, QR code, `AppKey + AppSecret`, or `Header名 + Header值`, plus optional `allowBrowserFallback: true`), then re-run `probe_source`.
+   - On `requiresVisibleBrowser: true` (CAPTCHA / WebAuthn / corporate SSO redirect) or `loginRequired: true` without in-place Dock form support: stop, inform the user (`检测到需要人工完成登录（如 SSO 或验证码），WorkNerve 不会自动填密或绕过验证；确认后我将弹出带 [WorkNerve Agent] 标识条的浏览器窗口供你手动登录`), and wait for confirmation before headed login.
 4. **Rule 3 — No Duplicate `timeline_tree`**: Progress is tracked by `worknerve_workshop_workflow`; **do NOT** create redundant `timeline_tree` / `timeline_tasks`.
-5. **Rule 4 — Plain-Language User Communication**:
-   - Speak clear business outcomes (which platforms are connected, what business items were recognized, and what clicking Option 1 will do).
-   - Hide raw engineering jargon (`/api/json`, `404`, `color=notbuilt`, `6 层零凭据草稿`, `未验证假设`) from normal summaries unless technical diagnostics are requested.
-   - Keep numbered choice titles (`nextChoices[].label`, `<= 36` chars) crisp and outcome-driven (e.g. `生成并预览企业连接包`, `补连其他平台`, `确认并发起安装审批`).
+5. **Rule 4 — Plain-Language User Communication (`R2-09`)**:
+   - Use neutral **"业务平台"** / **"数据源"** terminology everywhere (avoid narrow R&D-only jargon).
+   - Speak clear business outcomes (which business platforms / data sources are connected, what business items were recognized, and what clicking Option 1 will do).
+   - Hide raw engineering jargon (`/api/json`, `404`, `color=notbuilt`, `6 层零凭据草稿`, `未验证假设`, `Adapter 工作坊`) from normal summaries unless technical diagnostics are requested.
+   - Keep numbered choice titles (`nextChoices[].label`, `<= 36` chars) crisp and outcome-driven (e.g. `生成并预览连接包`, `补连其他数据源`, `确认并发起安装审批`).
 6. **Output & Zero Secrets**: Start each turn with `当前进度：[k/6] <阶段名称>`, stay concise, end with **2–4 numbered options** (Option 1 `（推荐）`), and never write secrets or cookies in chat, `.worknerve/workflow.json`, `manifest.json`, `connectors/*.ts`, or Git.
 
 ## 6-Stage Resumable Cyclic Onboarding State Machine
@@ -46,9 +48,9 @@ Guide Stage A enterprise adapter onboarding and resumption through an objective-
 - Read `worknerve-platform-inspector/SKILL.md` on demand and run **Rule 2** (`probe_source` / `request_probe_credential` / `probe_portal`; L0 passive / L1 allow-listed read; L2 write guard active; Auth-B cookies stay local). Mark `probed` only after verified read discovery.
 - Summarize connected platforms & recognized business items in plain language, then choices: `1. 生成并预览企业连接包（推荐）` -> `S2_AUTHOR`; `2. 补连其他平台` -> `[loop]`; `3. 调整登录认证方式` -> `[loop]`.
 
-### 3. `S2_AUTHOR` (`[3/6] 编排 Adapter 配置`)
+### 3. `S2_AUTHOR` (`[3/6] 编排数据源配置`)
 - Read `worknerve-adapter-builder/SKILL.md` on demand. Reuse the 6 public plugins and declarative `enterprise.<tenant>.portal` first (`connectors/*.ts` `readOnly: true` only when needed).
-- Assemble zero-secret `manifest.json` via `worknerve_workshop_assemble_adapter` (`requestApproval: false` while drafting; `findForbiddenSecretPath` checked), then offer: `1. 立即试跑预览真实数据（推荐）` -> `S3_DRY_RUN`; `2. 调整状态与关联规则` -> `[loop]`; `3. 添加自定义业务视图` (`worknerve_workshop_define_layer`); `4. 补充团队研发规范` (`worknerve-standards-curator/SKILL.md`, optional).
+- Assemble zero-secret `manifest.json` via `worknerve_workshop_assemble_adapter` (`requestApproval: false` while drafting; `findForbiddenSecretPath` checked), then offer: `1. 立即试跑预览真实数据（推荐）` -> `S3_DRY_RUN`; `2. 调整状态与关联规则` -> `[loop]`; `3. 添加自定义业务视图` (`worknerve_workshop_define_layer`); `4. 补充团队业务规范` (`worknerve-standards-curator/SKILL.md`, optional).
 
 ### 4. `S3_DRY_RUN` (`[4/6] 试跑预览验证`)
 - Run `worknerve_workshop_preview_candidate` + Holdout check and save `lastDryRunSummary`. Never advance on failure; **NEVER** call `worknerve_connect_source` before install completes.

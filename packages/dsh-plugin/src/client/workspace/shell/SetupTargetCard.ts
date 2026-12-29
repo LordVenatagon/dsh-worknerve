@@ -5,7 +5,7 @@
 
 import type { AskMapSetupCard, AskMapSetupPlatformItem } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
-import { msg, term } from '../i18n/locale.ts';
+import { msg, term, tr } from '../i18n/locale.ts';
 import { icon } from './ui.ts';
 
 export type ApplyCandidateResult = Readonly<{
@@ -190,7 +190,7 @@ export function createSetupTargetCard(React: WorkbenchReact) {
                   value: inputVal,
                   disabled: applying,
                   'aria-label': item.displayName,
-                  placeholder: msg('输入平台地址（如 https://gitlab.company.internal）'),
+                  placeholder: tr('输入业务平台地址（如 https://portal.company.internal）', 'Enter business platform URL (e.g. https://portal.company.internal)'),
                   onChange: (e: { target: HTMLInputElement }) => {
                     const val = e.target.value;
                     setEditedUrls(prev => ({ ...prev, [item.sourceInstanceId]: val }));

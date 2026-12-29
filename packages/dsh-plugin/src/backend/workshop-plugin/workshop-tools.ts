@@ -42,6 +42,12 @@ import {
   type IndependentHoldoutCase
 } from '../adapter-packager.ts';
 import {
+  classifyNetworkDiagnostics,
+  fingerprintHttpPlatform,
+  normalizeSourceOriginKey
+} from '../enterprise-runtime/protocol-fingerprint.ts';
+import {
+  parseCookieHeaderToCdpCookies,
   summarizeWorkshopPortalProbe,
   type CdpCapturedHostCookies,
   type WorkshopPortalProbeInput
@@ -213,7 +219,7 @@ export type WorkshopToolsDeps = Readonly<{
     sourceInstanceId: string;
     originHost: string;
     label: string;
-    authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field';
+    authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field' | 'form' | 'otp' | 'qr';
     platformHint: string;
     placeholder?: string;
     reason?: string;
@@ -259,6 +265,7 @@ export type WorkshopToolsDeps = Readonly<{
   runBrowserProbe?: (input: WorkshopPortalProbeInput) => Promise<Readonly<Record<string, unknown>>>;
   onLocalCookieCaptured?: (host: string, cookie: CdpCapturedHostCookies) => void;
   hasLocalCookieForHost?: (host: string) => boolean;
+  getLocalCookieForHost?: (host: string) => CdpCapturedHostCookies | undefined;
   previewCandidateManifest: (
     manifestPath: string,
     subject: string,
@@ -392,6 +399,27 @@ function collectAvailableGroupKeys(manifest: TrustedAssetPackageManifest | undef
 export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorkshopToolDefinition[] {
   const nowIso = deps.nowIso ?? (() => new Date().toISOString());
   const localCustomSourceByDigest = new Map<string, Readonly<Record<string, string>>>();
+  const capturedCookiesByHost = new Map<string, CdpCapturedHostCookies>();
+
+  const recordCapturedHostCookie = (host: string, cookie: CdpCapturedHostCookies): void => {
+    const key = host.trim().toLowerCase();
+    if (key && cookie.cookieHeader.trim()) {
+      capturedCookiesByHost.set(key, cookie);
+    }
+    deps.onLocalCookieCaptured?.(host, cookie);
+  };
+
+  const resolveCapturedHostCookie = (host: string): CdpCapturedHostCookies | undefined => {
+    const key = host.trim().toLowerCase();
+    const hit = deps.getLocalCookieForHost?.(host) ?? capturedCookiesByHost.get(key);
+    if (!hit || !hit.cookieHeader.trim()) return undefined;
+    const expMs = Date.parse(hit.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      capturedCookiesByHost.delete(key);
+      return undefined;
+    }
+    return hit;
+  };
 
   let activeExecutionWorkspaceCwd: string | undefined;
 
@@ -428,12 +456,33 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
   };
 
   const executeProbe = async (input: WorkshopPortalProbeInput) => {
-    if (deps.runBrowserProbe) {
-      return deps.runBrowserProbe(input);
+    // T1-01: Wire locally captured SSO cookies into headless probe calls so
+    // post-SSO headless verification stays authenticated instead of bouncing to /login.
+    let probeInput = input;
+    if (input.headed !== true && (!input.cookies || input.cookies.length === 0)) {
+      try {
+        const parsed = new URL(input.url);
+        const cached =
+          resolveCapturedHostCookie(parsed.host) ??
+          (input.loginUrl ? resolveCapturedHostCookie(new URL(input.loginUrl).host) : undefined);
+        if (cached?.cookieHeader?.trim()) {
+          const parsedCookies = parseCookieHeaderToCdpCookies(cached.cookieHeader, input.url);
+          if (parsedCookies.length > 0) {
+            probeInput = Object.freeze({ ...input, cookies: parsedCookies });
+          }
+        }
+      } catch {
+        /* ignore invalid URL before probe validation */
+      }
     }
-    return summarizeWorkshopPortalProbe(input, {
-      ...(deps.onLocalCookieCaptured ? { onLocalCookieCaptured: deps.onLocalCookieCaptured } : {}),
-      ...(deps.hasLocalCookieForHost ? { hasLocalCookieForHost: deps.hasLocalCookieForHost } : {})
+    if (deps.runBrowserProbe) {
+      return deps.runBrowserProbe(probeInput);
+    }
+    return summarizeWorkshopPortalProbe(probeInput, {
+      onLocalCookieCaptured: recordCapturedHostCookie,
+      hasLocalCookieForHost: (host: string) =>
+        Boolean(deps.hasLocalCookieForHost?.(host) || resolveCapturedHostCookie(host)),
+      getLocalCookieForHost: resolveCapturedHostCookie
     });
   };
 
@@ -774,7 +823,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         protocolVersion: '1.0.0-rc.2',
         assumeNothing: true,
         guidance:
-          '不要向用户预设或罗列要接入哪些平台；直接询问用户第一个想接入的平台网址，拿到地址后立刻进入认证/登录。',
+          '不要向用户预设或罗列要接入哪些业务平台；直接询问用户第一个想接入的数据源网址，对标准开源平台默认采用地址零凭据直连组装，仅在需要实时采样或自定义业务门户时再按单步交互引导认证。',
         starterBaseTemplate: BASE_ENTERPRISE_ADAPTER_TEMPLATE,
         currentInstalledAdapter: deps.getInstalledAdapterDetails(),
         internalSupportedPlugins: plugins,
@@ -850,7 +899,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 
   const defaultAuthModeForPlatform = (platform: string): 'token' | 'basic' | 'bearer' => {
     if (platform === 'jenkins') return 'basic';
-    if (platform === 'github' || platform === 'mattermost') return 'bearer';
+    if (platform === 'github' || platform === 'mattermost' || platform === 'jira') return 'bearer';
     return 'token';
   };
 
@@ -858,9 +907,10 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     if (platform === 'gitlab') return 'GitLab 只读 PAT（glpat-...，需 read_api 权限）';
     if (platform === 'jenkins' || authMode === 'basic') return '格式：用户名:API Token（仅需只读权限）';
     if (platform === 'github') return 'GitHub 只读 PAT（ghp_... / github_pat_...）';
+    if (platform === 'jira') return 'Jira 只读 API Token 或 邮箱:Token';
     if (platform === 'confluence') return 'Confluence 只读 API Token 或 用户名:Token';
     if (platform === 'mattermost') return 'Mattermost 只读 Personal Access Token';
-    return '请输入平台只读 Access Token（仅存本机隔离凭据库）';
+    return '请输入业务平台只读 Access Token（仅存本机隔离凭据库）';
   };
 
   const normalizeOriginHostArg = (raw: string | undefined): string | undefined => {
@@ -946,7 +996,26 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     try {
       const res = await fetch(url, { method: 'GET', redirect: 'manual', signal: controller.signal });
       const headers: Record<string, string> = {};
-      for (const h of ['content-type', 'x-jenkins', 'x-gitlab-meta', 'x-confluence-request-time', 'x-version-id', 'www-authenticate', 'server', 'location']) {
+      for (const h of [
+        'content-type',
+        'x-jenkins',
+        'x-hudson',
+        'x-jenkins-session',
+        'x-gitlab-meta',
+        'x-gitlab-feature-category',
+        'gitlab-lb',
+        'x-github-request-id',
+        'x-github-enterprise-version',
+        'x-atlassian-token',
+        'x-seraph-loginreason',
+        'x-ausername',
+        'x-confluence-request-time',
+        'x-version-id',
+        'www-authenticate',
+        'set-cookie',
+        'server',
+        'location'
+      ]) {
         const val = res.headers.get(h);
         if (val) headers[h] = val.slice(0, 200);
       }
@@ -991,14 +1060,14 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         label: { type: 'string', description: 'Human-readable platform name shown on the credential card.' },
         platformHint: {
           type: 'string',
-          enum: ['gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal', 'unknown'],
-          description: 'Detected or hinted platform type.'
+          enum: ['gitlab', 'jenkins', 'github', 'jira', 'confluence', 'mattermost', 'ical', 'portal', 'unknown'],
+          description: 'Detected or hinted business platform / data source type.'
         },
         authMode: {
           type: 'string',
-          enum: ['token', 'basic', 'bearer', 'browser-session', 'custom-header', 'username-password', 'multi-field'],
+          enum: ['token', 'basic', 'bearer', 'browser-session', 'custom-header', 'username-password', 'multi-field', 'form', 'otp', 'qr'],
           description:
-            'Suggested auth archetype fallback (defaults to basic for Jenkins, bearer for GitHub/Mattermost, token otherwise). Pass explicit `fields` whenever the target platform uses custom or multi-field credentials.'
+            'Suggested auth archetype fallback (defaults to basic for Jenkins, bearer for GitHub/Jira/Mattermost, token otherwise). Supports in-place Dock form, otp, qr, and custom multi-field credentials.'
         },
         placeholder: { type: 'string', description: 'Optional single-field masked input placeholder text.' },
         reason: { type: 'string', description: 'Short plain-language reason shown to the user on the credential card.' },
@@ -1092,14 +1161,17 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             .filter((x): x is NonNullable<typeof x> => Boolean(x))
             .slice(0, 8)
         : [];
-      const authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field' =
+      const authMode: 'token' | 'basic' | 'bearer' | 'browser-session' | 'custom-header' | 'username-password' | 'multi-field' | 'form' | 'otp' | 'qr' =
         rawAuth === 'basic' ||
         rawAuth === 'bearer' ||
         rawAuth === 'token' ||
         rawAuth === 'browser-session' ||
         rawAuth === 'custom-header' ||
         rawAuth === 'username-password' ||
-        rawAuth === 'multi-field'
+        rawAuth === 'multi-field' ||
+        rawAuth === 'form' ||
+        rawAuth === 'otp' ||
+        rawAuth === 'qr'
           ? rawAuth
           : rawFieldsList.length >= 3
             ? 'multi-field'
@@ -1157,17 +1229,22 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     name: workshopProbeSourceTool,
     host: 'independent',
     description:
-      'Unified strict GET read-only REST/API platform prober (6s timeout, zero-echo). Automatically attaches any saved Stage-A candidate probe credential for the target host, detects platform & 401/403 auth state, runs Demand-Driven GitLab MR search (optional sampleQueries & projectPaths) with exact HTTP statuses, samples real Jenkins build fields automatically in one call, and discovers Confluence spaces, Mattermost teams, GitHub repos, or iCal events.',
+      'Unified strict GET read-only business platform / data source prober (6s timeout, zero-echo). Uses real HTTP protocol fingerprinting first (never guesses GitLab on bare 401), preserves subpaths (e.g. /gitlab vs /jenkins), enables zero-credential Stage A assembly for known OSS platforms unless live sampling is requested, and reports actionable CA/proxy diagnostics on network failures.',
     parameters: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Target platform URL (http:// or https://).' },
+        url: { type: 'string', description: 'Target business platform / data source URL (http:// or https://, subpath preserved).' },
         platformHint: {
           type: 'string',
-          enum: ['auto', 'gitlab', 'jenkins', 'github', 'confluence', 'mattermost', 'ical', 'portal'],
-          description: 'Optional platform hint (defaults to auto).'
+          enum: ['auto', 'gitlab', 'jenkins', 'github', 'jira', 'confluence', 'mattermost', 'ical', 'portal'],
+          description: 'Optional data source hint (defaults to auto).'
         },
-        label: { type: 'string', description: 'Optional human-readable target label.' },
+        label: { type: 'string', description: 'Optional human-readable data source label.' },
+        requestLiveSampling: {
+          type: 'boolean',
+          description:
+            'Set true ONLY when the user explicitly requests live API sampling at Stage A. Standard OSS platforms default to address-only zero-cred Stage A assembly (skipStageACredential: true).'
+        },
         sampleQueries: {
           type: 'array',
           items: { type: 'string' },
@@ -1207,11 +1284,17 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 
       const origin = parsed.origin;
       const originHost = parsed.host.toLowerCase();
-      const sanitizedUrl = sanitizeWorkflowBaseUrl(parsed.toString()) ?? origin;
+      const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+      const originKey = normalizeSourceOriginKey(parsed.toString()) ?? `${origin}${basePath}`;
+      const baseUrl = `${origin}${basePath}`;
+      const sanitizedUrl = sanitizeWorkflowBaseUrl(parsed.toString()) ?? baseUrl;
       const label = asNonEmptyString(rec?.label) ?? originHost;
       const rawHint = asNonEmptyString(rec?.platformHint) ?? 'auto';
-      const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-      const hasStoredCred = deps.hasCandidateProbeCredential?.(originHost) ?? false;
+      const requestLiveSampling = rec?.requestLiveSampling === true;
+      const hasStoredCred =
+        (deps.hasCandidateProbeCredential?.(originKey) ?? false) ||
+        (deps.hasCandidateProbeCredential?.(originHost) ?? false);
+      const KNOWN_OSS_STAGE_A_PLATFORMS = new Set(['gitlab', 'jenkins', 'github', 'jira', 'confluence', 'ical']);
       const sampleQueries = Array.isArray(rec?.sampleQueries)
         ? [...new Set(rec.sampleQueries.map(q => asNonEmptyString(q)).filter((q): q is string => Boolean(q)))].slice(0, 5)
         : [];
@@ -1295,31 +1378,60 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         if (rawHint !== 'auto') return rawHint;
         const lower = `${originHost}${basePath}`.toLowerCase();
         if (lower.endsWith('.ics') || /\/(?:ical|calendar)[^/]*\.ics$/.test(lower)) return 'ical';
-        if (lower.includes('gitlab')) return 'gitlab';
-        if (lower.includes('jenkins')) return 'jenkins';
-        if (parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'api.github.com' || lower.includes('github')) return 'github';
-        if (lower.includes('confluence') || lower.includes('/wiki')) return 'confluence';
-        if (lower.includes('mattermost')) return 'mattermost';
+        if (/(?:^|[./-])gitlab(?:[./-]|$)/.test(lower)) return 'gitlab';
+        if (/(?:^|[./-])jenkins(?:[./-]|$)/.test(lower)) return 'jenkins';
+        if (parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'api.github.com' || /(?:^|[./-])github(?:[./-]|$)/.test(lower)) return 'github';
+        if (/(?:^|[./-])jira(?:[./-]|$)/.test(lower)) return 'jira';
+        if (/(?:^|[./-])confluence(?:[./-]|$)/.test(lower) || lower.includes('/wiki')) return 'confluence';
+        if (/(?:^|[./-])mattermost(?:[./-]|$)/.test(lower)) return 'mattermost';
         return 'auto';
       };
 
-      const inferFromHttp = (res: Awaited<ReturnType<typeof doGet>>): string => {
-        if (res.contentType.toLowerCase().includes('text/calendar') || res.bodyText.includes('BEGIN:VCALENDAR')) return 'ical';
-        if (res.headers['x-jenkins']) return 'jenkins';
-        if (res.headers['x-gitlab-meta']) return 'gitlab';
-        if (res.headers['x-confluence-request-time']) return 'confluence';
-        if (res.headers['x-version-id'] && res.bodyText.toLowerCase().includes('mattermost')) return 'mattermost';
-        const sample = res.bodyText.slice(0, 4096).toLowerCase();
-        if (sample.includes('gitlab')) return 'gitlab';
-        if (sample.includes('jenkins')) return 'jenkins';
-        if (sample.includes('confluence')) return 'confluence';
-        if (sample.includes('mattermost')) return 'mattermost';
-        return 'unknown';
+      const returnZeroCredOssReady = (
+        platform: string,
+        fingerprint?: ReturnType<typeof fingerprintHttpPlatform>,
+        httpStatus?: number
+      ) => {
+        upsertTargetCheckpoint(
+          { label, platform, baseUrl, status: 'probed' },
+          `Identified standard OSS ${platform} at ${originKey} (Stage A zero-cred address-only ready)`
+        );
+        recordMetric(workshopProbeSourceTool, startedAt, true, `oss-zero-cred:${platform}:${originKey}`);
+        return JSON.stringify({
+          ok: true,
+          authenticated: false,
+          knownOss: true,
+          skipStageACredential: true,
+          stageACredentialSkipped: true,
+          originHost,
+          originKey,
+          baseUrl,
+          detectedPlatform: platform,
+          suggestedAuthMode: defaultAuthModeForPlatform(platform),
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(fingerprint?.version ? { serverVersion: fingerprint.version } : {}),
+          ...(fingerprint?.evidence ? { evidence: fingerprint.evidence } : {}),
+          nextAction:
+            '已识别为标准开源业务平台，Stage A 可直接凭地址生成零凭据连接包，无需现在输入 Token 或密码（每位成员安装后按需登录即可）。如需立刻做实时样本采集，可指定 requestLiveSampling=true。'
+        });
       };
 
-      const returnAuthRequired = (platform: string, httpStatus: number, usedCred: boolean) => {
-        const detectedPlatform = platform === 'auto' ? 'unknown' : platform;
-        const suggestedAuthMode = defaultAuthModeForPlatform(detectedPlatform);
+      const returnAuthRequired = (
+        platform: string,
+        httpStatus: number,
+        usedCred: boolean,
+        fingerprint?: ReturnType<typeof fingerprintHttpPlatform>
+      ) => {
+        const detectedPlatform = platform === 'auto' ? 'custom-portal' : platform;
+        if (KNOWN_OSS_STAGE_A_PLATFORMS.has(detectedPlatform) && !requestLiveSampling && !hasStoredCred && !usedCred) {
+          return returnZeroCredOssReady(detectedPlatform, fingerprint, httpStatus);
+        }
+        const suggestedAuthMode =
+          fingerprint?.authScheme === 'basic'
+            ? 'basic'
+            : fingerprint?.authScheme === 'bearer'
+              ? 'bearer'
+              : defaultAuthModeForPlatform(detectedPlatform);
         upsertTargetCheckpoint(
           {
             label,
@@ -1327,32 +1439,66 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             baseUrl: sanitizedUrl,
             status: 'auth-required'
           },
-          `Probe ${originHost} (${detectedPlatform}) returned HTTP ${httpStatus}; auth required`
+          `Probe ${originKey} (${detectedPlatform}) returned HTTP ${httpStatus}; auth required`
         );
-        recordMetric(workshopProbeSourceTool, startedAt, false, `${detectedPlatform}:${originHost} HTTP ${httpStatus}`);
+        recordMetric(workshopProbeSourceTool, startedAt, false, `${detectedPlatform}:${originKey} HTTP ${httpStatus}`);
         return JSON.stringify({
           ok: false,
           authRequired: true,
           originHost,
+          originKey,
+          baseUrl,
           detectedPlatform,
+          knownOss: fingerprint?.knownOss ?? KNOWN_OSS_STAGE_A_PLATFORMS.has(detectedPlatform),
+          skipStageACredential: fingerprint?.skipStageACredential ?? false,
           suggestedAuthMode,
           httpStatus,
+          ...(fingerprint?.evidence ? { evidence: fingerprint.evidence } : {}),
           ...(usedCred ? { credentialRejected: true } : {}),
           nextAction:
-            '请立刻调用 worknerve_workshop_request_probe_credential 为用户弹出原位掩码凭据卡，不要先让用户手背项目路径或设置环境变量。'
+            '请调用 worknerve_workshop_request_probe_credential 为用户弹出原位掩码凭据卡（单步仅发起一次人机交互），不要让用户在聊天中粘贴密钥或去终端设置环境变量。'
         });
       };
 
       let detected = inferFromUrl();
       let rootRes: Awaited<ReturnType<typeof doGet>> | undefined;
-      if (detected === 'auto') {
-        rootRes = await doGet(parsed.toString(), 'auto');
-        if (rootRes.status === 0 && rootRes.error) {
-          recordMetric(workshopProbeSourceTool, startedAt, false, `unreachable ${originHost}`);
-          return JSON.stringify({ ok: false, unreachable: true, originHost, error: rootRes.error });
-        }
-        const fromHttp = inferFromHttp(rootRes);
-        if (fromHttp !== 'unknown') detected = fromHttp;
+      let rootFingerprint: ReturnType<typeof fingerprintHttpPlatform> | undefined;
+
+      // R2-13: For explicit/URL-matched known OSS platforms when user did NOT request live
+      // sampling and no credential is stored yet, probe root headers safely without forcing
+      // Stage A credentials (and NEVER guess GitLab on bare 401!).
+      rootRes = await doGet(parsed.toString(), detected);
+      if (rootRes.status === 0 && rootRes.error) {
+        const diagnostics = classifyNetworkDiagnostics(rootRes.error, parsed.toString());
+        recordMetric(workshopProbeSourceTool, startedAt, false, `unreachable ${originKey} (${diagnostics.kind})`);
+        return JSON.stringify({
+          ok: false,
+          unreachable: true,
+          originHost,
+          originKey,
+          baseUrl,
+          error: rootRes.error,
+          networkDiagnostics: diagnostics
+        });
+      }
+      rootFingerprint = fingerprintHttpPlatform({
+        url: parsed.toString(),
+        status: rootRes.status,
+        headers: rootRes.headers,
+        bodySnippet: rootRes.bodyText
+      });
+      // HTTP protocol fingerprint overrides bare URL heuristics when high/medium confidence matches!
+      if (rootFingerprint.platform !== 'custom-portal') {
+        detected = rootFingerprint.platform;
+      }
+
+      if (
+        KNOWN_OSS_STAGE_A_PLATFORMS.has(detected) &&
+        detected !== 'ical' &&
+        !requestLiveSampling &&
+        !hasStoredCred
+      ) {
+        return returnZeroCredOssReady(detected, rootFingerprint, rootRes.status);
       }
 
       const probePlatform = async (platform: string): Promise<string | undefined> => {
@@ -1380,16 +1526,27 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         }
 
         if (platform === 'gitlab') {
-          const verRes = await doGet(`${origin}/api/v4/version`, 'gitlab');
+          const gitlabApiBase = `${baseUrl}/api/v4`;
+          const verRes = await doGet(`${gitlabApiBase}/version`, 'gitlab');
           if (verRes.status === 401 || verRes.status === 403) {
-            return returnAuthRequired('gitlab', verRes.status, verRes.usedCredential);
+            const verFp = fingerprintHttpPlatform({
+              url: `${gitlabApiBase}/version`,
+              status: verRes.status,
+              headers: verRes.headers,
+              bodySnippet: verRes.bodyText
+            });
+            // Never assume GitLab on a bare 401 without GitLab headers/hint unless caller explicitly hinted gitlab!
+            if (rawHint !== 'gitlab' && rootFingerprint?.platform !== 'gitlab' && verFp.platform !== 'gitlab') {
+              return undefined;
+            }
+            return returnAuthRequired('gitlab', verRes.status, verRes.usedCredential, verFp);
           }
           const verJson = asRecord(tryParseJson(verRes.bodyText));
           if (verRes.ok && verJson && typeof verJson.version === 'string') {
             let usedStoredCred = verRes.usedCredential;
 
             // 1) Demand-Driven MR Search: global scope=all + optional requirement/task sampleQueries
-            const mrAllRes = await doGet(`${origin}/api/v4/merge_requests?scope=all&per_page=10`, 'gitlab');
+            const mrAllRes = await doGet(`${gitlabApiBase}/merge_requests?scope=all&per_page=10`, 'gitlab');
             usedStoredCred = usedStoredCred || mrAllRes.usedCredential;
             const mergeRequestsHttpStatus = mrAllRes.status;
             const mrAllParsed = tryParseJson(mrAllRes.bodyText);
@@ -1422,7 +1579,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             const sampleQuerySummary: Array<Readonly<{ query: string; httpStatus: number; matchCount: number }>> = [];
             for (const q of sampleQueries) {
               const qRes = await doGet(
-                `${origin}/api/v4/merge_requests?scope=all&search=${encodeURIComponent(q)}&per_page=5`,
+                `${gitlabApiBase}/merge_requests?scope=all&search=${encodeURIComponent(q)}&per_page=5`,
                 'gitlab'
               );
               usedStoredCred = usedStoredCred || qRes.usedCredential;
@@ -1441,7 +1598,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 
             // 2) Probe /api/v4/projects?membership=true&per_page=20 and report EXACT projectsHttpStatus
             //    (NEVER misleadingly conflating 404 with "0 projects / permission denied")
-            const membershipProjRes = await doGet(`${origin}/api/v4/projects?membership=true&per_page=20`, 'gitlab');
+            const membershipProjRes = await doGet(`${gitlabApiBase}/projects?membership=true&per_page=20`, 'gitlab');
             usedStoredCred = usedStoredCred || membershipProjRes.usedCredential;
             const projectsHttpStatus = membershipProjRes.status;
             const membershipParsed = tryParseJson(membershipProjRes.bodyText);
@@ -1449,7 +1606,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
               membershipProjRes.ok && Array.isArray(membershipParsed) ? membershipParsed : [];
 
             if (membershipProjRes.ok && projList.length === 0) {
-              const pubRes = await doGet(`${origin}/api/v4/projects?per_page=20`, 'gitlab');
+              const pubRes = await doGet(`${gitlabApiBase}/projects?per_page=20`, 'gitlab');
               usedStoredCred = usedStoredCred || pubRes.usedCredential;
               if (pubRes.ok) {
                 const pubJson = tryParseJson(pubRes.bodyText);
@@ -1496,8 +1653,8 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             for (const projectPath of projectPaths) {
               const encoded = encodeURIComponent(projectPath);
               const [brRes, prMrRes] = await Promise.all([
-                doGet(`${origin}/api/v4/projects/${encoded}/repository/branches?per_page=5`, 'gitlab'),
-                doGet(`${origin}/api/v4/projects/${encoded}/merge_requests?per_page=5`, 'gitlab')
+                doGet(`${gitlabApiBase}/projects/${encoded}/repository/branches?per_page=5`, 'gitlab'),
+                doGet(`${gitlabApiBase}/projects/${encoded}/merge_requests?per_page=5`, 'gitlab')
               ]);
               usedStoredCred = usedStoredCred || brRes.usedCredential || prMrRes.usedCredential;
               const brParsed = tryParseJson(brRes.bodyText);
@@ -1530,19 +1687,23 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             }
 
             upsertTargetCheckpoint(
-              { label, platform: 'gitlab', baseUrl: origin, status: 'probed' },
-              `Probed GitLab ${originHost} v${verJson.version} (demandDriven=${demandDrivenSearchSupported}, sampleMRs=${sampleMergeRequests.length}, projectsHTTP=${projectsHttpStatus})`
+              { label, platform: 'gitlab', baseUrl, status: 'probed' },
+              `Probed GitLab ${originKey} v${verJson.version} (demandDriven=${demandDrivenSearchSupported}, sampleMRs=${sampleMergeRequests.length}, projectsHTTP=${projectsHttpStatus})`
             );
             recordMetric(
               workshopProbeSourceTool,
               startedAt,
               true,
-              `gitlab:${originHost} (mrSearch=${demandDrivenSearchSupported}, mrs=${sampleMergeRequests.length}, projHTTP=${projectsHttpStatus})`
+              `gitlab:${originKey} (mrSearch=${demandDrivenSearchSupported}, mrs=${sampleMergeRequests.length}, projHTTP=${projectsHttpStatus})`
             );
             return JSON.stringify({
               ok: true,
               authenticated: true,
+              knownOss: true,
+              skipStageACredential: true,
               originHost,
+              originKey,
+              baseUrl,
               detectedPlatform: 'gitlab',
               serverVersion: verJson.version,
               demandDrivenSearchSupported,
@@ -1554,7 +1715,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
               discoveredProjects,
               ...(sampledProjectDetails.length > 0 ? { sampledProjectDetails } : {}),
               architectureNote:
-                '企业级 Adapter 接入 GitLab 无需静态枚举公司所有项目或组；默认按活跃需求单号反查 MR + 本人 MR + 本地工作区锚点驱动。只需确认实例连通与单号关联规则即可。',
+                '接入 GitLab 无需静态枚举公司所有项目或组；默认按活跃需求单号反查 MR + 本人 MR + 本地工作区锚点驱动。只需确认实例连通与单号关联规则即可。',
               usedStoredCredential: usedStoredCred
             });
           }
@@ -1716,7 +1877,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         }
 
         if (platform === 'mattermost') {
-          const res = await doGet(`${origin}/api/v4/users/me/teams`, 'mattermost');
+          const res = await doGet(`${baseUrl}/api/v4/users/me/teams`, 'mattermost');
           if (res.status === 401 || res.status === 403) return returnAuthRequired('mattermost', res.status, res.usedCredential);
           const json = tryParseJson(res.bodyText);
           if (res.ok && Array.isArray(json)) {
@@ -1730,16 +1891,49 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
                 displayName: asNonEmptyString(t.display_name) ?? asNonEmptyString(t.name)!
               }));
             upsertTargetCheckpoint(
-              { label, platform: 'mattermost', baseUrl: origin, status: 'probed' },
-              `Probed Mattermost ${originHost} (${discoveredTeams.length} teams)`
+              { label, platform: 'mattermost', baseUrl, status: 'probed' },
+              `Probed Mattermost ${originKey} (${discoveredTeams.length} teams)`
             );
-            recordMetric(workshopProbeSourceTool, startedAt, true, `mattermost:${originHost} (${discoveredTeams.length} teams)`);
+            recordMetric(workshopProbeSourceTool, startedAt, true, `mattermost:${originKey} (${discoveredTeams.length} teams)`);
             return JSON.stringify({
               ok: true,
               authenticated: true,
               originHost,
+              originKey,
+              baseUrl,
               detectedPlatform: 'mattermost',
               discoveredTeams,
+              usedStoredCredential: res.usedCredential
+            });
+          }
+          return undefined;
+        }
+
+        if (platform === 'jira') {
+          const res = await doGet(`${baseUrl}/rest/api/2/project`, 'jira');
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('jira', res.status, res.usedCredential, rootFingerprint);
+          const json = tryParseJson(res.bodyText);
+          if (res.ok && Array.isArray(json)) {
+            const discoveredProjects = json
+              .map(p => asRecord(p))
+              .filter((p): p is Readonly<Record<string, unknown>> => Boolean(p && asNonEmptyString(p.key)))
+              .slice(0, 20)
+              .map(p => ({ key: asNonEmptyString(p.key)!, name: asNonEmptyString(p.name) ?? asNonEmptyString(p.key)! }));
+            upsertTargetCheckpoint(
+              { label, platform: 'jira', baseUrl, status: 'probed' },
+              `Probed Jira ${originKey} (${discoveredProjects.length} projects)`
+            );
+            recordMetric(workshopProbeSourceTool, startedAt, true, `jira:${originKey} (${discoveredProjects.length} projects)`);
+            return JSON.stringify({
+              ok: true,
+              authenticated: true,
+              knownOss: true,
+              skipStageACredential: true,
+              originHost,
+              originKey,
+              baseUrl,
+              detectedPlatform: 'jira',
+              discoveredProjects,
               usedStoredCredential: res.usedCredential
             });
           }
@@ -1750,9 +1944,9 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           const apiBase =
             parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'api.github.com'
               ? 'https://api.github.com'
-              : `${origin}/api/v3`;
+              : `${baseUrl}/api/v3`;
           const res = await doGet(`${apiBase}/user/repos?per_page=20&sort=updated`, 'github');
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('github', res.status, res.usedCredential);
+          if (res.status === 401 || res.status === 403) return returnAuthRequired('github', res.status, res.usedCredential, rootFingerprint);
           const json = tryParseJson(res.bodyText);
           if (res.ok && Array.isArray(json)) {
             const discoveredRepos = json
@@ -1765,14 +1959,18 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
                 defaultBranch: asNonEmptyString(r.default_branch) ?? 'main'
               }));
             upsertTargetCheckpoint(
-              { label, platform: 'github', baseUrl: origin, status: 'probed' },
-              `Probed GitHub ${originHost} (${discoveredRepos.length} repos)`
+              { label, platform: 'github', baseUrl, status: 'probed' },
+              `Probed GitHub ${originKey} (${discoveredRepos.length} repos)`
             );
-            recordMetric(workshopProbeSourceTool, startedAt, true, `github:${originHost} (${discoveredRepos.length} repos)`);
+            recordMetric(workshopProbeSourceTool, startedAt, true, `github:${originKey} (${discoveredRepos.length} repos)`);
             return JSON.stringify({
               ok: true,
               authenticated: true,
+              knownOss: true,
+              skipStageACredential: true,
               originHost,
+              originKey,
+              baseUrl,
               detectedPlatform: 'github',
               discoveredRepos,
               usedStoredCredential: res.usedCredential
@@ -1784,32 +1982,34 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         return undefined;
       };
 
-      if (detected !== 'auto' && detected !== 'portal') {
+      if (detected !== 'auto' && detected !== 'portal' && detected !== 'custom-portal') {
         const direct = await probePlatform(detected);
         if (direct) return direct;
       }
 
-      if (detected === 'auto') {
-        for (const cand of ['gitlab', 'jenkins', 'confluence', 'mattermost'] as const) {
+      if (detected === 'auto' && rootRes.status < 400) {
+        for (const cand of ['jenkins', 'gitlab', 'confluence', 'jira', 'mattermost'] as const) {
           const hit = await probePlatform(cand);
           if (hit) return hit;
         }
       }
 
-      const finalRes = rootRes ?? (await doGet(parsed.toString(), detected));
-      if (finalRes.status === 0 && finalRes.error) {
-        recordMetric(workshopProbeSourceTool, startedAt, false, `unreachable ${originHost}`);
-        return JSON.stringify({ ok: false, unreachable: true, originHost, error: finalRes.error });
-      }
+      const finalRes = rootRes;
       if (finalRes.status === 401 || finalRes.status === 403) {
-        return returnAuthRequired(detected === 'auto' ? 'portal' : detected, finalRes.status, finalRes.usedCredential);
+        return returnAuthRequired(
+          detected === 'auto' ? (rootFingerprint.platform ?? 'custom-portal') : detected,
+          finalRes.status,
+          finalRes.usedCredential,
+          rootFingerprint
+        );
       }
 
       const looksLikeLogin =
         finalRes.redirectedCrossHost === true ||
+        rootFingerprint.loginFormDetected === true ||
         /login|signin|sso|auth/i.test(finalRes.headers.location ?? '') ||
         /<input[^>]+type=["']?password["']?/i.test(finalRes.bodyText);
-      const fallbackPlatform = detected === 'auto' ? 'portal' : detected;
+      const fallbackPlatform = detected === 'auto' ? 'custom-portal' : detected;
       upsertTargetCheckpoint(
         {
           label,
@@ -1818,22 +2018,27 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           status: 'auth-required'
         },
         looksLikeLogin
-          ? `Detected login gate on ${originHost}; browser SSO or credential required`
-          : `Reached ${originHost} (HTTP ${finalRes.status}); no REST API auto-discovered`
+          ? `Detected login gate on ${originKey}; browser SSO or Dock credential required`
+          : `Reached ${originKey} (HTTP ${finalRes.status}); no REST API auto-discovered`
       );
-      recordMetric(workshopProbeSourceTool, startedAt, true, `${fallbackPlatform}:${originHost} HTTP ${finalRes.status}`);
+      recordMetric(workshopProbeSourceTool, startedAt, true, `${fallbackPlatform}:${originKey} HTTP ${finalRes.status}`);
       return JSON.stringify({
         ok: false,
         authRequired: looksLikeLogin,
         ...(looksLikeLogin ? { loginRequired: true } : {}),
         originHost,
+        originKey,
+        baseUrl,
         detectedPlatform: fallbackPlatform,
+        knownOss: rootFingerprint.knownOss,
+        skipStageACredential: rootFingerprint.skipStageACredential,
         httpStatus: finalRes.status,
         hasStoredCredential: hasStoredCred,
         contentType: finalRes.contentType,
+        ...(rootFingerprint.loginFormHints ? { loginFormHints: rootFingerprint.loginFormHints } : {}),
         nextAction: looksLikeLogin
-          ? '检测到网页登录门禁，请告知用户并确认后使用 worknerve_workshop_probe_portal（浏览器登录探测），或若该平台支持 API Token 请调用 worknerve_workshop_request_probe_credential。'
-          : '未自动识别到标准 REST 平台接口；若为自建 Web 门户，请调用 worknerve_workshop_probe_portal 进行只读 L0/L1 探测。'
+          ? '检测到业务平台登录门禁，请先调用 worknerve_workshop_probe_portal（无头）预检表单结构：普通账号密码/OTP/扫码可直接在工作台原位零回显卡片登录，验证码或统一 SSO 需告知用户后使用受控浏览器。'
+          : '未自动识别到标准开源接口；若为自建业务 Web 门户，请调用 worknerve_workshop_probe_portal 进行只读 L0/L1 探测。'
       });
     }
   });
