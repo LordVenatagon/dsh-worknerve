@@ -1,7 +1,7 @@
 import { dayCount, language, msg, term } from '../i18n/locale.ts';
 import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
-  NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenTask, NextGenTestCheck, NextGenWorkspaceSnapshot
+  NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenStandaloneTask, NextGenTask, NextGenTestCheck, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 
 export type Snapshot = NextGenWorkspaceSnapshot;
@@ -11,13 +11,14 @@ export type Viewer = Readonly<{ personId: string; binding: string; label?: strin
 export type Req = NextGenRequirement;
 export type Phase = NextGenPhase;
 export type Task = NextGenTask;
-export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 'system'
+export type StandaloneTask = NextGenStandaloneTask;
+export type Kind = 'requirement' | 'phase' | 'task' | 'standalone' | 'document' | 'person' | 'system'
   | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
 export type Target = { kind: Kind; id: string; req?: string; recommendedFrom?: string; cluster?: Target[]; match?: string; revision?: string };
 export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
 export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
 export const kinds: Record<Kind, string> = {
-  requirement: '需求', phase: '阶段', task: '任务', document: '交付物', person: '人员',
+  requirement: '需求', phase: '阶段', task: '任务', standalone: '独立待办', document: '交付物', person: '人员',
   system: '系统', evidence: '证据', activity: 'Agent 活动', agent: 'Agent', event: '事件', change: '改期记录'
 };
 export const taskState = {
@@ -86,6 +87,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
   const req = index(snapshot.requirements);
   const phases = index(snapshot.requirements.flatMap(r => r.phases));
   const tasks = index([...phases.values()].flatMap(p => p.tasks));
+  const standaloneTasks = index(snapshot.standaloneTasks ?? []);
   const people = index(snapshot.people);
   const systems = index(snapshot.systems);
   const documents = index(snapshot.documents);
@@ -287,6 +289,24 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
     if (from) return refs.includes(from) ? from : undefined;
     return refs.length === 1 ? refs[0] : undefined;
   };
+  for (const st of standaloneTasks.values()) {
+    const stateText = st.reference?.stale ? '当前待核' : (taskState[st.state] ?? st.state);
+    const title = st.reference
+      ? st.reference.source + ' · ' + st.reference.number + (st.reference.stale ? msg(' · 上次确认 · ') : ' · ') + st.title
+      : st.title;
+    add(
+      'standalone',
+      st.id,
+      title,
+      [st.taskType, term(stateText), st.ownerIds.map(name).join('、')].filter(Boolean).join(' · '),
+      undefined,
+      [st.taskType, st.plannedDate, st.actualDate, st.sourceInstanceId, st.groupKey, ...st.ownerIds, '独立待办 standalone'].filter(Boolean).join(' ')
+    );
+    if (!rows.length) {
+      if (st.plannedDate) dates.push(day(st.plannedDate));
+      if (st.actualDate) dates.push(day(st.actualDate));
+    }
+  }
   for (const d of documents.values()) add('document', d.id, d.title, d.version,
     documentOrigin(d.id), [...documentRequirements.get(d.id) ?? [], ...d.links, d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
@@ -332,7 +352,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, language: language(), displayZone, businessDate, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, language: language(), displayZone, businessDate, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, standaloneTasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, referencesFor, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };

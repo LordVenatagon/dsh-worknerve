@@ -146,6 +146,42 @@ export function continuesTestFeeds(prior: Input, next: Input) {
   return true;
 }
 
+export type VerificationEpistemicState = 'blind' | 'drifted' | 'unknown' | 'clean';
+
+/**
+ * Pure ADR 0007 §3.1 anti-masking predicate: returns true when a verified
+ * `test-failed` run exists and has NOT been recovered by a verified pass,
+ * even if the test feed later became disconnected or stale.
+ */
+export function hasKnownUnresolvedTestFailure(check: NextGenTestCheck): boolean {
+  if (check.observed === 'failed' || check.observed === 'mixed') return true;
+  return check.scopes.some(
+    scope => scope.outcome === 'failed' || (Boolean(scope.lastFailureId) && !scope.recoveredBy)
+  );
+}
+
+/**
+ * Pure MECE 4-state epistemic classification (Blind > Drifted > Unknown > Clean)
+ * for a verification check. Disconnection or staleness NEVER hides or downgrades
+ * a known unrecovered test failure to 'unknown' or 'clean'.
+ */
+export function classifyVerificationEpistemicState(
+  check: NextGenTestCheck,
+  options?: Readonly<{ inScope?: boolean; stale?: boolean }>
+): VerificationEpistemicState {
+  if (options?.inScope === false) return 'blind';
+  if (hasKnownUnresolvedTestFailure(check)) return 'drifted';
+  if (
+    options?.stale === true ||
+    check.observed === 'unresolved' ||
+    check.scopes.length === 0 ||
+    check.scopes.some(s => s.reason === 'disconnected' || s.reason === 'incomplete' || s.reason === 'conflict')
+  ) {
+    return 'unknown';
+  }
+  return 'clean';
+}
+
 /** Consumer-neutral read model. It has neither storage nor release authority. */
 export function nextGenVerification(input: Input): NextGenVerification {
   const runs = verificationRuns(input);

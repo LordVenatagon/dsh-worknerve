@@ -1474,6 +1474,70 @@ export const floatStyles = `
   .wn .wn-floating-bar { width: calc(100% - 24px); max-width: calc(100% - 24px) }
   .wn:has(.wn-inspector) .wn-copilot-split { margin-right: 0 }
 }
+
+/* Wave 2 · MECE 4-State Epistemic Visual Grammar (WCAG 1.4.1), Offline Notice & External Deep Links */
+.wn .wn-epistemic-badge {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 100%;
+  padding: 2px 8px; border-radius: 999px; font-size: 11.5px; line-height: 1.35;
+  white-space: nowrap; vertical-align: middle;
+}
+.wn .wn-epistemic-badge.is-compact { padding: 1px 6px; gap: 4px; font-size: 11px }
+.wn .wn-epistemic-glyph { flex: none }
+.wn .wn-epistemic-label { font-weight: 600 }
+.wn .wn-epistemic-sub { color: var(--muted); font-weight: 450; font-size: 11px; overflow: hidden; text-overflow: ellipsis }
+.wn .wn-epistemic-badge[data-epistemic=blind] {
+  color: var(--muted); background: var(--wash); border: 1px dashed var(--line);
+}
+.wn .wn-epistemic-badge[data-epistemic=drifted] {
+  color: var(--danger); background: var(--red-bg); border: 1.5px solid var(--danger);
+}
+.wn .wn-epistemic-badge[data-epistemic=unknown] {
+  color: var(--wn-dsh-warn); background: var(--wn-dsh-warn-soft); border: 1px dashed var(--wn-dsh-warn-border);
+}
+.wn .wn-epistemic-badge[data-epistemic=clean] {
+  color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line);
+}
+.wn .wn-offline-pill {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 560;
+  color: var(--wn-dsh-warn); background: var(--wn-dsh-warn-soft);
+  border: 1px dashed var(--wn-dsh-warn-border); white-space: nowrap;
+}
+.wn .wn-q-epistemic-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 9px; margin-bottom: 10px; border-bottom: 1px solid var(--fine);
+}
+.wn .wn-q-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+}
+.wn .wn-q-act-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px;
+  font-size: 11.5px; font-weight: 560; border: 1px solid var(--line); background: var(--paper); color: var(--body);
+}
+.wn .wn-q-act-btn:hover:not(:disabled) { background: var(--wash); color: var(--text) }
+.wn .wn-q-act-btn.primary { border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent) }
+.wn .wn-q-act-btn.primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent) }
+.wn .wn-q-act-btn.quiet { border-color: transparent; background: transparent; color: var(--muted); font-weight: 500 }
+.wn .wn-q-act-btn.quiet:hover:not(:disabled) { background: var(--wash); color: var(--text) }
+.wn .wn-q-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+}
+.wn .wn-q-spaces { display: grid; gap: 5px }
+.wn .wn-q-space-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 7px; background: var(--canvas); border: 1px solid var(--fine); font-size: 12px;
+}
+.wn .wn-external-link {
+  display: inline-flex; align-items: center; gap: 5px; width: fit-content;
+  padding: 5px 11px; border-radius: 8px; margin: 4px 0 6px;
+  border: 1px solid var(--accent-line); background: var(--accent-bg); color: var(--accent);
+  font-size: 12.5px; font-weight: 560; text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.wn .wn-external-link:hover {
+  background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent);
+}
+.wn .wn-inspector-epistemic { margin: 4px 0 8px }
 `;
 
 export const sessionSidebarStyles = `

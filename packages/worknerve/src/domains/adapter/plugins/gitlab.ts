@@ -298,12 +298,19 @@ export function createGitLabPlugin(): AdapterPlugin {
               asString(rec.name) ??
               asString(rec.short_id);
             if (!externalId) continue;
+            const commitRec = asRecord(rec.commit);
+            const locator =
+              asString(rec.web_url) ??
+              asString(rec.webUrl) ??
+              asString(rec.url) ??
+              asString(commitRec?.web_url);
             observations.push(Object.freeze({
               source: Object.freeze({
                 sourceInstanceId: ctx.sourceInstanceId,
                 resourceType: target.resourceType,
                 externalId: `${project}:${externalId}`,
-                resourceScope: project
+                resourceScope: project,
+                ...(locator ? { locator } : {})
               }),
               record: Object.freeze({ ...rec, _project: project })
             }));
@@ -338,13 +345,23 @@ export function createGitLabPlugin(): AdapterPlugin {
             if (!branch) continue;
             const commit = asRecord(rec.commit);
             const commitSha = asString(commit?.id);
+            const locator =
+              obs.source.locator ??
+              asString(rec.web_url) ??
+              asString(rec.webUrl) ??
+              asString(rec.url) ??
+              asString(commit?.web_url);
+            const source = locator && obs.source.locator !== locator
+              ? Object.freeze({ ...obs.source, locator })
+              : obs.source;
             codeActivities.push(Object.freeze({
               kind: 'code.branch',
               id: `${input.sourceInstanceId}:branch:${repository}:${branch}`,
               repository,
               branch,
               ...(commitSha ? { commitSha } : {}),
-              source: obs.source,
+              ...(locator ? { url: locator } : {}),
+              source,
               evidenceRefs: Object.freeze([`gitlab:${obs.source.sourceInstanceId}:branch:${branch}`]),
               groupKey: 'gitlab-branches'
             }));
@@ -353,6 +370,14 @@ export function createGitLabPlugin(): AdapterPlugin {
             if (!sha) continue;
             const message = asString(rec.message) ?? asString(rec.title);
             const authorRef = asString(rec.author_email) ?? asString(rec.author_name);
+            const locator =
+              obs.source.locator ??
+              asString(rec.web_url) ??
+              asString(rec.webUrl) ??
+              asString(rec.url);
+            const source = locator && obs.source.locator !== locator
+              ? Object.freeze({ ...obs.source, locator })
+              : obs.source;
             codeActivities.push(Object.freeze({
               kind: 'code.commit',
               id: `${input.sourceInstanceId}:commit:${repository}:${sha}`,
@@ -360,7 +385,8 @@ export function createGitLabPlugin(): AdapterPlugin {
               commitSha: sha,
               ...(message ? { message } : {}),
               ...(authorRef ? { authorRef } : {}),
-              source: obs.source,
+              ...(locator ? { url: locator } : {}),
+              source,
               evidenceRefs: Object.freeze([`gitlab:${obs.source.sourceInstanceId}:commit:${sha}`]),
               groupKey: 'gitlab-commits'
             }));
@@ -374,6 +400,14 @@ export function createGitLabPlugin(): AdapterPlugin {
             const mergedAt = asString(rec.merged_at);
             const author = asRecord(rec.author);
             const authorRef = asString(author?.username) ?? asString(author?.name);
+            const locator =
+              obs.source.locator ??
+              asString(rec.web_url) ??
+              asString(rec.webUrl) ??
+              asString(rec.url);
+            const source = locator && obs.source.locator !== locator
+              ? Object.freeze({ ...obs.source, locator })
+              : obs.source;
             // Collect all merge/head/squash SHAs across GitLab 14..17+ variants.
             const shas = [
               asString(rec.merge_commit_sha),
@@ -392,7 +426,8 @@ export function createGitLabPlugin(): AdapterPlugin {
               ...(title ? { title } : {}),
               ...(mergedAt ? { mergedAt } : {}),
               ...(authorRef ? { authorRef } : {}),
-              source: obs.source,
+              ...(locator ? { url: locator } : {}),
+              source,
               evidenceRefs: Object.freeze([`gitlab:${obs.source.sourceInstanceId}:mr:${iid}`]),
               groupKey: 'gitlab-merge-requests'
             }));

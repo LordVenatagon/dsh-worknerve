@@ -1,4 +1,4 @@
-import { language, msg, runCount, term } from '../i18n/locale.ts';
+import { language, msg, runCount, term, tr } from '../i18n/locale.ts';
 import { phaseSummary, phaseTime, windowLabel } from '../domain/phaseTime.ts';
 import { intervalLabel } from '../domain/workIntervals.ts';
 import { choiceFor } from '../domain/attention.ts';
@@ -14,6 +14,52 @@ import { activityState, coverage, keyOf, kinds, phaseState, taskState,
 import { eventLinks } from '../domain/eventLinks.ts';
 import { canCompare } from './compare.ts';
 import { control, icon, timeButton, type UI } from '../shell/ui.ts';
+import { deriveEpistemicAssessment, renderEpistemicBadge } from '../shell/epistemicBadge.ts';
+
+/** Allow ONLY safe http:// or https:// URLs; reject javascript:, data:, file:, etc. */
+export function sanitizeExternalUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function extractExternalUrl(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const rec = item as Record<string, unknown>;
+  const direct = sanitizeExternalUrl(rec.webUrl)
+    ?? sanitizeExternalUrl(rec.url)
+    ?? sanitizeExternalUrl(rec.externalUrl);
+  if (direct) return direct;
+  if (rec.reference && typeof rec.reference === 'object') {
+    const ref = rec.reference as Record<string, unknown>;
+    return sanitizeExternalUrl(ref.webUrl) ?? sanitizeExternalUrl(ref.url);
+  }
+  return undefined;
+}
+
+function externalLinkLabel(kind: Kind, item: unknown): string {
+  const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : undefined;
+  const typeText = `${String(rec?.type ?? '')} ${String(rec?.kind ?? '')} ${String(rec?.source ?? '')} ${String(rec?.label ?? '')} ${String(rec?.title ?? '')}`;
+  if (/(?:merge.?request|pull.?request|\bmr\b|\bpr\b|gitlab|code[-_ ]?activity)/i.test(typeText)) {
+    return tr('查看 MR ↗', 'Open MR ↗');
+  }
+  if (/(?:jenkins|pipeline|build|ci[-_ ]?run|test-(?:passed|failed)|构建|流水线)/i.test(typeText)) {
+    return tr('查看构建日志 ↗', 'Open build log ↗');
+  }
+  if (kind === 'document') {
+    return tr('查看原单 ↗', 'Open source doc ↗');
+  }
+  return tr('查看原单 ↗', 'Open original ↗');
+}
 
 function termPattern(query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -69,7 +115,20 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const obj = destination ?? { kind: type, id: to, req: type === 'document' ? v.documentOrigin(to, owner) : p.req ?? owner };
     return h('button', { type: 'button', className: 'wn-item', 'data-target': to,
       onClick: () => type === 'requirement' && to !== owner ? visit(obj) : open(obj) },
-      icon(h, type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
+      icon(h, type === 'standalone' ? 'task' : type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
+  };
+  const externalLink = (entity: unknown, entityKind: Kind) => {
+    const href = extractExternalUrl(entity);
+    if (!href) return null;
+    const label = externalLinkLabel(entityKind, entity);
+    return h('a', {
+      href,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      className: 'wn-external-link',
+      'data-external-link': entityKind,
+      'data-external-url': href
+    }, icon(h, 'external', 14), label);
   };
   const replaced = !target.cluster && target.revision === 'changed';
   const activity = kind === 'activity' && v.activity.get(id);
@@ -79,7 +138,45 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const mark = referral && !replaced ? ui.marks.get(referral) : undefined;
   const matching = choiceFor(mark, id);
   const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
-  const results = kind === 'task' && !target.cluster ? testResults(ui, v.tasks.get(id)!, visit) : undefined;
+  const results = kind === 'task' && !target.cluster && v.tasks.has(id) ? testResults(ui, v.tasks.get(id)!, visit) : undefined;
+  const inspectedEntity = kind === 'requirement' ? row?.r
+    : kind === 'task' ? v.tasks.get(id)
+    : kind === 'standalone' ? v.standaloneTasks.get(id)
+    : kind === 'document' ? v.documents.get(id)
+    : kind === 'event' ? v.events.get(id)
+    : kind === 'evidence' ? v.evidence.get(id)
+    : kind === 'activity' ? v.activity.get(id)
+    : undefined;
+  const standaloneEntity = kind === 'standalone' ? v.standaloneTasks.get(id) : undefined;
+  const itemSource = standaloneEntity?.sourceInstanceId
+    ?? (kind === 'event' ? v.events.get(id)?.source : undefined)
+    ?? (kind === 'evidence' ? v.evidence.get(id)?.source : undefined);
+  const itemGroupKey = standaloneEntity?.groupKey;
+  const matchedQuarantine = itemGroupKey
+    ? v.snapshot.dataQuality?.quarantinedGroups?.find(q => q.groupKey === itemGroupKey)
+    : undefined;
+  const itemStale = (kind === 'task' && Boolean(v.tasks.get(id)?.reference?.stale))
+    || Boolean(standaloneEntity?.reference?.stale)
+    || Boolean(itemSource && v.snapshot.dataQuality?.staleSources?.some(s => s.source === itemSource));
+  const inspectorEpistemic = deriveEpistemicAssessment(v.snapshot.dataQuality, {
+    ...(itemSource ? { spaceId: itemSource } : {}),
+    ...(matchedQuarantine ? { itemDriftedReason: matchedQuarantine.reason } : {}),
+    itemStale
+  });
+  const inspectorEpistemicNode = (inspectorEpistemic.state === 'drifted' || inspectorEpistemic.state === 'unknown' || inspectorEpistemic.state === 'blind' || inspectorEpistemic.hasExplicitQuality)
+    ? renderEpistemicBadge(h, inspectorEpistemic, {
+        surface: 'inspector',
+        className: 'wn-inspector-epistemic',
+        showCleanWhenExplicit: true
+      })
+    : null;
+  if (!target.cluster && inspectorEpistemicNode) {
+    contents.push(inspectorEpistemicNode);
+  }
+  const deepLinkNode = !target.cluster ? externalLink(inspectedEntity, kind) : null;
+  if (deepLinkNode) {
+    contents.push(deepLinkNode);
+  }
   // Keep distinct reasons (pin, person, Agent or tied choice) explicit
   // without duplicating the result comparison or the proof's provenance.
   const proofLabel = kind === 'evidence' && !target.cluster && mark?.target.id === id
@@ -162,38 +259,64 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         t.actualDate ? msg('实际 ') + t.actualDate : t.plannedDate ? msg('计划 ') + t.plannedDate : msg('尚未排期')].filter(Boolean).join(' · ')))));
   }
   if (kind === 'task') {
-    const t = v.tasks.get(id)!;
-    const outcome = v.result(t);
-    const testing = v.phases.get(t.phaseId)?.kind === 'verification';
-    const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
-    const runs = v.testRuns.get(t.id);
-    const listed = mark && [...v.documentsFor(t), ...t.evidenceIds, ...t.agentActivityIds,
-      ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
-    if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
-      contents.push(group(msg('当前关注'), [item(mark.target.kind, mark.target.id, mark.reason, mark.target)]));
-    }
-    const downstream = group(msg('依赖此任务'), [...v.dependents.get(id) ?? []].map(i => item('task', i)));
-    if (results) contents.push(downstream);
-    if (runs?.length) contents.push(group(msg('测试记录 · 共 ') + runCount(runs.length), runs.map((run, i) => {
-      const context = [run.targetId, run.attemptId && msg('尝试 ') + run.attemptId, run.type === 'test-passed' ? msg('通过') : msg('未通过'),
-        run.environment, run.version].filter(Boolean).join(' · ');
-      return item('event', run.id, msg('第 ') + (runs.length - i) + msg(' 轮 · ') + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
-    })));
-    if (t.reference?.revision) contents.push(summary(
-      fact(msg('任务来源'), t.reference.source + msg(' · 第 ') + t.reference.revision + msg(' 版')),
-      t.reference.stale && fact(msg('来源断连'), msg('上次确认') + term(taskState[t.reference.lastState ?? 'unknown']) + msg('，当前待核'))));
-    contents.push(summary(fact(testing ? (concluded ? msg('测试结论') : msg('测试项状态')) : msg('任务状态'), term(outcome)),
-      testing && concluded && fact(msg('执行状态'), term(taskState[t.state])),
-      fact(msg('计划日期'), t.plannedDate), fact(msg('实际日期'), t.actualDate)),
-      group(msg('负责人'), t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : [msg('未知')]),
-      group(msg('前置任务'), [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
-      !results && downstream,
-      group(msg('交付物'), v.documentsFor(t).map(i => item('document', i))),
-      group(msg('证据'), t.evidenceIds.map(i => item('evidence', i))),
-      group(msg('Agent 活动'), t.agentActivityIds.map(i => {
-        const a = v.activity.get(i);
-        return item('activity', i, a ? term(activityState[a.status]) + ' · ' + a.activity : undefined);
+    const t = v.tasks.get(id);
+    if (t) {
+      const outcome = v.result(t);
+      const testing = v.phases.get(t.phaseId)?.kind === 'verification';
+      const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
+      const runs = v.testRuns.get(t.id);
+      const listed = mark && [...v.documentsFor(t), ...t.evidenceIds, ...t.agentActivityIds,
+        ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
+      if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
+        contents.push(group(msg('当前关注'), [item(mark.target.kind, mark.target.id, mark.reason, mark.target)]));
+      }
+      const downstream = group(msg('依赖此任务'), [...v.dependents.get(id) ?? []].map(i => item('task', i)));
+      if (results) contents.push(downstream);
+      if (runs?.length) contents.push(group(msg('测试记录 · 共 ') + runCount(runs.length), runs.map((run, i) => {
+        const context = [run.targetId, run.attemptId && msg('尝试 ') + run.attemptId, run.type === 'test-passed' ? msg('通过') : msg('未通过'),
+          run.environment, run.version].filter(Boolean).join(' · ');
+        return item('event', run.id, msg('第 ') + (runs.length - i) + msg(' 轮 · ') + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
       })));
+      if (t.reference?.revision) contents.push(summary(
+        fact(msg('任务来源'), t.reference.source + msg(' · 第 ') + t.reference.revision + msg(' 版')),
+        t.reference.stale && fact(msg('来源断连'), msg('上次确认') + term(taskState[t.reference.lastState ?? 'unknown']) + msg('，当前待核'))));
+      contents.push(summary(fact(testing ? (concluded ? msg('测试结论') : msg('测试项状态')) : msg('任务状态'), term(outcome)),
+        testing && concluded && fact(msg('执行状态'), term(taskState[t.state])),
+        fact(msg('计划日期'), t.plannedDate), fact(msg('实际日期'), t.actualDate)),
+        group(msg('负责人'), t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : [msg('未知')]),
+        group(msg('前置任务'), [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
+        !results && downstream,
+        group(msg('交付物'), v.documentsFor(t).map(i => item('document', i))),
+        group(msg('证据'), t.evidenceIds.map(i => item('evidence', i))),
+        group(msg('Agent 活动'), t.agentActivityIds.map(i => {
+          const a = v.activity.get(i);
+          return item('activity', i, a ? term(activityState[a.status]) + ' · ' + a.activity : undefined);
+        })));
+    }
+  }
+  if (kind === 'standalone') {
+    const st = v.standaloneTasks.get(id);
+    if (st) {
+      if (ui.native) contents.push(h(ui.native.Inspector, { key: 'standalone' + id, target: { kind: 'task', id } }));
+      if (st.reference?.revision) contents.push(summary(
+        fact(msg('任务来源'), st.reference.source + msg(' · 第 ') + st.reference.revision + msg(' 版')),
+        st.reference.stale && fact(msg('来源断连'), msg('上次确认') + term(taskState[st.reference.lastState ?? 'unknown']) + msg('，当前待核'))));
+      contents.push(summary(
+        fact(msg('任务状态'), term(st.reference?.stale ? '当前待核' : (taskState[st.state] ?? st.state))),
+        st.taskType && fact(tr('任务类型', 'Task type'), st.taskType),
+        fact(msg('计划日期'), st.plannedDate),
+        fact(msg('实际日期'), st.actualDate),
+        st.sourceInstanceId && fact(msg('来源'), st.sourceInstanceId)
+      ),
+        group(msg('负责人'), st.ownerIds.length ? st.ownerIds.map(i => item('person', i)).filter(Boolean) : [msg('未知')]),
+        group(msg('前置任务'), st.dependsOn.map(dep => v.tasks.has(dep) ? item('task', dep) : v.standaloneTasks.has(dep) ? item('standalone', dep) : null).filter(Boolean)),
+        group(msg('交付物'), st.relatedDocumentIds.map(i => item('document', i)).filter(Boolean)),
+        group(msg('证据'), st.evidenceIds.map(i => v.evidence.has(i) ? item('evidence', i) : v.events.has(i) ? item('event', i) : null).filter(Boolean)),
+        group(msg('Agent 活动'), st.agentActivityIds.map(i => {
+          const a = v.activity.get(i);
+          return item('activity', i, a ? term(activityState[a.status]) + ' · ' + a.activity : undefined);
+        }).filter(Boolean)));
+    }
   }
   if (kind === 'person' || kind === 'system') {
     contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => ui.trace(kind, id) },
@@ -203,7 +326,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const p = v.people.get(id)!;
     contents.push(summary(fact(msg('职责'), p.title), fact(msg('角色'), p.role), fact(msg('团队'), p.team)),
       group(msg('参与需求'), v.rows.filter(o => o.peopleIds.includes(id)).map(o => item('requirement', o.r.id))),
-      group(msg('负责任务'), [...v.tasks.values()].filter(t => t.ownerIds.includes(id)).map(t => item('task', t.id))));
+      group(msg('负责任务'), [...v.tasks.values()].filter(t => t.ownerIds.includes(id)).map(t => item('task', t.id))),
+      group(msg('独立待办'), [...v.standaloneTasks.values()].filter(t => t.ownerIds.includes(id)).map(t => item('standalone', t.id))));
   }
   if (kind === 'system') {
     const s = v.systems.get(id)!;
@@ -295,7 +419,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
     role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? msg('选择交付物 · ') + context : title },
     h('div', { className: 'wn-pop-title' }, backLabel && control(h, 'chevron-left', backLabel, back),
-      icon(h, kind, 18), ui.syncNote ? h('span', { className: 'wn-sync-wait', 'data-tip': ui.syncNote, 'aria-label': ui.syncNote }, msg('更新中'))
+      icon(h, kind === 'standalone' ? 'task' : kind, 18), ui.syncNote ? h('span', { className: 'wn-sync-wait', 'data-tip': ui.syncNote, 'aria-label': ui.syncNote }, msg('更新中'))
         : reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? msg('选择交付物') : term(kinds[kind]),
       reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
       h('span', { className: 'wn-fill' }),

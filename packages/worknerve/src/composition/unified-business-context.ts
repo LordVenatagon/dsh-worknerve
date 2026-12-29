@@ -29,8 +29,10 @@ import {
 import {
   projectEnterpriseToNextGen,
   type EnterpriseScheduleHistoryEntry,
-  type ProjectEnterpriseToNextGenOptions
+  type ProjectEnterpriseToNextGenOptions,
+  type SourceWatermarkInput
 } from '../domains/adapter/enterprise-nextgen-projector.ts';
+import { isRequirementEligibleForDeadline } from '../domains/adapter/projector/schedule-projection.ts';
 import {
   evaluateKnowledgeGuardTransition,
   isQuarantineBlocking,
@@ -43,6 +45,10 @@ export type UnifiedBusinessQueryOptions = Readonly<{
   businessTimeZone?: string;
   nowIso?: string;
   subjectPersonId?: string;
+  /** Pure view-time evaluation clock in epoch ms (ADR 0007 §2.3 & §3.1). */
+  evalTimeMs?: number;
+  /** Optional epistemic TTL in ms (`0` disables offline freshness). */
+  epistemicTtlMs?: number;
 }>;
 
 export type UnifiedBusinessQueryResult = Readonly<{
@@ -336,7 +342,30 @@ export function createUnifiedBusinessContext(
       enterprisePkg?.manifest.calendarPolicy?.businessTimeZone ??
       'Asia/Singapore';
     const observedAt = queryOptions?.nowIso ?? nowIso();
+    const parsedObservedMs = Date.parse(observedAt);
+    const evalTimeMs =
+      queryOptions?.evalTimeMs !== undefined && Number.isFinite(queryOptions.evalTimeMs)
+        ? queryOptions.evalTimeMs
+        : (queryOptions?.nowIso !== undefined || options?.nowIso !== undefined) && Number.isFinite(parsedObservedMs)
+          ? parsedObservedMs
+          : Date.now();
     const version = foundation.getCommitRevision(subject);
+
+    type MaybeWatermarkFoundation = PersistentAdapterFoundation & {
+      listSourceWatermarks?: (
+        sub: string,
+        epoch: string,
+        gen: string,
+        spaceId?: string
+      ) => AdapterResult<readonly SourceWatermarkInput[]>;
+    };
+    const listWatermarksFn = (foundation as MaybeWatermarkFoundation).listSourceWatermarks;
+    const watermarksRes =
+      typeof listWatermarksFn === 'function'
+        ? listWatermarksFn(subject, accessEpoch, generation)
+        : undefined;
+    if (watermarksRes && !watermarksRes.ok) return watermarksRes;
+    const sourceWatermarks = watermarksRes?.ok ? watermarksRes.value : undefined;
 
     const quarantines = foundation.listQuarantines().filter(isQuarantineBlocking);
     const hostArtifacts = toHostArtifacts(artifactsRes.value);
@@ -363,6 +392,8 @@ export function createUnifiedBusinessContext(
     const projectorOptions: ProjectEnterpriseToNextGenOptions = {
       sourceRevision: version,
       observedAt,
+      evalTimeMs,
+      ...(queryOptions?.epistemicTtlMs !== undefined ? { epistemicTtlMs: queryOptions.epistemicTtlMs } : {}),
       businessTimeZone,
       subjectPersonId: queryOptions?.subjectPersonId ?? subject,
       priorScheduleHistory,
@@ -378,6 +409,10 @@ export function createUnifiedBusinessContext(
         ...(h.lastObservedAt ? { lastObservedAt: h.lastObservedAt } : {}),
         ...(h.reason ? { reason: h.reason } : {})
       })),
+      ...(sourceWatermarks ? { sourceWatermarks } : {}),
+      ...(enterprisePkg?.manifest.identityRules?.length
+        ? { identityRules: enterprisePkg.manifest.identityRules }
+        : {}),
       personalPerceptionRules,
       hostArtifacts,
       ruleVersion: enterprisePkg
@@ -418,9 +453,16 @@ export function createUnifiedBusinessContext(
         : Object.freeze({ ...projected.snapshot, requirements });
 
     const today = localDateOf(baseSnapshot.observedAt, businessTimeZone);
+    const rawReqStateByProjectedId = new Map<string, (typeof graphRes.value.requirements)[number]['state']>();
+    for (const rawReq of graphRes.value.requirements) {
+      const mapped = projected.entityIdMap[rawReq.id];
+      if (mapped && mapped.kind === 'requirement') {
+        rawReqStateByProjectedId.set(mapped.id, rawReq.state);
+      }
+    }
     const deadlines: NextGenDeadline[] = [];
     for (const req of baseSnapshot.requirements) {
-      if (req.lifecycle === 'completed') continue;
+      if (!isRequirementEligibleForDeadline(req, rawReqStateByProjectedId.get(req.id))) continue;
       const days = daysBetween(today, req.currentPlan);
       deadlines.push(
         Object.freeze({
@@ -494,7 +536,7 @@ export function createUnifiedBusinessContext(
         eventBaselineFlags.push(isBase);
         const isLegacyDisc =
           code.source.resourceType === 'chat.message' || code.source.resourceType === 'mattermost.post';
-        if (projected.entityIdMap[code.id] && !isLegacyDisc) {
+        if (projected.entityIdMap[code.id]?.requirementId && !isLegacyDisc) {
           evidenceBaselineFlags.push(isBase);
         }
       }
@@ -502,7 +544,7 @@ export function createUnifiedBusinessContext(
         if (quarantinedGroupSet.has(delivery.groupKey) || isMuted(delivery.source.sourceInstanceId)) continue;
         const isBase = baselineEntityKeys.has(`${delivery.kind}:${delivery.id}`);
         eventBaselineFlags.push(isBase);
-        if (projected.entityIdMap[delivery.id]) {
+        if (projected.entityIdMap[delivery.id]?.requirementId) {
           evidenceBaselineFlags.push(isBase);
         }
       }
@@ -1095,10 +1137,23 @@ export function createUnifiedBusinessContext(
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
     }
 
+    const isCorrelationFeedback =
+      input.category === 'correlation-error' ||
+      (!input.category &&
+        !input.perceptionRule &&
+        !/偏好|静音|隐藏|置顶|别名|只看|mute|pin|alias|personal|preference/i.test(`${input.summary} ${input.detail ?? ''}`) &&
+        /关联|错绑|链接|分支|correlat|link/i.test(`${input.summary} ${input.detail ?? ''}`));
+
     let inferredGroupKey: string | undefined;
-    if (!input.groupKey && input.targetId) {
-      const ev = evidence(subject, accessEpoch, generation, input.targetId);
-      if (ev.ok && ev.value.groupKey) inferredGroupKey = ev.value.groupKey;
+    if (!input.groupKey && input.targetId?.trim()) {
+      if (isCorrelationFeedback) {
+        // T3-04: Never derive a broad entity groupKey (e.g. 'req-status') for correlation errors,
+        // which would quarantine and wipe every requirement from that platform!
+        inferredGroupKey = `correlation:${input.targetId.trim()}`;
+      } else {
+        const ev = evidence(subject, accessEpoch, generation, input.targetId);
+        if (ev.ok && ev.value.groupKey) inferredGroupKey = ev.value.groupKey;
+      }
     }
 
     const decision = triageFeedbackSubmission({

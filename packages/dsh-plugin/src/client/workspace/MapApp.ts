@@ -17,7 +17,13 @@ import {
   subscribeStageBBridge
 } from './shell/StageBLoginCard.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
-import { subscribeEnterpriseEvents, type WorkshopWorkflowSummary } from './shell/useConnectionCapabilities.ts';
+import {
+  getEnterpriseOfflineCached,
+  subscribeEnterpriseConnectionState,
+  subscribeEnterpriseEvents,
+  type WorkshopWorkflowSummary
+} from './shell/useConnectionCapabilities.ts';
+import { deriveEpistemicAssessment } from './shell/epistemicBadge.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 import { floatStyles } from './styles/floatStyles.ts';
@@ -63,6 +69,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [stageBAwaitingSync, setStageBAwaitingSync] = React.useState(false);
     const [stageBLockedForMultiSource, setStageBLockedForMultiSource] = React.useState(false);
     const [metaTick, setMetaTick] = React.useState(0);
+    const offlineCached = React.useSyncExternalStore(
+      subscribeEnterpriseConnectionState,
+      getEnterpriseOfflineCached
+    );
     const stageBBridge = React.useSyncExternalStore(subscribeStageBBridge, getStageBBridgeState);
     const stageBLockedRef = React.useRef(false);
     const wasStageBVisibleRef = React.useRef(false);
@@ -249,10 +259,15 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           const staleCount = (caps.runtimeHealth?.sources ?? []).filter(
             s => s.status === 'stale' && reachMap[s.sourceInstanceId]?.reachable !== false
           ).length;
+          const snapNow = snapshot.view.snapshot;
+          const snapEpistemic = deriveEpistemicAssessment(snapNow.dataQuality, {
+            offlineCached: getEnterpriseOfflineCached()
+          });
+          // Never flatten `drifted` into `warn` or `unknown` into `暂不可达`.
           const tone: AdapterTriggerBadge['tone'] =
-            quarantinedCount > 0 || expiredCount > 0
+            quarantinedCount > 0 || expiredCount > 0 || snapEpistemic.state === 'drifted'
               ? 'err'
-              : reachablePendingAuth.length > 0 || unreachableCount > 0 || staleCount > 0
+              : reachablePendingAuth.length > 0 || unreachableCount > 0 || staleCount > 0 || snapEpistemic.state === 'unknown' || snapEpistemic.transportOutage
                 ? 'warn'
                 : 'quiet';
           setAdapterBadge({
@@ -260,11 +275,14 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             pendingLoginCount: reachablePendingAuth.length,
             unreachableCount,
             staleCount,
-            quarantinedCount
+            quarantinedCount,
+            epistemicState: snapEpistemic.state,
+            offlineCached: snapEpistemic.transportOutage,
+            watermarkMs: snapEpistemic.watermarkMs,
+            ttlMs: snapEpistemic.ttlMs
           });
           setCapabilitiesLoadedForInstalled(true);
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
-          const snapNow = snapshot.view.snapshot;
           const emptyForStageB = snapNow.requirements.length === 0
             && (snapNow.standaloneTasks?.length ?? 0) === 0;
           if (suppressAutoPopoverOnceRef.current || emptyForStageB || stageBLockedRef.current) {
@@ -570,6 +588,28 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           || (isEnterpriseMode && hasInstalledEnterprise && (!installedCapsLoaded || !syncStatusLoaded || syncInFlight || stageBAwaitingSync))
         )
       );
+      const liveEpistemic = deriveEpistemicAssessment(snap.dataQuality, {
+        offlineCached
+      });
+      const effectiveAdapterBadge: AdapterTriggerBadge | undefined = effectiveConsoleUrl
+        ? (() => {
+            const base = adapterBadge ?? { tone: 'quiet' as const };
+            const tone: AdapterTriggerBadge['tone'] =
+              base.tone === 'err' || liveEpistemic.state === 'drifted'
+                ? 'err'
+                : base.tone === 'warn' || liveEpistemic.state === 'unknown' || offlineCached
+                  ? 'warn'
+                  : 'quiet';
+            return {
+              ...base,
+              tone,
+              epistemicState: liveEpistemic.hasExplicitQuality ? liveEpistemic.state : base.epistemicState,
+              offlineCached,
+              watermarkMs: liveEpistemic.watermarkMs ?? base.watermarkMs,
+              ttlMs: liveEpistemic.ttlMs ?? base.ttlMs
+            };
+          })()
+        : undefined;
       return h(Surface, {
         key: viewerKey,
         viewerKey,
@@ -605,7 +645,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         workshopInstalled: effectiveConsoleUrl ? effectiveInstalled : undefined,
         workshopPluginActive: effectiveConsoleUrl ? effectiveWorkshopPluginActive : undefined,
         workshopWorkflow: effectiveConsoleUrl ? workshopWorkflow : undefined,
-        adapterBadge: effectiveConsoleUrl ? adapterBadge : undefined,
+        adapterBadge: effectiveAdapterBadge,
         workshopOverlay: overlayMode !== 'closed' && effectiveConsoleUrl
           ? h(WorkshopStudio, {
               key: overlayMode,

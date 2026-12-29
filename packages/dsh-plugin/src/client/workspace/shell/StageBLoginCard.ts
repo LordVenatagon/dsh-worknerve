@@ -371,7 +371,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                       ? msg('重新登录')
                       : msg('登录')))
               : evaluation.kind === 'stale'
-                ? h('span', { className: 'wn-stageb-state warn' }, msg('暂不可达 · 保留历史'))
+                ? h('span', { className: 'wn-stageb-state warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept'))
                 : h('span', { className: 'wn-stageb-state ok' },
                     isPublic ? msg('免凭据') : msg('已连接'))),
         showForm && renderInlineCredentialForm(item, isBrowserAuth));

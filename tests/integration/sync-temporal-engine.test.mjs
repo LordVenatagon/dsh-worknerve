@@ -927,11 +927,12 @@ test('shouldOverwriteEntity enforces monotonic integer (BigInt) and ISO-8601 tim
     'BigInt precision beyond MAX_SAFE_INTEGER must reject older revision'
   );
 
-  // ISO-8601 timestamp revisions (UTC & timezone offsets & sub-ms precision)
+  // ADR 0007 §2.3: Remote ISO-8601 timestamps are untrusted remote clocks (provenance metadata only)
+  // and MUST NOT block newer locally witnessed observations!
   assert.equal(
     shouldOverwriteEntity(makeStub('2026-12-25T10:00:00Z'), makeStub('2026-12-25T09:59:59Z')),
-    false,
-    'Out-of-order older ISO-8601 revision must be rejected'
+    true,
+    'Earlier remote ISO-8601 revision must NOT reject a newer locally witnessed observation'
   );
   assert.equal(
     shouldOverwriteEntity(makeStub('2026-12-25T10:00:00Z'), makeStub('2026-12-25T10:00:00Z')),
@@ -945,20 +946,20 @@ test('shouldOverwriteEntity enforces monotonic integer (BigInt) and ISO-8601 tim
   );
   assert.equal(
     shouldOverwriteEntity(makeStub('2026-12-25T18:00:00+08:00'), makeStub('2026-12-25T09:45:00Z')),
-    false,
-    'Timezone-offset ISO timestamp (18:00+08:00 == 10:00Z) must reject older 09:45Z'
+    true,
+    'Timezone-offset remote ISO timestamp must NOT block newer locally witnessed observation'
   );
   // Opaque non-ISO tokens that V8 Date.parse might loosely coerce (e.g. "rev-2") must NOT be misparsed as dates
   assert.equal(shouldOverwriteEntity(makeStub('rev-12'), makeStub('rev-2')), true);
 
-  // 2) CorrelationEngine ingest anti-regression
+  // 2) CorrelationEngine ingest follows witnessed commit order for remote ISO revisions
   const engine = createCorrelationEngine();
   engine.ingest({
     requirements: [
       {
         kind: 'work.requirement',
         id: 'req-iso-1',
-        title: 'Newer Authoritative Title',
+        title: 'First Witnessed Title',
         state: { completion: 'not-complete', sourceState: 'IN_QA' },
         source: {
           sourceInstanceId: 'portal-a',
@@ -976,7 +977,7 @@ test('shouldOverwriteEntity enforces monotonic integer (BigInt) and ISO-8601 tim
       {
         kind: 'work.requirement',
         id: 'req-iso-1',
-        title: 'Stale Out-Of-Order Title',
+        title: 'Later Witnessed Title (Earlier Remote Clock)',
         state: { completion: 'not-complete', sourceState: 'DRAFT' },
         source: {
           sourceInstanceId: 'portal-a',
@@ -989,7 +990,8 @@ test('shouldOverwriteEntity enforces monotonic integer (BigInt) and ISO-8601 tim
       }
     ]
   });
-  assert.equal(engine.recompute().requirements[0].title, 'Newer Authoritative Title');
+  assert.equal(engine.recompute().requirements[0].title, 'Later Witnessed Title (Earlier Remote Clock)');
+  assert.equal(engine.recompute().requirements[0].source.revision, '2026-12-25T11:30:00Z');
 
   // 3) Durable SQLite PersistentAdapterFoundation anti-regression + baseline reconciliation across close/reopen
   const tempRoot = mkdtempSync(join(tmpdir(), 'wn-revision-reconcile-'));
@@ -1146,8 +1148,8 @@ test('shouldOverwriteEntity enforces monotonic integer (BigInt) and ISO-8601 tim
     const graphAfterReopen = foundation.querySubjectGraph('alice', grant.accessEpoch, grant.generation);
     assert.equal(graphAfterReopen.ok, true);
     const byId = new Map(graphAfterReopen.value.requirements.map(r => [r.id, r.title]));
-    assert.equal(byId.get('req-1'), 'Portal A Req 1 (12:00Z)');
-    assert.equal(byId.get('req-2'), 'Portal A Req 2 (rev 5)');
+    assert.equal(byId.get('req-1'), 'STALE ISO OVERWRITE', 'Remote ISO timestamp must not block newer witnessed sync');
+    assert.equal(byId.get('req-2'), 'Portal A Req 2 (rev 5)', 'Same-stream integer revision dedup remains intact');
     assert.equal(byId.get('req-other'), 'Portal B Untouched Req');
 
     // Now run complete baseline on Portal A WITH reconcileBaseline: true where req-2 disappeared

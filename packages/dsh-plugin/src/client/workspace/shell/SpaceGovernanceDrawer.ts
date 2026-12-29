@@ -785,7 +785,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                                 }, msg('证书未受信任'))
                               : h('span', { className: 'wn-ap-state-text warn' }, msg('不可达'))
                           ),
-                          evaluation.kind === 'stale' && h('span', { className: 'wn-ap-state-text warn' }, msg('暂不可达 · 保留历史')),
+                          evaluation.kind === 'stale' && h('span', { className: 'wn-ap-state-text warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept')),
                           evaluation.kind === 'healthy' && h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常')),
                           !isPublic && evaluation.kind === 'unreachable' && h('button', {
                             type: 'button',

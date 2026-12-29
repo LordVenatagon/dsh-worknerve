@@ -498,7 +498,7 @@ export function evaluateHonestSourceState(
   reachabilityMap: Record<string, ReachabilityInfo>,
   runtimeSourceById: ReadonlyMap<
     string,
-    { status: 'fresh' | 'stale' | 'unknown' | 'auth-expired'; lastObservedAt?: string; lastSuccessAt?: string; reason?: string }
+    { status: 'fresh' | 'stale' | 'unknown' | 'auth-expired' | 'error' | 'failed' | 'unreachable'; lastObservedAt?: string; lastSuccessAt?: string; reason?: string }
   >
 ): HonestRowEvaluation {
   const reach = reachabilityMap[item.sourceInstanceId];
@@ -527,11 +527,41 @@ export function evaluateHonestSourceState(
   }
   const health = runtimeSourceById.get(item.sourceInstanceId);
   const hasCachedHistory = Boolean(health?.lastObservedAt || health?.lastSuccessAt);
-  if (health?.status === 'stale' && hasCachedHistory) {
-    return { kind: 'stale' };
+  if (health?.status === 'auth-expired') {
+    if (item.authMode !== 'public') {
+      return { kind: 'needs-login', expired: true };
+    }
+    return {
+      kind: 'unreachable',
+      endpointLabel: health.reason || tr('认证已过期或暂不可达', 'Authentication expired or unreachable'),
+      diagnosticKind: 'auth-401',
+      isTlsUntrustedCa: false
+    };
   }
-  if (health?.status === 'auth-expired' && !hasCachedHistory) {
-    return { kind: 'healthy' };
+  if (health?.status === 'stale') {
+    if (hasCachedHistory) {
+      return { kind: 'stale' };
+    }
+    // T1-09: a source failing on day 1 with zero cached history must NEVER map to 'healthy'.
+    return {
+      kind: 'unreachable',
+      endpointLabel: health.reason || tr('首次同步失败或服务不可达', 'Initial sync failed or source unreachable'),
+      diagnosticKind: 'network-unreachable',
+      isTlsUntrustedCa: false
+    };
+  }
+  if (
+    health?.status === 'error'
+    || health?.status === 'failed'
+    || health?.status === 'unreachable'
+    || (health?.status === 'unknown' && !hasCachedHistory && Boolean(health.reason))
+  ) {
+    return {
+      kind: 'unreachable',
+      endpointLabel: health.reason || tr('数据源同步失败或服务不可达', 'Source sync failed or unreachable'),
+      diagnosticKind: 'network-unreachable',
+      isTlsUntrustedCa: false
+    };
   }
   return { kind: 'healthy' };
 }
@@ -552,13 +582,92 @@ const ENTERPRISE_SSE_REFRESH_EVENTS = [
 
 const ENTERPRISE_SSE_EVENTS = ['message', ...ENTERPRISE_SSE_REFRESH_EVENTS] as const;
 const ENTERPRISE_SSE_REFRESH_EVENT_SET: ReadonlySet<string> = new Set(ENTERPRISE_SSE_REFRESH_EVENTS);
+const SSE_RECONNECT_BASE_MS = 1_000;
+const SSE_RECONNECT_MAX_MS = 15_000;
 
 type EnterpriseEventSubscriber = {
   onMessage: (event: MessageEvent) => void;
 };
 
 let sharedEnterpriseEventSource: EventSource | null = null;
+let sharedEventSourceHandlers: {
+  source: EventSource;
+  onEvent: (event: Event) => void;
+  onClosed: (event: Event) => void;
+  onRevoked: (event: Event) => void;
+  onOpen: () => void;
+  onError: () => void;
+} | null = null;
+let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let sseReconnectAttempt = 0;
+let sseTerminalStop = false;
+let sseOfflineCached = false;
+let sseLifecycleListenersAttached = false;
+let sseWasHidden = false;
 const enterpriseEventSubscribers = new Set<EnterpriseEventSubscriber>();
+const enterpriseConnectionListeners = new Set<() => void>();
+
+export function getEnterpriseOfflineCached(): boolean {
+  return sseOfflineCached;
+}
+
+export function subscribeEnterpriseConnectionState(listener: () => void): () => void {
+  enterpriseConnectionListeners.add(listener);
+  return () => {
+    enterpriseConnectionListeners.delete(listener);
+  };
+}
+
+function setEnterpriseOfflineCached(next: boolean): void {
+  if (sseOfflineCached === next) return;
+  sseOfflineCached = next;
+  for (const listener of [...enterpriseConnectionListeners]) {
+    try {
+      listener();
+    } catch {
+      /* isolate listener errors */
+    }
+  }
+}
+
+function clearSseReconnectTimer(): void {
+  if (sseReconnectTimer !== null) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+}
+
+function closeSharedEnterpriseEventSource(): void {
+  const active = sharedEventSourceHandlers;
+  const closing = sharedEnterpriseEventSource;
+  sharedEventSourceHandlers = null;
+  sharedEnterpriseEventSource = null;
+  if (active) {
+    for (const evName of ENTERPRISE_SSE_EVENTS) {
+      if (evName === 'revoked') continue;
+      try {
+        active.source.removeEventListener(evName, active.onEvent);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      active.source.removeEventListener('revoked', active.onRevoked);
+      active.source.removeEventListener('closed', active.onClosed);
+      active.source.removeEventListener('open', active.onOpen);
+      active.source.removeEventListener('error', active.onError);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (closing) {
+    try {
+      closing.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 function dispatchEnterpriseEvent(event: Event): void {
   const messageEvent = event as MessageEvent;
@@ -575,6 +684,146 @@ function dispatchEnterpriseEvent(event: Event): void {
     } catch {
       /* isolate subscriber errors */
     }
+  }
+}
+
+function openSharedEnterpriseEventSource(): void {
+  if (typeof EventSource === 'undefined' || enterpriseEventSubscribers.size === 0 || sseTerminalStop) {
+    return;
+  }
+  clearSseReconnectTimer();
+  closeSharedEnterpriseEventSource();
+  try {
+    const source = new EventSource('/__worknerve_enterprise/events');
+    const onOpen = () => {
+      if (sharedEnterpriseEventSource !== source) return;
+      const wasOffline = sseOfflineCached;
+      sseReconnectAttempt = 0;
+      setEnterpriseOfflineCached(false);
+      if (wasOffline) {
+        dispatchEnterpriseEvent({ type: 'sync', data: '{}' } as MessageEvent);
+      }
+    };
+    const onEvent = (event: Event) => {
+      if (sharedEnterpriseEventSource !== source) return;
+      const wasOffline = sseOfflineCached;
+      sseReconnectAttempt = 0;
+      if (wasOffline) setEnterpriseOfflineCached(false);
+      if (event.type === 'granted') {
+        sseTerminalStop = false;
+      }
+      dispatchEnterpriseEvent(event);
+    };
+    const onClosed = (event: Event) => {
+      if (sharedEnterpriseEventSource !== source) return;
+      // Explicit server `event: closed` stops reconnect loop cleanly (e.g. revoked/shutdown).
+      sseTerminalStop = true;
+      clearSseReconnectTimer();
+      closeSharedEnterpriseEventSource();
+      setEnterpriseOfflineCached(false);
+      dispatchEnterpriseEvent(event);
+    };
+    const onRevoked = (event: Event) => {
+      if (sharedEnterpriseEventSource !== source) return;
+      // Revoked sessions must NEVER reconnect-loop.
+      sseTerminalStop = true;
+      clearSseReconnectTimer();
+      closeSharedEnterpriseEventSource();
+      setEnterpriseOfflineCached(false);
+      dispatchEnterpriseEvent(event);
+    };
+    const onError = () => {
+      if (sharedEnterpriseEventSource !== source) return;
+      if (sseTerminalStop || enterpriseEventSubscribers.size === 0) return;
+      closeSharedEnterpriseEventSource();
+      setEnterpriseOfflineCached(true);
+      const delayMs = Math.min(SSE_RECONNECT_MAX_MS, SSE_RECONNECT_BASE_MS * (2 ** sseReconnectAttempt));
+      sseReconnectAttempt = Math.min(sseReconnectAttempt + 1, 10);
+      clearSseReconnectTimer();
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        if (!sseTerminalStop && enterpriseEventSubscribers.size > 0) {
+          openSharedEnterpriseEventSource();
+        }
+      }, delayMs);
+    };
+
+    for (const evName of ENTERPRISE_SSE_EVENTS) {
+      if (evName === 'revoked') continue;
+      source.addEventListener(evName, onEvent);
+    }
+    source.addEventListener('revoked', onRevoked);
+    source.addEventListener('closed', onClosed);
+    source.addEventListener('open', onOpen);
+    source.addEventListener('error', onError);
+    sharedEnterpriseEventSource = source;
+    sharedEventSourceHandlers = { source, onEvent, onClosed, onRevoked, onOpen, onError };
+  } catch {
+    sharedEnterpriseEventSource = null;
+    sharedEventSourceHandlers = null;
+    setEnterpriseOfflineCached(true);
+  }
+}
+
+function handleEnterpriseOnline(): void {
+  if (sseTerminalStop || enterpriseEventSubscribers.size === 0) return;
+  const closedState = typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number'
+    ? EventSource.CLOSED
+    : 2;
+  const needsReconnect = !sharedEnterpriseEventSource
+    || sharedEnterpriseEventSource.readyState === closedState
+    || sseOfflineCached;
+  if (needsReconnect) {
+    sseReconnectAttempt = 0;
+    clearSseReconnectTimer();
+    openSharedEnterpriseEventSource();
+  }
+  dispatchEnterpriseEvent({ type: 'sync', data: '{}' } as MessageEvent);
+}
+
+function handleEnterpriseVisibilityChange(): void {
+  if (typeof document === 'undefined') return;
+  if (document.visibilityState !== 'visible') {
+    sseWasHidden = true;
+    return;
+  }
+  sseWasHidden = false;
+  if (sseTerminalStop || enterpriseEventSubscribers.size === 0) return;
+  const closedState = typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number'
+    ? EventSource.CLOSED
+    : 2;
+  const needsReconnect = !sharedEnterpriseEventSource
+    || sharedEnterpriseEventSource.readyState === closedState
+    || sseOfflineCached;
+  if (needsReconnect) {
+    sseReconnectAttempt = 0;
+    clearSseReconnectTimer();
+    openSharedEnterpriseEventSource();
+  }
+  dispatchEnterpriseEvent({ type: 'sync', data: '{}' } as MessageEvent);
+}
+
+function attachSseLifecycleListeners(): void {
+  if (sseLifecycleListenersAttached) return;
+  sseLifecycleListenersAttached = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', handleEnterpriseOnline);
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    sseWasHidden = document.visibilityState !== 'visible';
+    document.addEventListener('visibilitychange', handleEnterpriseVisibilityChange);
+  }
+}
+
+function detachSseLifecycleListeners(): void {
+  if (!sseLifecycleListenersAttached) return;
+  sseLifecycleListenersAttached = false;
+  sseWasHidden = false;
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('online', handleEnterpriseOnline);
+  }
+  if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('visibilitychange', handleEnterpriseVisibilityChange);
   }
 }
 
@@ -609,38 +858,28 @@ export function subscribeEnterpriseEvents(onMessage: (event: MessageEvent) => vo
     return () => {};
   }
   const entry: EnterpriseEventSubscriber = { onMessage };
+  const wasEmpty = enterpriseEventSubscribers.size === 0;
   enterpriseEventSubscribers.add(entry);
-  if (!sharedEnterpriseEventSource) {
-    try {
-      const source = new EventSource('/__worknerve_enterprise/events');
-      for (const evName of ENTERPRISE_SSE_EVENTS) {
-        source.addEventListener(evName, dispatchEnterpriseEvent);
-      }
-      sharedEnterpriseEventSource = source;
-    } catch {
-      sharedEnterpriseEventSource = null;
-    }
+  if (wasEmpty) {
+    sseTerminalStop = false;
+    sseReconnectAttempt = 0;
+    attachSseLifecycleListeners();
+  }
+  if (!sharedEnterpriseEventSource && !sseTerminalStop) {
+    openSharedEnterpriseEventSource();
   }
   let active = true;
   return () => {
     if (!active) return;
     active = false;
     enterpriseEventSubscribers.delete(entry);
-    if (enterpriseEventSubscribers.size === 0 && sharedEnterpriseEventSource) {
-      const closing = sharedEnterpriseEventSource;
-      sharedEnterpriseEventSource = null;
-      for (const evName of ENTERPRISE_SSE_EVENTS) {
-        try {
-          closing.removeEventListener(evName, dispatchEnterpriseEvent);
-        } catch {
-          /* ignore */
-        }
-      }
-      try {
-        closing.close();
-      } catch {
-        /* ignore */
-      }
+    if (enterpriseEventSubscribers.size === 0) {
+      clearSseReconnectTimer();
+      closeSharedEnterpriseEventSource();
+      detachSseLifecycleListeners();
+      sseTerminalStop = false;
+      sseReconnectAttempt = 0;
+      setEnterpriseOfflineCached(false);
     }
   };
 }
@@ -673,6 +912,10 @@ export function useConnectionCapabilities(
   const [pullApproving, setPullApproving] = React.useState(false);
   const [pullError, setPullError] = React.useState<string | null>(null);
   const [confirmingIdentity, setConfirmingIdentity] = React.useState(false);
+  const offlineCached = React.useSyncExternalStore(
+    subscribeEnterpriseConnectionState,
+    getEnterpriseOfflineCached
+  );
   const mountedRef = React.useRef(true);
   const detectingLocalAuthRef = React.useRef(false);
   const savingSetRef = React.useRef<Set<string>>(new Set());
@@ -1515,6 +1758,7 @@ export function useConnectionCapabilities(
   return {
     overview,
     caps,
+    offlineCached,
     busy,
     confirmingIdentity,
     detectingLocalAuth,

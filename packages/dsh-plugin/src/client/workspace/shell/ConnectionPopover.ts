@@ -260,7 +260,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
                               onClick: () => state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !isExpanded }))
                             }, evaluation.expired ? msg('重新登录') : msg('登录'))
                           : evaluation.kind === 'stale'
-                            ? h('span', { className: 'wn-ap-state-text warn' }, msg('暂不可达 · 保留历史'))
+                            ? h('span', { className: 'wn-ap-state-text warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept'))
                             : h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常'))),
                     showForm && renderInlineCredentialStrip(item));
                 }))),

@@ -2,8 +2,11 @@
 // stages, tools, digest, filters, traces, mine, links, data, updates, help
 // and search). The surface owns all state; this module only turns that state
 // and its callbacks into elements, with no React hooks.
-import { msg, term } from '../i18n/locale.ts';
+import { msg, term, tr } from '../i18n/locale.ts';
 import { control, icon, type UI } from './ui.ts';
+import { deriveEpistemicAssessment, formatEpistemicTime, renderEpistemicBadge } from './epistemicBadge.ts';
+import { getEnterpriseOfflineCached } from './useConnectionCapabilities.ts';
+import { isTargetAlertSnoozed, snoozeTargetAlert, unsnoozeTargetAlert } from '../session/native.ts';
 import { day, md, kinds, keyOf, neighbors, phaseState, activityState, taskState, type Filter, type Row, type Target, type View } from '../domain/data.ts';
 import { dayIndex } from '../map/dayIndex.ts';
 import { layerMenu, layerList } from '../layers/layerView.ts';
@@ -73,7 +76,7 @@ export function renderSearchPreview(ctx: Pick<PopoverContext, 'h' | 'v' | 'query
     return r ? r.id + ' · ' + r.title : id ?? tr('归属未知', 'Owner unknown');
   };
   const head = (title: string, badge?: unknown, sub?: unknown) => h('header', { className: 'wn-preview-head' },
-    icon(h, pick.kind, 22),
+    icon(h, pick.kind === 'standalone' ? 'task' : pick.kind, 22),
     h('div', null, h('strong', null, title), sub ? h('small', null, sub) : null),
     badge ? h('b', { className: 'wn-preview-badge' }, badge) : null);
   const facts = (rows: Array<[string, unknown] | false | undefined | null | ''>) => h('dl', { className: 'wn-preview-facts' },
@@ -117,6 +120,20 @@ export function renderSearchPreview(ctx: Pick<PopoverContext, 'h' | 'v' | 'query
           [s.source, s.environment, s.version].filter(Boolean).join(' · ') + ' · ' + term(s.outcome)]),
         docs.length > 0 && [tr('关联资料', 'Documents'), docs.slice(0, 4).join('、') + (docs.length > 4 ? ' +' + (docs.length - 4) : '')]
       ])), footer(locate));
+  }
+  if (pick.kind === 'standalone') {
+    const st = v.standaloneTasks.get(pick.id);
+    if (!st) return shell(head(pick.title, tr('独立待办', 'Standalone'), pick.subtitle), footer(locate));
+    return shell(
+      head(st.title, term(taskState[st.state] ?? st.state), [st.taskType, st.sourceInstanceId].filter(Boolean).join(' · ') || tr('独立待办', 'Standalone task')),
+      h('div', { className: 'wn-preview-body' }, facts([
+        [msg('负责人'), people(st.ownerIds)],
+        [tr('计划', 'Planned'), known(st.plannedDate)],
+        [tr('实际', 'Actual'), known(st.actualDate)],
+        st.sourceInstanceId && [tr('来源', 'Source'), st.sourceInstanceId]
+      ])),
+      footer(tr('查看详情', 'Open details'))
+    );
   }
   if (pick.kind === 'requirement') {
     const row = v.byId.get(pick.id);
@@ -326,8 +343,18 @@ export function renderPopover(ctx: PopoverContext) {
       h('h3', null, msg('系统和上下游')),
       [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
         onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
-    menu === 'mine' && personalPanel(ui, mineReq, () => setMineReq(undefined),
-      () => { close(); session.reset(); }),
+    menu === 'mine' && personalPanel(
+      {
+        ...ui,
+        goTask: (item) => {
+          if (item.standalone) visit({ kind: 'standalone', id: item.id });
+          else ui.goTask(item);
+        }
+      },
+      mineReq,
+      () => setMineReq(undefined),
+      () => { close(); session.reset(); }
+    ),
     menu === 'standalone' && h('div', { className: 'wn-info wn-standalone-pop', 'data-standalone-panel': '' },
       h('small', { className: 'wn-pop-note' }, msg('一等独立待办（不归属任何虚拟需求外壳）')),
       !(v.snapshot.standaloneTasks?.length)
@@ -351,8 +378,16 @@ export function renderPopover(ctx: PopoverContext) {
                   t.actualDate ? msg('实际 ') + t.actualDate : null,
                   t.sourceInstanceId
                 ].filter(Boolean).join(' · ')),
-                native?.startSession && h('div', { className: 'wn-standalone-actions' },
+                h('div', { className: 'wn-standalone-actions' },
                   h('button', {
+                    type: 'button',
+                    'data-standalone-inspect': t.id,
+                    onClick: () => {
+                      close();
+                      ui.open({ kind: 'standalone', id: t.id });
+                    }
+                  }, tr('查看详情', 'Inspect')),
+                  native?.startSession && h('button', {
                     type: 'button',
                     'data-standalone-chat': t.id,
                     onClick: () => {
@@ -368,32 +403,135 @@ export function renderPopover(ctx: PopoverContext) {
                     }
                   }, msg('发起观察会话'))));
             }))),
-    menu === 'quality' && h('div', { className: 'wn-info wn-quality-pop', 'data-quality-panel': '' },
-      (v.snapshot.dataQuality?.freshSources?.length ?? 0) > 0 && h('div', { className: 'wn-q-section' },
-        h('h3', null, msg('健康数据源')),
-        h('div', { className: 'wn-q-chips' },
-          v.snapshot.dataQuality!.freshSources.map(src =>
-            h('span', { key: src, className: 'wn-q-chip ok' }, src)))),
-      (v.snapshot.dataQuality?.staleSources?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-stale-sources': '' },
-        h('h3', null, msg('陈旧数据源（保留已有事实）')),
-        v.snapshot.dataQuality!.staleSources.map(s =>
-          h('div', { key: s.source, className: 'wn-q-card warn', 'data-stale-source': s.source },
-            h('strong', null, s.source),
-            h('small', null, s.reason + (s.lastObservedAt ? ` · ${v.time(s.lastObservedAt)}` : ''))))),
-      (v.snapshot.dataQuality?.quarantinedGroups?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-quality-quarantines': '' },
-        h('h3', null, msg('KnowledgeGuard 局部隔离')),
-        v.snapshot.dataQuality!.quarantinedGroups.map(q =>
-          h('div', { key: q.groupKey, className: 'wn-q-card err', 'data-quality-quarantine': q.groupKey },
-            h('strong', null, q.groupKey),
-            h('small', null, q.reason + (q.quarantinedAt ? ` · ${v.time(q.quarantinedAt)}` : ''))))),
-      (v.snapshot.candidateRelations?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-candidate-relations': '' },
-        h('h3', null, msg('待确认候选关系（未强行合并）')),
-        v.snapshot.candidateRelations!.map(rel =>
-          h('div', { key: rel.id, className: 'wn-q-card info', 'data-candidate-relation': rel.id },
-            h('strong', null, `${rel.fromId} → ${rel.toId} (${rel.relationType})`),
-            h('small', null, rel.reason + (rel.sourceInstanceId ? ` · ${rel.sourceInstanceId}` : ''))))),
-      !(v.snapshot.dataQuality?.staleSources?.length) && !(v.snapshot.dataQuality?.quarantinedGroups?.length) && !(v.snapshot.candidateRelations?.length) &&
-        h('p', null, msg('所有数据源健康，暂无隔离组或待确认候选关系。'))),
+    menu === 'quality' && (() => {
+      const dq = v.snapshot.dataQuality;
+      const rev = v.snapshot.version;
+      const offlineCached = getEnterpriseOfflineCached();
+      const overallEpistemic = deriveEpistemicAssessment(dq, { offlineCached });
+      const staleSources = dq?.staleSources ?? [];
+      const quarantinedGroups = dq?.quarantinedGroups ?? [];
+      const candidateRels = v.snapshot.candidateRelations ?? [];
+      const perSpaceStates = dq?.perSpaceStates ?? [];
+      const hasActionable = staleSources.length > 0 || quarantinedGroups.length > 0 || overallEpistemic.state === 'drifted' || overallEpistemic.state === 'unknown';
+      const triggerRetrySync = () => { send('next'); close(); };
+      const triggerRelogin = onOpenWorkshop ? () => { close(); onOpenWorkshop(); } : undefined;
+      return h('div', { className: 'wn-info wn-quality-pop', 'data-quality-panel': '', 'data-epistemic': overallEpistemic.state },
+        h('div', { className: 'wn-q-epistemic-head' },
+          renderEpistemicBadge(h, overallEpistemic, { surface: 'popover' }),
+          hasActionable && h('div', { className: 'wn-q-actions' },
+            h('button', {
+              type: 'button',
+              className: 'wn-q-act-btn primary',
+              disabled: waiting,
+              'data-quality-retry-all': '',
+              onClick: triggerRetrySync
+            }, tr('立即重试', 'Retry now')),
+            triggerRelogin && h('button', {
+              type: 'button',
+              className: 'wn-q-act-btn',
+              'data-quality-relogin-all': '',
+              onClick: triggerRelogin
+            }, tr('重新登录', 'Re-login')))),
+        perSpaceStates.length > 0 && h('div', { className: 'wn-q-section', 'data-space-epistemic-list': '' },
+          h('h3', null, tr('各空间核验状态', 'Per-space epistemic status')),
+          h('div', { className: 'wn-q-spaces' },
+            perSpaceStates.map(sp => {
+              const spAssessment = deriveEpistemicAssessment(dq, { spaceId: sp.spaceId });
+              return h('div', { key: sp.spaceId, className: 'wn-q-space-row', 'data-space-epistemic': sp.spaceId },
+                h('strong', null, sp.spaceId),
+                renderEpistemicBadge(h, spAssessment, { surface: 'popover', compact: true }));
+            }))),
+        (dq?.freshSources?.length ?? 0) > 0 && h('div', { className: 'wn-q-section' },
+          h('h3', null, msg('健康数据源')),
+          h('div', { className: 'wn-q-chips' },
+            dq!.freshSources.map(src =>
+              h('span', { key: src, className: 'wn-q-chip ok' }, src)))),
+        quarantinedGroups.length > 0 && h('div', { className: 'wn-q-section', 'data-quality-quarantines': '' },
+          h('h3', null, tr('存在偏差 · 局部隔离', 'Drifted · Quarantined')),
+          quarantinedGroups.map(q => {
+            const snoozeId = `quality:quarantine:${q.groupKey}`;
+            const snoozed = isTargetAlertSnoozed(snoozeId, rev);
+            const qEpistemic = deriveEpistemicAssessment(dq, {
+              itemDriftedReason: q.reason,
+              itemStale: staleSources.length > 0
+            });
+            return h('div', { key: q.groupKey, className: 'wn-q-card err', 'data-quality-quarantine': q.groupKey },
+              h('div', { className: 'wn-q-card-head' },
+                h('strong', null, q.groupKey),
+                renderEpistemicBadge(h, qEpistemic, { surface: 'popover', compact: true })),
+              h('small', null, q.reason + (q.quarantinedAt ? ` · ${v.time(q.quarantinedAt)}` : '')),
+              h('div', { className: 'wn-q-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'wn-q-act-btn primary',
+                  disabled: waiting,
+                  'data-quality-retry': q.groupKey,
+                  onClick: triggerRetrySync
+                }, tr('立即重试', 'Retry now')),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-q-act-btn quiet',
+                  'data-quality-snooze': q.groupKey,
+                  onClick: () => {
+                    if (snoozed) unsnoozeTargetAlert([snoozeId], rev);
+                    else snoozeTargetAlert([snoozeId], rev);
+                    close();
+                  }
+                }, snoozed ? msg('恢复提醒') : msg('暂缓 1 小时'))));
+          })),
+        staleSources.length > 0 && h('div', { className: 'wn-q-section', 'data-stale-sources': '' },
+          h('h3', null, tr('待刷新核验（保留上次有效事实）', 'Needs refresh (prior facts kept)')),
+          staleSources.map(s => {
+            const snoozeId = `quality:stale:${s.source}`;
+            const snoozed = isTargetAlertSnoozed(snoozeId, rev);
+            const wm = formatEpistemicTime(s.lastObservedAt);
+            const watermarkCopy = dq?.ttlMs === 0
+              ? tr('需实时核验', 'Live verification required')
+              : wm
+                ? tr(`缓存已过期 · 上次 ${wm}`, `Cache expired · last ${wm}`)
+                : tr('尚未同步', 'Not synced yet');
+            const sEpistemic = deriveEpistemicAssessment(
+              { freshSources: [], staleSources: [s], quarantinedGroups: [], ttlMs: dq?.ttlMs, watermarkMs: s.lastObservedAt ? Date.parse(s.lastObservedAt) : null }
+            );
+            return h('div', { key: s.source, className: 'wn-q-card warn', 'data-stale-source': s.source },
+              h('div', { className: 'wn-q-card-head' },
+                h('strong', null, s.source),
+                renderEpistemicBadge(h, sEpistemic, { surface: 'popover', compact: true })),
+              h('small', null, [watermarkCopy, s.reason, s.lastObservedAt ? v.time(s.lastObservedAt) : undefined].filter(Boolean).join(' · ')),
+              h('div', { className: 'wn-q-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'wn-q-act-btn primary',
+                  disabled: waiting,
+                  'data-quality-retry': s.source,
+                  onClick: triggerRetrySync
+                }, tr('立即重试', 'Retry now')),
+                triggerRelogin && h('button', {
+                  type: 'button',
+                  className: 'wn-q-act-btn',
+                  'data-quality-relogin': s.source,
+                  onClick: triggerRelogin
+                }, tr('重新登录', 'Re-login')),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-q-act-btn quiet',
+                  'data-quality-snooze': s.source,
+                  onClick: () => {
+                    if (snoozed) unsnoozeTargetAlert([snoozeId], rev);
+                    else snoozeTargetAlert([snoozeId], rev);
+                    close();
+                  }
+                }, snoozed ? msg('恢复提醒') : msg('暂缓 1 小时'))));
+          })),
+        candidateRels.length > 0 && h('div', { className: 'wn-q-section', 'data-candidate-relations': '' },
+          h('h3', null, msg('待确认候选关系（未强行合并）')),
+          candidateRels.map(rel =>
+            h('div', { key: rel.id, className: 'wn-q-card info', 'data-candidate-relation': rel.id },
+              h('strong', null, `${rel.fromId} → ${rel.toId} (${rel.relationType})`),
+              h('small', null, rel.reason + (rel.sourceInstanceId ? ` · ${rel.sourceInstanceId}` : ''))))),
+        !staleSources.length && !quarantinedGroups.length && !candidateRels.length && overallEpistemic.state === 'clean' &&
+          h('p', null, msg('所有数据源健康，暂无隔离组或待确认候选关系。')));
+    })(),
     menu === 'links' && row && h('div', { className: 'wn-menu' },
       h('h3', null, row.r.id + ' · ' + row.r.title),
       neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
@@ -487,7 +625,7 @@ export function renderPopover(ctx: PopoverContext) {
         return h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
           'data-local-context': localHit ? 'true' : undefined,
           onMouseEnter: () => { if (cursor !== i) setCursor(i); },
-          onClick: () => visit(item) }, icon(h, item.kind, 20),
+          onClick: () => visit(item) }, icon(h, item.kind === 'standalone' ? 'task' : item.kind, 20),
         h('span', null,
           h('strong', null, markTerms(h, item.title, query), localHit && h('em', { className: 'wn-result-local' }, language === 'en' ? 'At hand' : '当前')),
           h('small', null, markTerms(h, item.subtitle, query)),

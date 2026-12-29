@@ -64,8 +64,14 @@ import {
 } from '../domains/integration/asset-registry.ts';
 import {
   DEFAULT_CHECKPOINT_SCOPE_KEY,
+  DEFAULT_SPACE_ID,
+  type AppendFactInput,
+  type ListFactsOptions,
+  type RecordSourceWatermarkInput,
+  type SourceWatermarkRecord,
   type SyncedEntityInput,
-  type SyncedLinkHintInput
+  type SyncedLinkHintInput,
+  type WitnessedFactRecord
 } from '../infrastructure/adapter-foundation-store.ts';
 import { openAdapterFoundationStore } from '../infrastructure/sqlite-foundation.ts';
 import { createRevisionJournal } from '../kernels/reactive/index.ts';
@@ -231,12 +237,14 @@ function shouldOverwriteDocOrDisc<
   T extends DocumentCandidate | DiscussionCandidate
 >(existing: T | undefined, incoming: T): boolean {
   if (!existing) return true;
+  // Remote wall-clock timestamps (updatedAt / occurredAt) are provenance metadata only;
+  // never drop a newer locally witnessed observation based on remote clock order (ADR 0007 §2.3).
   const exRev =
     existing.source?.revision ??
-    (existing.kind === 'work.document' ? (existing.version ?? existing.updatedAt) : existing.occurredAt);
+    (existing.kind === 'work.document' ? existing.version : undefined);
   const inRev =
     incoming.source?.revision ??
-    (incoming.kind === 'work.document' ? (incoming.version ?? incoming.updatedAt) : incoming.occurredAt);
+    (incoming.kind === 'work.document' ? incoming.version : undefined);
   return shouldOverwriteEntity(
     { source: { ...(exRev !== undefined ? { revision: exRev } : {}) } },
     { source: { ...(inRev !== undefined ? { revision: inRev } : {}) } }
@@ -1121,7 +1129,8 @@ export async function openPersistentAdapterFoundation(
 
     const updates: ScheduleHistoryEntry[] = [];
     for (const req of projected.snapshot.requirements) {
-      if (corruptedIds.has(req.id)) continue;
+      // T3-10: Never persist synthetic fallback dates for undated requirements (scheduleCoverage !== 'complete').
+      if (corruptedIds.has(req.id) || req.scheduleCoverage !== 'complete') continue;
       const prior = priorScheduleHistory.get(req.id);
       if (!prior || prior.currentPlan !== req.currentPlan || prior.changes.length !== req.changes.length) {
         updates.push(
@@ -1174,28 +1183,49 @@ export async function openPersistentAdapterFoundation(
       if (base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
         try {
           store.runInBusinessTransaction(() => {
-            assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:stale-health');
+            assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:sync-failure');
             const priorHealth = store
               .loadSourceHealth(params.subject)
               .find(h => h.sourceInstanceId === params.binding.sourceInstanceId);
+            const at = nowIso();
+            // Append an immutable SyncFailure fact without ever touching or wiping source_watermarks.
+            store.appendFact({
+              subject: params.subject,
+              spaceId: DEFAULT_SPACE_ID,
+              principalKind: 'adapter',
+              principalId: params.binding.sourceInstanceId,
+              occHlc: at,
+              factKind: 'SyncFailure',
+              entityKey: params.binding.sourceInstanceId,
+              payload: {
+                sourceInstanceId: params.binding.sourceInstanceId,
+                capabilityKey: params.request.capabilityKey,
+                scopeKey: normalizeScopeKey(params.scopeKey),
+                status: 'failed',
+                errorCode: res.error.code,
+                reason: res.error.message ?? res.error.code,
+                priorLastObservedAt: priorHealth?.lastObservedAt ?? null
+              },
+              committedAt: at
+            });
             // Do not poison an unauthenticated source that has never had a successful sync
             // with 'stale' ("unreachable with cached history").
             if (res.error.code === 'unauthenticated' && !priorHealth?.lastObservedAt) {
               return;
             }
-            const at = nowIso();
+            // Preserve prior lastObservedAt watermark untouched (never overwrite with null!).
             store.saveSourceHealth({
               subject: params.subject,
               sourceInstanceId: params.binding.sourceInstanceId,
               status: 'stale',
-              lastObservedAt: null,
+              lastObservedAt: priorHealth?.lastObservedAt ?? null,
               reason: res.error.message ?? res.error.code,
               updatedAt: at
             });
             revisionJournal.hydrate(params.subject, store.getCommitRevision(params.subject));
           });
         } catch {
-          /* ignore if revoked concurrently before stale health write */
+          /* ignore if revoked concurrently before sync failure write */
         }
       }
       return res;
@@ -1324,7 +1354,7 @@ export async function openPersistentAdapterFoundation(
             ? computePostSyncScheduleUpdates(params.subject, state, updatedAt, nextRevPreview)
             : [];
 
-        return store.commitSyncWithHealthAndSchedule({
+        const nextRev = store.commitSyncWithHealthAndSchedule({
           subject: params.subject,
           sourceInstanceId: params.binding.sourceInstanceId,
           capability: params.request.capabilityKey,
@@ -1345,6 +1375,37 @@ export async function openPersistentAdapterFoundation(
           scheduleUpdates,
           updatedAt
         });
+
+        // ADR 0007 §2.3: append witnessed Watermark fact and log-intrinsic source_watermarks row.
+        const parsedObservedMs = Date.parse(updatedAt);
+        const observedMs = Number.isFinite(parsedObservedMs) ? parsedObservedMs : Math.trunc(clock());
+        const watermarkFact = store.appendFact({
+          subject: params.subject,
+          spaceId: DEFAULT_SPACE_ID,
+          principalKind: 'adapter',
+          principalId: params.binding.sourceInstanceId,
+          occHlc: updatedAt,
+          factKind: 'Watermark',
+          entityKey: params.binding.sourceInstanceId,
+          payload: {
+            sourceInstanceId: params.binding.sourceInstanceId,
+            capabilityKey: params.request.capabilityKey,
+            scopeKey: normalizedScopeKey,
+            observedMs,
+            observedAt: updatedAt,
+            coverage: res.value.coverage
+          },
+          committedAt: updatedAt
+        });
+        store.recordSourceWatermark({
+          subject: params.subject,
+          spaceId: DEFAULT_SPACE_ID,
+          sourceInstanceId: params.binding.sourceInstanceId,
+          observedMs,
+          commitSeq: watermarkFact.commitSeq
+        });
+
+        return nextRev;
       });
     } catch (error) {
       // Roll back staged in-memory mutations so a failed or fenced SQLite commit
@@ -2011,12 +2072,15 @@ export async function openPersistentAdapterFoundation(
     ensureOpen();
     store.runInBusinessTransaction(() => {
       assertSubjectFenceInDb(subject, fence, 'recordSourceHealth');
+      const priorHealth = store
+        .loadSourceHealth(subject)
+        .find(h => h.sourceInstanceId === sourceInstanceId);
       const at = nowIso();
       store.saveSourceHealth({
         subject,
         sourceInstanceId,
         status,
-        lastObservedAt: status === 'fresh' ? at : null,
+        lastObservedAt: status === 'fresh' ? at : (priorHealth?.lastObservedAt ?? null),
         reason: reason ?? null,
         updatedAt: at
       });
@@ -2034,6 +2098,96 @@ export async function openPersistentAdapterFoundation(
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
     }
     return { ok: true, value: store.loadSourceHealth(subject) };
+  }
+
+  function appendWitnessFact(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    fact: Omit<AppendFactInput, 'subject' | 'committedAt'> & Readonly<{ committedAt?: string }>
+  ): AdapterResult<WitnessedFactRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    try {
+      const committed = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'appendWitnessFact');
+        return store.appendFact({
+          ...fact,
+          subject,
+          committedAt: fact.committedAt ?? nowIso()
+        });
+      });
+      return { ok: true, value: committed };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function listWitnessFacts(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    listOptions?: ListFactsOptions
+  ): AdapterResult<readonly WitnessedFactRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.listFacts(subject, listOptions) };
+  }
+
+  function recordSourceWatermark(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    input: Omit<RecordSourceWatermarkInput, 'subject'>
+  ): AdapterResult<SourceWatermarkRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    try {
+      const recorded = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'recordSourceWatermark');
+        return store.recordSourceWatermark({ ...input, subject });
+      });
+      return { ok: true, value: recorded };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function listSourceWatermarks(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    spaceId?: string
+  ): AdapterResult<readonly SourceWatermarkRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.listSourceWatermarks(subject, spaceId) };
+  }
+
+  function resolveMaxWatermarkAtEvalTime(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    spaceId: string,
+    sourceInstanceId: string,
+    evalTimeMs: number
+  ): AdapterResult<number | null> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return {
+      ok: true,
+      value: store.resolveMaxWatermarkAtEvalTime(subject, spaceId, sourceInstanceId, evalTimeMs)
+    };
   }
 
   function saveScheduleHistory(
@@ -2274,6 +2428,11 @@ export async function openPersistentAdapterFoundation(
     listSeenReceipts,
     recordSourceHealth,
     listSourceHealth,
+    appendWitnessFact,
+    listWitnessFacts,
+    recordSourceWatermark,
+    listSourceWatermarks,
+    resolveMaxWatermarkAtEvalTime,
     saveScheduleHistory,
     listScheduleHistory,
     bindWorkshopWorkspace,

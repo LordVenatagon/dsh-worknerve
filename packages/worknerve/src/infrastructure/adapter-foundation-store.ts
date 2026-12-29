@@ -20,6 +20,17 @@ import {
   initBindingSessionSchema
 } from './binding-session-repo.ts';
 import {
+  createFactLogRepo,
+  DEFAULT_SPACE_ID,
+  initFactLogSchema,
+  type AppendFactInput,
+  type FactPrincipalKind,
+  type ListFactsOptions,
+  type RecordSourceWatermarkInput,
+  type SourceWatermarkRecord,
+  type WitnessedFactRecord
+} from './fact-log-repo.ts';
+import {
   createIntegrationAssetRepo,
   initIntegrationAssetSchema,
   type InstalledAssetInput,
@@ -33,15 +44,22 @@ import {
 
 export {
   DEFAULT_CHECKPOINT_SCOPE_KEY,
+  DEFAULT_SPACE_ID,
+  type AppendFactInput,
   type AtomicSyncCommitInput,
+  type FactPrincipalKind,
   type InstalledAssetInput,
   type InstalledAssetRecord,
+  type ListFactsOptions,
+  type RecordSourceWatermarkInput,
   type SourceCheckpointInput,
+  type SourceWatermarkRecord,
   type SyncBatchInput,
   type SyncedEntityInput,
   type SyncedEntityRecord,
   type SyncedLinkHintInput,
-  type SyncedLinkHintRecord
+  type SyncedLinkHintRecord,
+  type WitnessedFactRecord
 };
 
 export type SqliteDatabaseLike = SqliteRepoDatabaseLike;
@@ -133,6 +151,7 @@ export function createAdapterFoundationStore(
   initAdapterSyncSchema(businessDb);
   initPerceptionEvolutionSchema(businessDb);
   initBindingSessionSchema(businessDb);
+  initFactLogSchema(businessDb);
 
   let closed = false;
   function ensureOpen(): void {
@@ -143,6 +162,7 @@ export function createAdapterFoundationStore(
   const syncRepo = createAdapterSyncRepo(businessDb, ensureOpen);
   const perceptionEvolutionRepo = createPerceptionEvolutionRepo(businessDb, ensureOpen);
   const bindingSessionRepo = createBindingSessionRepo(businessDb, ensureOpen);
+  const factLogRepo = createFactLogRepo(businessDb, ensureOpen);
 
   const upsertGrantStmt = businessDb.prepare(`
     INSERT INTO subject_grants (subject, active, access_epoch, generation)
@@ -239,6 +259,7 @@ export function createAdapterFoundationStore(
       syncRepo.purgeSubjectSyncData(subject);
       perceptionEvolutionRepo.purgeAndAnonymizeSubjectPerceptionEvolution(subject);
       bindingSessionRepo.purgeSubjectBindingsAndArtifacts(subject);
+      factLogRepo.purgeSubjectFactAndWatermarkData(subject);
     });
     runSqliteTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
@@ -251,6 +272,7 @@ export function createAdapterFoundationStore(
       syncRepo.purgeSubjectSyncData(subject);
       perceptionEvolutionRepo.purgeAndAnonymizeSubjectPerceptionEvolution(subject);
       bindingSessionRepo.purgeSubjectBindingsAndArtifacts(subject);
+      factLogRepo.purgeSubjectFactAndWatermarkData(subject);
     });
     runSqliteTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
@@ -320,6 +342,7 @@ export function createAdapterFoundationStore(
     ...syncRepo,
     ...perceptionEvolutionRepo,
     ...bindingSessionRepo,
+    ...factLogRepo,
     saveGrant,
     loadGrant,
     loadGrants,

@@ -216,13 +216,15 @@ export function createJenkinsPlugin(): AdapterPlugin {
             const rec = asRecord(item);
             if (!rec || typeof rec.number !== 'number' || !Number.isSafeInteger(rec.number)) continue;
             if (rec.number > maxBuildNumber) maxBuildNumber = rec.number;
+            const locator = asString(rec.url) ?? asString(rec.webUrl) ?? asString(rec.web_url);
             observations.push(Object.freeze({
               source: Object.freeze({
                 sourceInstanceId: ctx.sourceInstanceId,
                 resourceType: 'jenkins.build',
                 externalId: `${jobName}#${rec.number}`,
                 resourceScope: jobName,
-                revision: String(rec.number)
+                revision: String(rec.number),
+                ...(locator ? { locator } : {})
               }),
               record: Object.freeze({ ...rec, _jobName: jobName, ...(environment ? { _environment: environment } : {}) })
             }));
@@ -265,6 +267,14 @@ export function createJenkinsPlugin(): AdapterPlugin {
           const observedAt = typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)
             ? new Date(rec.timestamp).toISOString()
             : input.observedAt;
+          const locator =
+            obs.source.locator ??
+            asString(rec.url) ??
+            asString(rec.webUrl) ??
+            asString(rec.web_url);
+          const source = locator && obs.source.locator !== locator
+            ? Object.freeze({ ...obs.source, locator })
+            : obs.source;
 
           deliveryRecords.push(Object.freeze({
             kind: 'delivery.build',
@@ -275,8 +285,9 @@ export function createJenkinsPlugin(): AdapterPlugin {
             ...(extracted.branch ? { branch: extracted.branch } : {}),
             ...(extracted.commitSha ? { commitSha: extracted.commitSha } : {}),
             ...(extracted.buildParams ? { buildParams: extracted.buildParams } : {}),
+            ...(locator ? { url: locator } : {}),
             observedAt,
-            source: obs.source,
+            source,
             evidenceRefs: Object.freeze([`jenkins:${input.sourceInstanceId}:${jobName}#${rec.number}`]),
             groupKey: 'jenkins-delivery'
           }));

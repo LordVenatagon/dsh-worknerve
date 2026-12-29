@@ -84,8 +84,6 @@ const DEFAULT_MAX_CHAINS = 2000;
 const DEFAULT_MAX_STEPS = 20_000;
 const DEFAULT_MAX_OUT_DEGREE = 64;
 const INTEGER_REVISION_RE = /^-?\d+$/;
-const ISO_TIMESTAMP_REVISION_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
 
 type CompiledCorrelationRule = Readonly<{
   spec: CorrelationRuleSpec;
@@ -94,13 +92,19 @@ type CompiledCorrelationRule = Readonly<{
 
 type InvertedIndexes = Readonly<{
   reqById: ReadonlyMap<string, string>;
+  reqByIdFolded: ReadonlyMap<string, ReadonlySet<string>>;
   reqByDisplayId: ReadonlyMap<string, ReadonlySet<string>>;
+  reqByDisplayIdFolded: ReadonlyMap<string, ReadonlySet<string>>;
   reqByTitle: ReadonlyMap<string, ReadonlySet<string>>;
   taskById: ReadonlyMap<string, string>;
+  taskByIdFolded: ReadonlyMap<string, ReadonlySet<string>>;
   taskByDisplayId: ReadonlyMap<string, ReadonlySet<string>>;
+  taskByDisplayIdFolded: ReadonlyMap<string, ReadonlySet<string>>;
   taskByTitle: ReadonlyMap<string, ReadonlySet<string>>;
   taskAnyIdToKind: ReadonlyMap<string, NormalizedEntityKind>;
+  taskAnyIdFoldedToKinds: ReadonlyMap<string, ReadonlySet<NormalizedEntityKind>>;
   taskAnyDisplayIdToKinds: ReadonlyMap<string, ReadonlySet<NormalizedEntityKind>>;
+  taskAnyDisplayIdFoldedToKinds: ReadonlyMap<string, ReadonlySet<NormalizedEntityKind>>;
   codeById: ReadonlyMap<string, string>;
   codeByBranch: ReadonlyMap<string, ReadonlySet<string>>;
   codeBySha: ReadonlyMap<string, ReadonlySet<string>>;
@@ -119,6 +123,10 @@ function kindScopedKey(kind: NormalizedEntityKind, value: string): string {
   return `${kind}\0${value}`;
 }
 
+function explicitHintStorageKey(hint: LinkHint): string {
+  return `${hint.hintId}\0${hint.fromKind}\0${hint.fromId}\0${hint.targetKind}\0${hint.matchMode}\0${hint.rawValue.trim().toUpperCase()}`;
+}
+
 function addToMultiMap(map: Map<string, Set<string>>, key: string, id: string): void {
   let set = map.get(key);
   if (!set) {
@@ -135,47 +143,13 @@ function parseIntegerRevision(revision: string | undefined): bigint | undefined 
   return BigInt(trimmed);
 }
 
-type ParsedIsoRevision = Readonly<{
-  epochMs: number;
-  subMsNanos: number;
-}>;
-
-function daysInGregorianMonth(year: number, month: number): number {
-  if (month === 2) {
-    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    return leap ? 29 : 28;
-  }
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
-
-function parseIsoTimestampRevision(revision: string | undefined): ParsedIsoRevision | undefined {
-  if (typeof revision !== 'string') return undefined;
-  const trimmed = revision.trim();
-  const match = ISO_TIMESTAMP_REVISION_RE.exec(trimmed);
-  if (!match) return undefined;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  if (year < 1970 || year > 9999 || month < 1 || month > 12) return undefined;
-  if (day < 1 || day > daysInGregorianMonth(year, month)) return undefined;
-  if (hour > 23 || minute > 59 || second > 59) return undefined;
-  if (match[8] !== 'Z') {
-    const offH = Number(match[9]);
-    const offM = Number(match[10]);
-    if (offH > 14 || offM > 59 || (offH === 14 && offM !== 0)) return undefined;
-  }
-  const frac = (match[7] ?? '').padEnd(9, '0');
-  const msPart = frac.slice(0, 3);
-  const subMsNanos = Number(frac.slice(3, 9));
-  const canonicalIso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}.${msPart}${match[8]}`;
-  const epochMs = Date.parse(canonicalIso);
-  if (!Number.isFinite(epochMs)) return undefined;
-  return Object.freeze({ epochMs, subMsNanos });
-}
-
+/**
+ * Local witnessed commit-order admission rule (ADR 0007 §2.3):
+ * Remote ISO-8601 `source.revision` timestamps are untrusted remote clocks and
+ * are kept purely as provenance metadata — they NEVER reject a newer locally
+ * witnessed observation. Only same-stream monotonic integer revisions guard
+ * against duplicate integer replay.
+ */
 export function shouldOverwriteEntity<T extends Readonly<{ source?: Readonly<{ revision?: string }> }>>(
   existing: T | undefined,
   incoming: T
@@ -185,14 +159,6 @@ export function shouldOverwriteEntity<T extends Readonly<{ source?: Readonly<{ r
   const incomingRev = parseIntegerRevision(incoming.source?.revision);
   if (existingRev !== undefined && incomingRev !== undefined) {
     return incomingRev >= existingRev;
-  }
-  const existingIso = parseIsoTimestampRevision(existing.source?.revision);
-  const incomingIso = parseIsoTimestampRevision(incoming.source?.revision);
-  if (existingIso !== undefined && incomingIso !== undefined) {
-    if (incomingIso.epochMs !== existingIso.epochMs) {
-      return incomingIso.epochMs > existingIso.epochMs;
-    }
-    return incomingIso.subMsNanos >= existingIso.subMsNanos;
   }
   return true;
 }
@@ -208,7 +174,8 @@ function compileRule(rule: CorrelationRuleSpec): CompiledCorrelationRule {
   }
   let regex: RegExp;
   try {
-    regex = new RegExp(rule.pattern, 'g');
+    // Case-insensitive matching (T3-07): e.g. REQ-\d+ matches both REQ-501 and req-501.
+    regex = new RegExp(rule.pattern, 'gi');
   } catch (error) {
     throw new Error(
       `Correlation rule ${rule.ruleId} has invalid regex pattern: ${error instanceof Error ? error.message : String(error)}`
@@ -276,7 +243,15 @@ function extractByRule(record: NormalizedCandidate, compiled: CompiledCorrelatio
       if (trimmed.length > 0) extracted.push(trimmed);
     }
   }
-  const unique = [...new Set(extracted)];
+  const unique: string[] = [];
+  const seenFolded = new Set<string>();
+  for (const val of extracted) {
+    const folded = val.toUpperCase();
+    if (!seenFolded.has(folded)) {
+      seenFolded.add(folded);
+      unique.push(val);
+    }
+  }
   return unique.map((rawValue, index) => Object.freeze({
     hintId: `${rule.ruleId}:${record.kind}:${recId}:${index}:${rawValue}`,
     fromKind: record.kind,
@@ -334,8 +309,8 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
   function shouldOverwriteDocument(existing: DocumentCandidate | undefined, incoming: DocumentCandidate): boolean {
     if (!existing) return true;
-    const exRev = existing.source?.revision ?? existing.version ?? existing.updatedAt;
-    const inRev = incoming.source?.revision ?? incoming.version ?? incoming.updatedAt;
+    const exRev = existing.source?.revision ?? existing.version;
+    const inRev = incoming.source?.revision ?? incoming.version;
     return shouldOverwriteEntity(
       { source: { ...(exRev !== undefined ? { revision: exRev } : {}) } },
       { source: { ...(inRev !== undefined ? { revision: inRev } : {}) } }
@@ -344,8 +319,8 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
   function shouldOverwriteDiscussion(existing: DiscussionCandidate | undefined, incoming: DiscussionCandidate): boolean {
     if (!existing) return true;
-    const exRev = existing.source?.revision ?? existing.occurredAt;
-    const inRev = incoming.source?.revision ?? incoming.occurredAt;
+    const exRev = existing.source?.revision;
+    const inRev = incoming.source?.revision;
     return shouldOverwriteEntity(
       { source: { ...(exRev !== undefined ? { revision: exRev } : {}) } },
       { source: { ...(inRev !== undefined ? { revision: inRev } : {}) } }
@@ -395,7 +370,7 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
       }
     }
     for (const hint of input.linkHints ?? []) {
-      explicitHints.set(hint.hintId, hint);
+      explicitHints.set(explicitHintStorageKey(hint), hint);
       mutated = true;
     }
     if (mutated) {
@@ -416,29 +391,46 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
   function buildIndexes(): InvertedIndexes {
     const reqById = new Map<string, string>();
+    const reqByIdFolded = new Map<string, Set<string>>();
     const reqByDisplayId = new Map<string, Set<string>>();
+    const reqByDisplayIdFolded = new Map<string, Set<string>>();
     const reqByTitle = new Map<string, Set<string>>();
     for (const req of requirements.values()) {
       reqById.set(req.id, req.id);
+      addToMultiMap(reqByIdFolded, req.id.toUpperCase(), req.id);
       addToMultiMap(reqByDisplayId, req.id, req.id);
-      if (req.displayId) addToMultiMap(reqByDisplayId, req.displayId, req.id);
+      addToMultiMap(reqByDisplayIdFolded, req.id.toUpperCase(), req.id);
+      if (req.displayId) {
+        addToMultiMap(reqByDisplayId, req.displayId, req.id);
+        addToMultiMap(reqByDisplayIdFolded, req.displayId.toUpperCase(), req.id);
+      }
       const trimmedTitle = req.title.trim();
       if (trimmedTitle) addToMultiMap(reqByTitle, trimmedTitle, req.id);
     }
 
     const taskById = new Map<string, string>();
+    const taskByIdFolded = new Map<string, Set<string>>();
     const taskByDisplayId = new Map<string, Set<string>>();
+    const taskByDisplayIdFolded = new Map<string, Set<string>>();
     const taskByTitle = new Map<string, Set<string>>();
     const taskAnyIdToKind = new Map<string, NormalizedEntityKind>();
+    const taskAnyIdFoldedToKinds = new Map<string, Set<NormalizedEntityKind>>();
     const taskAnyDisplayIdToKinds = new Map<string, Set<NormalizedEntityKind>>();
+    const taskAnyDisplayIdFoldedToKinds = new Map<string, Set<NormalizedEntityKind>>();
     for (const task of tasks.values()) {
       taskById.set(kindScopedKey(task.kind, task.id), task.id);
+      addToMultiMap(taskByIdFolded, kindScopedKey(task.kind, task.id.toUpperCase()), task.id);
       taskAnyIdToKind.set(task.id, task.kind);
+      addToMultiMap(taskAnyIdFoldedToKinds as Map<string, Set<string>>, task.id.toUpperCase(), task.kind);
       addToMultiMap(taskByDisplayId, kindScopedKey(task.kind, task.id), task.id);
+      addToMultiMap(taskByDisplayIdFolded, kindScopedKey(task.kind, task.id.toUpperCase()), task.id);
       addToMultiMap(taskAnyDisplayIdToKinds as Map<string, Set<string>>, task.id, task.kind);
+      addToMultiMap(taskAnyDisplayIdFoldedToKinds as Map<string, Set<string>>, task.id.toUpperCase(), task.kind);
       if (task.displayId) {
         addToMultiMap(taskByDisplayId, kindScopedKey(task.kind, task.displayId), task.id);
+        addToMultiMap(taskByDisplayIdFolded, kindScopedKey(task.kind, task.displayId.toUpperCase()), task.id);
         addToMultiMap(taskAnyDisplayIdToKinds as Map<string, Set<string>>, task.displayId, task.kind);
+        addToMultiMap(taskAnyDisplayIdFoldedToKinds as Map<string, Set<string>>, task.displayId.toUpperCase(), task.kind);
       }
       const trimmedTitle = task.title.trim();
       if (trimmedTitle) addToMultiMap(taskByTitle, kindScopedKey(task.kind, trimmedTitle), task.id);
@@ -481,13 +473,19 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
     return {
       reqById,
+      reqByIdFolded,
       reqByDisplayId,
+      reqByDisplayIdFolded,
       reqByTitle,
       taskById,
+      taskByIdFolded,
       taskByDisplayId,
+      taskByDisplayIdFolded,
       taskByTitle,
       taskAnyIdToKind,
+      taskAnyIdFoldedToKinds,
       taskAnyDisplayIdToKinds,
+      taskAnyDisplayIdFoldedToKinds,
       codeById,
       codeByBranch,
       codeBySha,
@@ -502,14 +500,18 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
   function matchTargets(hint: LinkHint, indexes: InvertedIndexes): readonly string[] {
     const val = hint.rawValue.trim();
     if (!val) return [];
+    const upper = val.toUpperCase();
 
     if (hint.targetKind === 'work.requirement') {
       if (hint.matchMode === 'exact-id') {
         const hit = indexes.reqById.get(val);
-        return hit ? [hit] : [];
+        if (hit) return [hit];
+        return toSortedIds(indexes.reqByIdFolded.get(upper));
       }
       if (hint.matchMode === 'exact-display-id') {
-        return toSortedIds(indexes.reqByDisplayId.get(val));
+        const exact = toSortedIds(indexes.reqByDisplayId.get(val));
+        if (exact.length > 0) return exact;
+        return toSortedIds(indexes.reqByDisplayIdFolded.get(upper));
       }
       if (hint.matchMode === 'title-match') {
         return toSortedIds(indexes.reqByTitle.get(val));
@@ -520,12 +522,16 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     if (hint.targetKind === 'work.task' || hint.targetKind === 'work.defect' ||
         hint.targetKind === 'work.incident' || hint.targetKind === 'work.change') {
       const scoped = kindScopedKey(hint.targetKind, val);
+      const scopedUpper = kindScopedKey(hint.targetKind, upper);
       if (hint.matchMode === 'exact-id') {
         const hit = indexes.taskById.get(scoped);
-        return hit ? [hit] : [];
+        if (hit) return [hit];
+        return toSortedIds(indexes.taskByIdFolded.get(scopedUpper));
       }
       if (hint.matchMode === 'exact-display-id') {
-        return toSortedIds(indexes.taskByDisplayId.get(scoped));
+        const exact = toSortedIds(indexes.taskByDisplayId.get(scoped));
+        if (exact.length > 0) return exact;
+        return toSortedIds(indexes.taskByDisplayIdFolded.get(scopedUpper));
       }
       if (hint.matchMode === 'title-match') {
         return toSortedIds(indexes.taskByTitle.get(scoped));
@@ -622,11 +628,12 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     const resolveTokenHints = (token: string, ruleId: string, emitUnresolvedToReq: boolean) => {
       const trimmed = token.trim();
       if (!trimmed) return;
+      const upper = trimmed.toUpperCase();
       let matchedKnown = false;
-      if (indexes.reqById.has(trimmed)) {
+      if (indexes.reqById.has(trimmed) || indexes.reqByIdFolded.has(upper)) {
         emit('work.requirement', 'exact-id', trimmed, ruleId);
         matchedKnown = true;
-      } else if (indexes.reqByDisplayId.has(trimmed)) {
+      } else if (indexes.reqByDisplayId.has(trimmed) || indexes.reqByDisplayIdFolded.has(upper)) {
         emit('work.requirement', 'exact-display-id', trimmed, ruleId);
         matchedKnown = true;
       }
@@ -636,11 +643,19 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
         emit(taskKindById, 'exact-id', trimmed, ruleId);
         matchedKnown = true;
       } else {
-        const taskKinds = indexes.taskAnyDisplayIdToKinds.get(trimmed);
-        if (taskKinds) {
-          for (const tk of taskKinds) {
-            emit(tk, 'exact-display-id', trimmed, ruleId);
+        const foldedIdKinds = indexes.taskAnyIdFoldedToKinds.get(upper);
+        if (foldedIdKinds) {
+          for (const tk of foldedIdKinds) {
+            emit(tk, 'exact-id', trimmed, ruleId);
             matchedKnown = true;
+          }
+        } else {
+          const taskKinds = indexes.taskAnyDisplayIdToKinds.get(trimmed) ?? indexes.taskAnyDisplayIdFoldedToKinds.get(upper);
+          if (taskKinds) {
+            for (const tk of taskKinds) {
+              emit(tk, 'exact-display-id', trimmed, ruleId);
+              matchedKnown = true;
+            }
           }
         }
       }
@@ -697,17 +712,17 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     for (const record of records) {
       if (record.kind === 'work.document' || record.kind === 'work.discussion') {
         for (const hint of extractDocumentAndDiscussionCrossHints(record, indexes)) {
-          collectedHints.set(hint.hintId, hint);
+          collectedHints.set(explicitHintStorageKey(hint), hint);
         }
       }
       for (const compiledRule of compiledRules) {
         for (const hint of extractByRule(record, compiledRule)) {
-          collectedHints.set(hint.hintId, hint);
+          collectedHints.set(explicitHintStorageKey(hint), hint);
         }
       }
       for (const extractor of extractors) {
         for (const hint of extractor(record)) {
-          collectedHints.set(hint.hintId, hint);
+          collectedHints.set(explicitHintStorageKey(hint), hint);
         }
       }
     }

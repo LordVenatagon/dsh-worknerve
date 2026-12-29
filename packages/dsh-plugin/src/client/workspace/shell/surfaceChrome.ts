@@ -2,8 +2,10 @@
 // and legend. No React hooks live here. The surface owns every piece of state
 // and hands in plain values plus callbacks, so these builders can be reused
 // (and unit tested) with any `h` implementation.
-import { msg } from '../i18n/locale.ts';
+import { msg, tr } from '../i18n/locale.ts';
+import type { EpistemicState } from '@worknerve/contracts/nextgen';
 import { control, icon, type UI } from './ui.ts';
+import { deriveEpistemicAssessment, formatEpistemicTime, renderEpistemicBadge } from './epistemicBadge.ts';
 import { keyOf, type Filter, type View, type Target } from '../domain/data.ts';
 import type { Node as Landmark, projection } from '../domain/geometry.ts';
 import { colors } from '../map/network.ts';
@@ -93,6 +95,10 @@ export interface AdapterTriggerBadge {
   unreachableCount?: number;
   staleCount?: number;
   quarantinedCount?: number;
+  epistemicState?: EpistemicState;
+  offlineCached?: boolean;
+  watermarkMs?: number | null;
+  ttlMs?: number;
 }
 
 export interface HeaderProps {
@@ -144,30 +150,51 @@ export function renderPrimaryHeader(p: HeaderProps) {
   const staleCount = v.snapshot.dataQuality?.staleSources?.length ?? 0;
   const quarantinedCount = v.snapshot.dataQuality?.quarantinedGroups?.length ?? 0;
   const candidateRelCount = v.snapshot.candidateRelations?.length ?? 0;
-  const actionableQualityCount = quarantinedCount + candidateRelCount;
-  const qualityTone = quarantinedCount > 0 ? 'err' : 'info';
+  const offlineCached = Boolean(adapterBadge?.offlineCached);
+  const epistemic = deriveEpistemicAssessment(v.snapshot.dataQuality, {
+    offlineCached,
+    overrideState: v.snapshot.dataQuality?.epistemicState ? undefined : adapterBadge?.epistemicState
+  });
+  const unknownExtra = staleCount === 0 && epistemic.state === 'unknown' ? 1 : 0;
+  const driftedExtra = quarantinedCount === 0 && epistemic.state === 'drifted' ? 1 : 0;
+  const actionableQualityCount = quarantinedCount + driftedExtra + staleCount + unknownExtra + candidateRelCount;
+  const qualityTone = (quarantinedCount > 0 || epistemic.state === 'drifted')
+    ? 'err'
+    : (staleCount > 0 || epistemic.state === 'unknown')
+      ? 'warn'
+      : 'info';
   const effQuarantined = Math.max(adapterBadge?.quarantinedCount ?? 0, quarantinedCount);
   const effStale = Math.max(adapterBadge?.staleCount ?? 0, staleCount);
   const effPendingLogin = adapterBadge?.pendingLoginCount ?? 0;
   const effUnreachable = adapterBadge?.unreachableCount ?? 0;
   const effectiveAdapterTone: 'quiet' | 'warn' | 'err' =
-    effQuarantined > 0 || (adapterBadge?.tone === 'err' && effPendingLogin === 0 && effUnreachable === 0 && effStale === 0)
+    effQuarantined > 0 || epistemic.state === 'drifted' || (adapterBadge?.tone === 'err' && effPendingLogin === 0 && effUnreachable === 0 && effStale === 0)
       ? 'err'
-      : effPendingLogin > 0 || effUnreachable > 0 || effStale > 0 || adapterBadge?.tone === 'warn'
+      : effPendingLogin > 0 || effUnreachable > 0 || effStale > 0 || epistemic.state === 'unknown' || offlineCached || adapterBadge?.tone === 'warn'
         ? 'warn'
         : 'quiet';
   const hasAdapterException = effectiveAdapterTone !== 'quiet';
+  const offlineTime = formatEpistemicTime(adapterBadge?.watermarkMs ?? epistemic.watermarkMs);
+  const offlineNoticeText = offlineTime
+    ? tr(`连接中断 · 沿用 ${offlineTime} 缓存`, `Offline · using ${offlineTime} cache`)
+    : tr('连接中断 · 沿用缓存视图，正在重连…', 'Offline · cached view, reconnecting…');
   const adapterHint = !hasAdapterException
     ? ''
-    : effQuarantined > 0
-      ? msg('局部隔离')
+    : effQuarantined > 0 || epistemic.state === 'drifted'
+      ? tr('存在偏差', 'Drifted')
       : effPendingLogin > 0
         ? `${effPendingLogin} ${msg('待登录')}`
         : effUnreachable > 0
           ? (effUnreachable === 1 ? msg('不可达') : `${effUnreachable} ${msg('不可达')}`)
-          : effStale > 0
-            ? (effStale === 1 ? msg('暂不可达') : `${effStale} ${msg('暂不可达')}`)
-            : '';
+          : offlineCached
+            ? tr('连接中断 · 重连中', 'Offline · reconnecting')
+            : effStale > 0 || epistemic.state === 'unknown'
+              ? (effStale > 1 ? `${effStale} ${tr('待刷新核验', 'need refresh')}` : tr('待刷新核验', 'Needs refresh'))
+              : '';
+  const showHeaderEpistemicBadge = epistemic.state === 'drifted' || epistemic.state === 'unknown';
+  const headerEpistemicBadge = showHeaderEpistemicBadge
+    ? renderEpistemicBadge(h, epistemic, { surface: 'header', compact: true })
+    : null;
   const adapterLabel = hasAdapterException && adapterHint
     ? `${msg('连接')} · ${adapterHint}`
     : msg('连接');
@@ -193,9 +220,11 @@ export function renderPrimaryHeader(p: HeaderProps) {
       'aria-expanded': menu === 'standalone', 'aria-label': msg('独立待办') + ' ' + standaloneCount,
       onClick: () => toggle('standalone') }, icon(h, 'task', 14), h('b', null, standaloneCount)),
     actionableQualityCount > 0 && h('button', { type: 'button', className: 'wn-mode wn-quality-btn ' + qualityTone,
-      'data-quality-toggle': '', 'aria-expanded': menu === 'quality',
+      'data-quality-toggle': '', 'data-epistemic-trigger': epistemic.state, 'aria-expanded': menu === 'quality',
       'aria-label': msg('数据质量与候选关系'), onClick: () => toggle('quality') },
-      icon(h, 'alert', 14), h('b', null, actionableQualityCount)),
+      headerEpistemicBadge ?? icon(h, 'alert', 14), h('b', null, actionableQualityCount)),
+    offlineCached && h('span', { className: 'wn-offline-pill', role: 'status', 'data-offline-cached': 'true' },
+      offlineNoticeText),
     onOpenWorkshop && h('button', { type: 'button', className: 'wn-sync wn-adapter-trigger', 'data-open-workshop': '',
       'aria-label': adapterLabel, onClick: onOpenWorkshop },
       hasAdapterException
@@ -244,12 +273,16 @@ export function renderPrimaryHeader(p: HeaderProps) {
       onClick: () => toggle('standalone') },
       icon(h, 'task', 15), msg('独立待办'), h('b', null, standaloneCount)),
     actionableQualityCount > 0 && h('button', { type: 'button', className: 'wn-mode wn-quality-btn ' + qualityTone,
-      'data-quality-toggle': '', 'aria-expanded': menu === 'quality',
+      'data-quality-toggle': '', 'data-epistemic-trigger': epistemic.state, 'aria-expanded': menu === 'quality',
       'data-tip': msg('查看陈旧来源、KnowledgeGuard 局部隔离与待确认候选关系'),
       onClick: () => toggle('quality') },
-      icon(h, 'alert', 15),
-      quarantinedCount > 0 ? msg('局部隔离') : msg('候选关系'),
+      headerEpistemicBadge ?? [
+        icon(h, 'alert', 15),
+        quarantinedCount > 0 ? tr('存在偏差', 'Drifted') : staleCount > 0 ? tr('待刷新核验', 'Needs refresh') : msg('候选关系')
+      ],
       h('b', null, actionableQualityCount)),
+    offlineCached && h('span', { className: 'wn-offline-pill', role: 'status', 'data-offline-cached': 'true' },
+      offlineNoticeText),
     h('span', { className: 'wn-fill' }),
     omniCapsule
       ? omniCapsule

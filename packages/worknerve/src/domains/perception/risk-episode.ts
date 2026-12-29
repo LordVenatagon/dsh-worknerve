@@ -884,6 +884,46 @@ function hash64(text: string): string {
   return first.toString(16).padStart(8, '0') + second.toString(16).padStart(8, '0');
 }
 
+function latestOpenFailureAt(evidence: readonly RiskEvidenceView[]): string | null {
+  let latestFailed: string | null = null;
+  for (const event of evidence) {
+    if (event.status === 'failed') latestFailed = event.observedAt;
+    else if (event.status === 'succeeded') latestFailed = null;
+  }
+  return latestFailed;
+}
+
+export type RiskEpistemicState = 'blind' | 'drifted' | 'unknown' | 'clean';
+
+/**
+ * Pure ADR 0007 §3.1 anti-masking predicate: returns true when a verified
+ * active failure episode (or open unrecovered failed evidence) is present,
+ * even if the source is currently disconnected or basis-fenced/stale.
+ */
+export function hasVerifiedActiveRiskFailure(item: RiskProjectionItem): boolean {
+  if (item.signal.truth === 'true') return true;
+  if (item.episode.status !== 'active' && item.episode.status !== 'uncertain') return false;
+  if (item.signal.lastKnown?.truth === 'true') return true;
+  return latestOpenFailureAt(item.signal.evidence) !== null;
+}
+
+/**
+ * Pure MECE 4-state epistemic classification (Blind > Drifted > Unknown > Clean)
+ * for a projected risk item. Staleness or disconnection NEVER masks or downgrades
+ * an already-verified active failure into 'unknown' or 'clean'.
+ */
+export function classifyRiskEpistemicState(
+  item: RiskProjectionItem,
+  options?: Readonly<{ inScope?: boolean; stale?: boolean }>
+): RiskEpistemicState {
+  if (options?.inScope === false) return 'blind';
+  if (hasVerifiedActiveRiskFailure(item)) return 'drifted';
+  if (options?.stale === true || item.signal.truth === 'unknown' || item.signal.coverage === 'unknown') {
+    return 'unknown';
+  }
+  return 'clean';
+}
+
 export function riskIntentView(intent: RiskIntentRecord): RiskIntentView {
   return Object.freeze({
     intentKey: intent.intentKey,
@@ -953,8 +993,9 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
       if (stale) {
         const openEpisode = episode.status === 'active' || episode.status === 'uncertain';
         const unknownLimitations: readonly SituationLimitation[] = Object.freeze(['source-unknown']);
-        const lastKnown = openEpisode && episode.lastVerifiedAt
-          ? Object.freeze({ truth: 'true' as const, evaluatedAt: episode.lastVerifiedAt })
+        const lastKnownAt = episode.lastVerifiedAt ?? latestOpenFailureAt(episode.evidence);
+        const lastKnown = openEpisode && lastKnownAt
+          ? Object.freeze({ truth: 'true' as const, evaluatedAt: lastKnownAt })
           : null;
         // A stale pending/claimed intent is not a current deliverable or a
         // current claim target; accepted/cancelled history remains visible.
@@ -1027,9 +1068,11 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
           evaluatedAt: episode.lastEvaluatedAt,
           reasonCode: episode.truthReason,
           basisRefs,
-          lastKnown: episode.truth === 'unknown' && episode.lastVerifiedAt
-            ? Object.freeze({ truth: 'true' as const, evaluatedAt: episode.lastVerifiedAt })
-            : null,
+          lastKnown: (() => {
+            if (episode.truth !== 'unknown') return null;
+            const lastKnownAt = episode.lastVerifiedAt ?? latestOpenFailureAt(episode.evidence);
+            return lastKnownAt ? Object.freeze({ truth: 'true' as const, evaluatedAt: lastKnownAt }) : null;
+          })(),
           evidence: episode.evidence
         }),
         episode: Object.freeze({

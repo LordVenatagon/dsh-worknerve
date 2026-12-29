@@ -1,5 +1,5 @@
 import { dayCount, language, msg, term } from '../i18n/locale.ts';
-import { day, md, taskName, type Row, type Task, type View } from './data.ts';
+import { day, md, taskName, taskState, type Row, type StandaloneTask, type Task, type View } from './data.ts';
 
 // Personal work comes only from explicit ownership in the authorized source
 // observation. Recommendations and AI suggestions stay separate. A viewer
@@ -21,6 +21,8 @@ export type MineItem = {
   /** Observed completed-agent output that still needs the owner to confirm it.
    * It is advice, never a personal task or a formal plan change. */
   pendingAgents: PendingAgentAdvice[];
+  /** True when this item comes from first-class `snapshot.standaloneTasks` (no parent requirement). */
+  standalone?: boolean;
 };
 export type WorkList = {
   current: MineItem[]; later: MineItem[]; all: MineItem[];
@@ -119,6 +121,15 @@ export function mapItem(items: MineItem[], today: string) {
 
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);
 
+function standaloneRelations(v: View, st: StandaloneTask, viewerId: string) {
+  const coOwners = [...new Set(st.ownerIds)].filter(id => id !== viewerId && v.people.has(id));
+  const waitingFor = [...new Set(st.dependsOn)].flatMap(id => {
+    const upstream = v.tasks.get(id);
+    return upstream && upstream.id !== st.id && open(upstream) ? [{ task: upstream, unresolved: false }] : [];
+  });
+  return { coOwners, waitingFor, followedBy: [] as Task[] };
+}
+
 export function personalWork(v: View, acknowledged?: ReadonlySet<string>): PersonalWork | undefined {
   const viewer = v.viewer;
   if (!viewer) return;
@@ -159,6 +170,95 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
       }
     }
   }
+  const standaloneLabel = language() === 'en' ? 'Standalone' : '独立待办';
+  for (const st of v.standaloneTasks.values()) {
+    if (!st.ownerIds.includes(person.id)) continue;
+    if (st.state === 'done' || st.state === 'cancelled') continue;
+    const group = st.state === 'planned' ? 'later' : openStates.has(st.state) ? 'current' : 'later';
+    const plannedDate = st.plannedDate;
+    const due = plannedDate ? day(plannedDate) : null;
+    const overdueDays = due != null ? Math.max(0, Math.round(today - due)) : 0;
+    const outcome = st.reference?.stale ? '当前待核' : (taskState[st.state] ?? '状态未知');
+    const tone: MineTone = st.state === 'blocked' ? 'blocked' : overdueDays > 0 ? 'overdue'
+      : st.state === 'active' ? 'active' : st.state === 'ready' ? 'ready'
+      : st.state === 'planned' ? 'planned' : st.state === 'unknown' ? 'unknown' : 'waiting';
+    const when = overdueDays > 0 ? (language() === 'en' ? 'Overdue by ' : '已超期 ') + dayCount(overdueDays)
+      : plannedDate === v.today ? msg('今天')
+      : due != null && Math.round(due - today) === 1 ? msg('明天')
+      : plannedDate ? msg('计划 ') + md(plannedDate) : msg('日期未知');
+    const pendingAgents = st.agentActivityIds.map(id => v.activity.get(id))
+      .filter((a): a is PendingAgentAdvice => !!a && a.status === 'pending-confirmation'
+        && a.objectId === st.id
+        && !acknowledged?.has(a.id)
+        && (!a.at || Date.parse(a.at) <= Date.parse(v.snapshot.observedAt)));
+    const taskView: Task = {
+      id: st.id,
+      ...(st.reference ? { reference: st.reference } : {}),
+      phaseId: '',
+      requirementId: '',
+      title: st.title,
+      state: st.state,
+      ...(plannedDate ? { plannedDate } : {}),
+      ...(st.actualDate ? { actualDate: st.actualDate } : {}),
+      ownerIds: st.ownerIds,
+      dependsOn: st.dependsOn,
+      relatedDocumentIds: st.relatedDocumentIds,
+      evidenceIds: st.evidenceIds,
+      agentActivityIds: st.agentActivityIds
+    };
+    const rowStub: Row = {
+      r: {
+        id: '',
+        title: st.sourceInstanceId ?? standaloneLabel,
+        lifecycle: 'active',
+        coverage: 'complete',
+        limitations: [],
+        originalPlan: plannedDate ?? v.today,
+        currentPlan: plannedDate ?? v.today,
+        scheduleCoverage: plannedDate ? 'complete' : 'unknown',
+        changes: [],
+        nextNode: null,
+        phases: []
+      },
+      scheduleConflict: false,
+      system: undefined,
+      all: [],
+      current: undefined,
+      activePhases: [],
+      relatedTasks: [],
+      peopleIds: [...st.ownerIds],
+      docs: [...st.relatedDocumentIds],
+      evs: [],
+      acts: [],
+      signals: [],
+      blocked: st.state === 'blocked' ? [taskView] : [],
+      late: overdueDays > 0,
+      hue: 5,
+      delivery: undefined,
+      nodes: []
+    };
+    const item: MineItem = {
+      id: st.id,
+      task: taskView,
+      row: rowStub,
+      reqId: st.taskType || standaloneLabel,
+      phaseId: '',
+      title: st.title,
+      shortTitle: st.title,
+      phaseTitle: standaloneLabel,
+      outcome,
+      tone,
+      ...(plannedDate ? { plannedDate } : {}),
+      when,
+      at: plannedDate ? day(plannedDate) : null,
+      overdueDays,
+      group,
+      pendingAgents,
+      standalone: true,
+      ...standaloneRelations(v, st, person.id)
+    };
+    (group === 'current' ? current : later).push(item);
+  }
   // What needs action now comes first: blocked, overdue, due today, then the
   // rest by planned date (active before ready on the same day, unknown last).
   // Later plans follow their own dates.
@@ -181,6 +281,7 @@ function workList(current: MineItem[], later: MineItem[]): WorkList {
   const pendingAgents = all.flatMap(item => item.pendingAgents.map(activity => ({ item, activity })));
   const byReq = new Map<string, MineItem[]>(), currentByReq = new Map<string, MineItem[]>();
   for (const item of all) {
+    if (item.standalone || !item.reqId) continue;
     if (!byReq.has(item.reqId)) byReq.set(item.reqId, []);
     byReq.get(item.reqId)!.push(item);
     if (item.group !== 'current') continue;
