@@ -1,4 +1,16 @@
 export const exploreStyles = `
+.wn[data-timeline="records"] .wn-content > .wn-index {
+  position: absolute; left: 0; top: 0; bottom: 0; z-index: 6;
+}
+@container (min-width: 960px) {
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index) .wn-calendar .wn-period {
+    margin-left: calc(clamp(288px, 22.3%, 382px) - 13px);
+  }
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index) .wn-map-tools {
+    left: calc(clamp(288px, 22.3%, 382px) + 19px);
+    max-width: calc(100% - clamp(288px, 22.3%, 382px) - 38px);
+  }
+}
 .wn .exploring {
   position: relative;
   overflow: hidden;
@@ -71,7 +83,7 @@ export const exploreStyles = `
   & .wn-adjacent span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-adjacent small { font-weight: 400 }
   & .wn-adjacent:hover, & .wn-adjacent:focus-visible { color: var(--route); background-color: var(--soft) }
-  & .wn-work-scroll { position: relative; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none }
+  & .wn-work-scroll { position: relative; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 68px }
   & .wn-work-row { border-bottom: 1px solid var(--fine); min-height: var(--pitch) }
   & .wn-work-row:hover, & .wn-work-row:focus-within { background: color-mix(in srgb,var(--route) 3.5%,transparent) }
   & .wn-work-name { gap: 9px; text-align: left; position: relative }
@@ -216,7 +228,7 @@ export const exploreStyles = `
     border: 1px solid color-mix(in srgb, var(--route) 32%, transparent);
     transform: translateX(-50%); transition: background-color .14s ease, border-color .14s ease }
   & .wn-life-finish:hover { background: color-mix(in srgb, var(--route) 20%, var(--paper)); border-color: var(--route) }
-  & .wn-work-scroll { padding-bottom: 64px; background: color-mix(in srgb,var(--paper) 87%,transparent) }
+  & .wn-work-scroll { padding-bottom: 68px; background: color-mix(in srgb,var(--paper) 87%,transparent) }
   & .wn-life-stage { display: grid; grid-template-columns: var(--cols); align-items: stretch; border-bottom: 1px solid var(--fine); min-height: 76px }
   & .wn-life-stage[data-state=current] { background: color-mix(in srgb,var(--route) 4%,transparent); box-shadow: inset 3px 0 var(--route) }
   & .wn-life-name { display: flex; flex-direction: column; align-items: flex-start; justify-content: center;

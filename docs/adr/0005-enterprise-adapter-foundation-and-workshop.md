@@ -114,8 +114,8 @@
 3. **动态主体身份去硬编码 + 移除重型大抽屉**：
    - 移除 `cordis.patch.yml` 中的 `subject: zhou` 硬编码；运行时按当前连接源账号/本机身份动态绑定并严格按主体隔离授权分区，支持换号切换与 `leaveSpace` 原子清理；
    - 移除重型全屏 `workshopStudio.ts` 抽屉；工作台首次进入在需要登录时仅展示轻量「连接清单」与透明已安装 Adapter 内容，工作坊审批打包与 Auth-A 凭据输入统一收敛为 DSH 对话内原生轻量确认/掩码弹窗。
-4. **底部常驻统一 Omni-Bar（融合 `Ctrl+K` 检索 + 直接发会话 + 双轨工作区路由）**：
-   - 底部轻量常驻输入栏同时承接对象检索定位（保留 P2 `I-04`）与直接发起原生 DSH 会话（`startSession(workspaceId, { prompt })`）；
+4. **底部常驻半透明原生会话输入栏（零自定义快捷键冲突 + 对象定位 + 双轨工作区路由，对齐 [ADR-0007](0007-worknerve-formal-kernel.md)）**：
+   - 底部半透明常驻原生会话输入栏同时承接对象瞬时定位（保留 P2 `I-04`）与直接发起/衔接原生 DSH 会话（`startSession(workspaceId, { prompt })`），严禁拦截 `Ctrl+K` / `Cmd+K` 等宿主自定义快捷键；
    - **双轨工作区路由**：纯需求观察、进度汇总或临时业务询问自动归入 WorkNerve 自动维护的专用观察工作区 **`WorkNerve 业务观察`**（`~/.dsh/worknerve/observation-workspace`），避免污染真实代码仓库工作区；仅在明确需要操作/排查具体代码仓库并命中本机项目文件夹时路由至对应真实项目工作区（支持下拉手动改选），首轮即自动绑定业务目标。
 5. **全局已有 DSH 会话 4 维客观识别**：
    - 后台扫描本地已有 DSH 会话，综合 `git branch --show-current` / `git remote`、会话标题、会话内提及的需求/任务编号与工作区路径生成带依据的待确认关联推荐，在原生右侧栏 **`需求简要`**（`conversation.session.panel.section`）与工作台提供单条/批量确认，绝不静默错绑。
@@ -147,15 +147,15 @@
    - 内置 SQLite WAL 持久化底座（`PersistentAdapterFoundation`）、公共平台只读插件、统一 `BusinessContextService`、成员日常只读工具（`worknerve_sources_status`、`worknerve_connect_source`）、从源拉取安装器与前端工作台 UI，仅暴露受控动态扩展挂载点 `ctx.worknerveEnterprise.activateWorkshop()`。
 2. **纯无头工作区隔离插件 `@worknerve/dsh-workshop-plugin`（构建产物 `packages/dsh-plugin/dist/dsh-workshop/{host.js,skills/}`）**：
    - **零 `client.js`、零自定义工作坊 GUI 面板**；作为独立 DSH 插件按需安装、启停或卸载，卸载后丝毫不影响日常工作台与已安装企业连接包的正常运行。
-   - 物理独占零 Playwright 依赖的纯 CDP 本地浏览器 L0/L1/L2 只读探测器、L2 自定义 TS/ESM 连接器热转译器、独立无凭据子进程 Holdout 验证器、企业插件打包器以及 9 项工作坊工具与 6 项内置技能。
+   - 物理独占零 Playwright 依赖的纯 CDP 本地浏览器 L0/L1/L2 只读探测器、L2 自定义 TS/ESM 连接器热转译器、独立无凭据子进程 Holdout 验证器、企业插件打包器以及 12 项工作坊工具与 6 项内置技能（对齐 [ADR-0007](0007-worknerve-formal-kernel.md)）。
 
 ### 7.2 零信任工作区隔离、按 Agent 工具注册与紧凑上下文
 
 1. **零信任 SQLite `workshop_workspaces` 白名单**：
    - 仅默认创建的专属工作区 `WorkNerve Adapter 工作坊` 以及用户在「空间与连接管理」抽屉中显式确认绑定的本地 Adapter 仓库目录（写入规范化路径至 SQLite `workshop_workspaces` 表并维护零秘密标记 `worknerve-adapter.workspace.json`）具备工作坊信任资格。
-2. **按 Agent 动态注册 + 全量 9 工具 Fail-Closed `assertWorkspaceAllowed`**：
-   - 宿主监听 `agent/created` 与会话轮次启动事件，实时解析当前会话工作区路径；仅在命中受信任白名单时通过 `agent.ctx.tools.register` 向该会话实例挂载全部 **9 项 `worknerve_workshop_*` 工具**（`worknerve_workshop_workflow`、`worknerve_workshop_discover`、`worknerve_workshop_probe_portal`、`worknerve_workshop_probe_browser`、`worknerve_workshop_assemble_adapter`、`worknerve_workshop_build_adapter`、`worknerve_workshop_preview_candidate`、`worknerve_workshop_define_layer`、`worknerve_workshop_evolve`）。
-   - 全部 9 项工具在每次调用入口均强制执行 `assertWorkspaceAllowed` 二次校验（工作坊插件未激活、`workspaceRegistry` 缺失或工作区路径不在白名单内一律 fail-closed 阻断），确保普通业务代码仓库与日常 `WorkNerve 业务观察` 工作区 **0 工作坊工具暴露、0 上下文串扰**。
+2. **按 Agent 动态注册 + 全量 12 工具 Fail-Closed `assertWorkspaceAllowed`（对齐 [ADR-0007](0007-worknerve-formal-kernel.md)）**：
+   - 宿主监听 `agent/created` 与会话轮次启动事件，实时解析当前会话工作区路径；仅在命中受信任白名单时通过 `agent.ctx.tools.register` 向该会话实例挂载全部 **12 项 `worknerve_workshop_*` 工具**（`worknerve_workshop_workflow`、`worknerve_workshop_discover`、`worknerve_workshop_probe_source`、`worknerve_workshop_request_probe_credential`、`worknerve_workshop_probe_portal`、`worknerve_workshop_probe_browser`、`worknerve_workshop_assemble_adapter`、`worknerve_workshop_build_adapter`、`worknerve_workshop_preview_candidate`、`worknerve_workshop_define_layer`、`worknerve_workshop_evolve`、`worknerve_workshop_publish`）。
+   - 全部 12 项工具在每次调用入口均强制执行 `assertWorkspaceAllowed` 二次校验（工作坊插件未激活、`workspaceRegistry` 缺失或工作区路径不在白名单内一律 fail-closed 阻断），确保普通业务代码仓库与日常 `WorkNerve 业务观察` 工作区 **0 工作坊工具暴露、0 上下文串扰**。
 3. **紧凑 `<worknerve-workshop-context>`（`< 400` tokens）与 6 项延迟加载技能**：
    - 仅在受信任工作坊工作区内通过 `systemPrompt.context` 注入 `<worknerve-workshop-context>`（严格控制在 **`< 400` tokens**），携带与运行态对账后的 6 步工作流状态摘要及约 80 tokens 的延迟加载技能索引，Agent 按需读取完整 `SKILL.md`：
      - `worknerve-adapter-init`：6 步可恢复循环初始化向导（`S0_DISCOVER` → `S1_PROBE` → `S2_AUTHOR` → `S3_DRY_RUN` → `S4_APPROVE` → `S5_MEMBER_VERIFY` → `COMPLETED`）；

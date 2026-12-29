@@ -693,7 +693,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
       !hideEmptyMapChrome && summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
-        !hideEmptyMapChrome && timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
+        !hideEmptyMapChrome && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
         !hideEmptyMapChrome && indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
         h('div', { className: 'wn-chart' }, !hideEmptyMapChrome && ruler,
@@ -736,7 +736,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                       ? (language === 'en'
                           ? `Resume Adapter Setup (Step ${workshopWorkflow.stepNumber}/${workshopWorkflow.totalSteps})`
                           : `继续 Adapter 初始化（步骤 ${workshopWorkflow.stepNumber}/${workshopWorkflow.totalSteps}）`)
-                      : msg('打开 Adapter 工作坊工作区');
+                      : msg('接入数据源');
                     return h('button', {
                       type: 'button',
                       className: 'wn-primary wn-welcome-cta',

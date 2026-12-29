@@ -11,6 +11,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL,
+    headless: true,
     channel: process.env.WORKNERVE_BROWSER_CHANNEL || 'chrome',
     viewport: { width: 360, height: 760 }
   },

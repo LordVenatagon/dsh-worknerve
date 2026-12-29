@@ -15,7 +15,7 @@ import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import { purgeBrowserProfileSafe, resolveBrowserProfileDir, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type PublishGateHttpPort, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CandidateProbeAuthMode, type CandidateProbeCredentialEntry, type CredentialPromptField, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type PublishGateHttpPort, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopHeadlessAuthBridgePort, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { classifySourceNetworkError, createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, TLS_UNTRUSTED_CA_REASON, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { classifyNetworkDiagnostics, fingerprintHttpPlatform, normalizeSourceOriginKey, type DetectedHttpPlatform, type FingerprintAuthScheme, type HttpFingerprintInput, type HttpPlatformFingerprint, type NetworkDiagnosticCategory, type NetworkDiagnosticsResult } from './protocol-fingerprint.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
@@ -165,6 +165,7 @@ export type DynamicWorkshopActivationInput = DynamicWorkshopBridge & Readonly<{
   pluginName?: string; packageRootDir?: string; packageVersion?: string; skillsDir?: string; cliScriptPath?: string;
   toolNames?: readonly string[];
   publishGate?: PublishGateHttpPort;
+  headlessAuthBridge?: WorkshopHeadlessAuthBridgePort;
   cdpExplorer?: Readonly<{ summarizeWorkshopPortalProbe: (input: any, hooks?: any) => Promise<Readonly<Record<string, unknown>>> }>;
   workspaceScope?: DynamicWorkshopWorkspaceScopeBridge;
   registerWorkshopTools?: (targetCtx: any, deps: any, toolsService?: any, onDisposer?: (dispose: () => void) => void) => readonly unknown[];
@@ -230,15 +231,15 @@ function leanDefaultChoices(
   switch (stage) {
     case 'S0_DISCOVER':
       return Object.freeze([
-        Object.freeze({ id: 'discover-start', label: '开始引导初始化', prompt: '请按 worknerve-adapter-init 扫描并发现可接入的研发平台，给出编号选项。', recommended: true }),
-        Object.freeze({ id: 'discover-url', label: '输入公司平台地址', prompt: '我想直接提供公司研发平台地址（GitLab / Jenkins / 需求门户）开始配置。' }),
+        Object.freeze({ id: 'discover-start', label: '开始引导初始化', prompt: '请按 worknerve-adapter-init 扫描并发现可接入的业务平台，给出编号选项。', recommended: true }),
+        Object.freeze({ id: 'discover-url', label: '输入公司平台地址', prompt: '我想直接提供公司业务平台地址（GitLab / Jenkins / 需求门户）开始配置。' }),
         Object.freeze({ id: 'discover-template', label: '试用基础企业模板', prompt: '请基于内置基础企业模板开始初始化 Adapter 配置。' })
       ]);
     case 'S1_PROBE':
       return Object.freeze([
         Object.freeze({ id: 'probe-run', label: '探测已选平台字段', prompt: '请继续探测已选平台的只读接口与字段结构，并给出下一步选项。', recommended: true }),
         Object.freeze({ id: 'probe-author', label: '进入配置编排', prompt: '平台字段已确认，请进入第 3 步编排 6 层零凭据 Adapter 配置。' }),
-        Object.freeze({ id: 'probe-more', label: '补充其他平台', prompt: '我想回到平台选择补充或排除其他研发平台。' })
+        Object.freeze({ id: 'probe-more', label: '补充其他平台', prompt: '我想回到平台选择补充或排除其他业务平台。' })
       ]);
     case 'S2_AUTHOR':
       return Object.freeze([
@@ -492,7 +493,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     const capturedCookiesByHost = new Map<string, AuthBCapturedHostCookies>();
     const candidateProbeCredentials = new Map<string, Map<string, CandidateProbeCredentialEntry>>();
     const stageBAuthHeadersBySubject = new Map<string, Map<string, Readonly<Record<string, string>>>>();
-    const pendingCredentialPrompts = new Map<string, { prompt: CredentialPromptPayload; resolve: (r: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void; timer: ReturnType<typeof setTimeout> }>();
+    const pendingCredentialPrompts = new Map<string, { subject: string; prompt: CredentialPromptPayload; resolve: (r: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void; timer: ReturnType<typeof setTimeout> }>();
     const pendingApprovalRequests = new Map<string, PendingApprovalEntry>();
     const knownWorkspaceIdToCwd = new Map<string, string>();
 
@@ -2038,7 +2039,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         settled = true;
         resolveCompletion(Object.freeze({ ...outcome }));
       };
-      pendingCredentialPrompts.set(promptId, { prompt, resolve: resolveOnce, timer });
+      pendingCredentialPrompts.set(promptId, { subject: activeSubject, prompt, resolve: resolveOnce, timer });
       notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
       return Object.freeze({ promptId, originHost: normHost, waitForResolution: () => completion });
     };
@@ -2958,6 +2959,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       clearSubjectCookies(subject);
       clearSubjectCandidateProbeCredentials(subject);
       supersedePendingApprovals(subject, 'local-data-reset');
+      void Promise.resolve(activeWorkshopExtension?.headlessAuthBridge?.cancelQrSessionsForSubject?.(subject, 'local-data-reset')).catch(() => undefined);
       fallbackViewerIdentities.delete(subject);
       for (const [reqId, entry] of [...pendingCredentialPrompts.entries()]) {
         pendingCredentialPrompts.delete(reqId);
@@ -3440,6 +3442,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       clearSubjectCookies(subject);
       clearSubjectCandidateProbeCredentials(subject);
       supersedePendingApprovals(subject, 'revoked');
+      void Promise.resolve(activeWorkshopExtension?.headlessAuthBridge?.cancelQrSessionsForSubject?.(subject, 'revoked')).catch(() => undefined);
     };
     const leaveSpaceSync = (subject = activeSubject) => { leaveSpaceBase(subject); lifecycle.purgeSubjectBrowserProfileSync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
     const leaveSpaceAsync = async (subject = activeSubject) => { leaveSpaceBase(subject); await lifecycle.purgeSubjectBrowserProfileAsync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
@@ -3630,7 +3633,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             ? `已在本机检测到 ${platforms.length} 个平台（${authCount} 个已有本机凭据），确认后将立即启用并自动同步。`
             : `已在本机检测到 ${platforms.length} 个平台（${authCount} 个已有本机凭据），启用工作坊插件后即可一键接入。`,
           setupCard: Object.freeze({
-            kind: 'local-scan' as const, headline: '本机已检测到的研发平台',
+            kind: 'local-scan' as const, headline: '本机已检测到的数据源',
             platforms: Object.freeze(platforms),
             ...(candidateDigest ? { candidateDigest } : {}),
             ...(packageId ? { packageId } : {}),
@@ -4227,7 +4230,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       buildViewerIdentityPayload, setViewerIdentityForSubject, recoverNetworkForSubject,
       submitEverydayFeedbackReport, resetLocalDataForSubject, storeCandidateProbeCredential,
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
-      resolvePendingCredentialPrompt, getPublishGate: () => activeWorkshopExtension?.publishGate,
+      resolvePendingCredentialPrompt,
+      getPublishGate: () => activeWorkshopExtension?.publishGate,
+      getWorkshopAuthBridge: () => activeWorkshopExtension?.headlessAuthBridge,
       bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
     });
@@ -4356,7 +4361,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                 }
               }, 120_000);
               if (typeof timer.unref === 'function') timer.unref();
-              pendingCredentialPrompts.set(requestId, { prompt, resolve: settleOnce, timer });
+              pendingCredentialPrompts.set(requestId, { subject: activeSubject, prompt, resolve: settleOnce, timer });
               notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
             });
             return outcome.ok ? finishSync('prompt') : fail(outcome.reason ?? 'cancelled', outcome.reason ?? 'cancelled', { ...outcome, sourceInstanceId: sid, method });
@@ -4384,6 +4389,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
       knownWorkspaceIdToCwd.clear();
       supersedePendingApprovals(activeSubject, 'host-closed');
+      void Promise.resolve(activeWorkshopExtension?.headlessAuthBridge?.cancelAllQrSessions?.('host-closed')).catch(() => undefined);
       foundation.close();
     }
 
@@ -4464,8 +4470,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         for (const j of [cfg.job, ...(Array.isArray(cfg.jobs) ? cfg.jobs : [])]) if (typeof j === 'string' && j.trim()) jobs.push(j.trim());
         return Object.freeze({ sourceInstanceId: inst.sourceInstanceId, pluginId: inst.pluginId, label: inst.label, projects: Object.freeze([...new Set(projects)]), jobs: Object.freeze([...new Set(jobs)]) });
       })),
-      getPendingCredentialPrompts: () => Object.freeze([...pendingCredentialPrompts.values()].map(v => v.prompt)),
-      getPendingApprovalRequests: () => Object.freeze([...pendingApprovalRequests.values()].map(v => v.request)),
+      getPendingCredentialPrompts: () =>
+        Object.freeze([...pendingCredentialPrompts.values()].filter(v => v.subject === activeSubject).map(v => v.prompt)),
+      getPendingApprovalRequests: () =>
+        Object.freeze([...pendingApprovalRequests.values()].filter(v => !v.subject || v.subject === activeSubject).map(v => v.request)),
       subscribe: listener => { bridgeListeners.add(listener); return () => { bridgeListeners.delete(listener); }; },
       triggerSync: async (subject = activeSubject, options) => closed ? { ok: false } : { ok: (await syncRunner.runSyncForSubject(subject, { force: options?.force !== false, reconcileBaseline: options?.reconcileBaseline === true })).ok },
       grantSubject: (subject = activeSubject) => { if (closed) return { ok: false }; foundation.grant(subject); activeSubject = subject; knownSubjects.add(subject); syncRunner.ensureAutoBackgroundSync(subject, { runNow: true, force: true }); notifyBridge(Object.freeze({ kind: 'granted', subject })); return { ok: true }; },
@@ -4541,6 +4549,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               const timer = setTimeout(() => { if (pendingApprovalRequests.delete(approvalId)) notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved: false, decision: 'expired' as const })); }, 300_000);
               if (typeof timer.unref === 'function') timer.unref();
               pendingApprovalRequests.set(approvalId, {
+                subject: activeSubject,
                 request: reqPayload, manifest: reg.manifest,
                 ...(reg.manifestPath ? { manifestPath: reg.manifestPath } : {}),
                 ...(reg.workspaceCwd ? { workspaceCwd: reg.workspaceCwd } : {}),
@@ -4587,6 +4596,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               }
             },
             getWorkflowFacts: (wsCwd: string) => computeSubjectWorkflowRuntimeFacts(wsCwd, activeSubject),
+            publishGate: extension.publishGate,
+            emitPublishGateProposal: ({ subject: pubSubject, proposal }: Readonly<{ subject: string; proposal: any }>) => {
+              notifyBridge(Object.freeze({ kind: 'publish-gate', subject: pubSubject, proposal }));
+            },
             onWorkflowChanged: (_wsCwd: string, workflow: any, meta?: Readonly<{ action?: string }>) => {
               if (
                 meta?.action === 'rewind' ||

@@ -1,5 +1,8 @@
 import type { CameraDriver } from './camera.ts';
-import { clamp, mix, type Point } from '../domain/geometry.ts';
+import { titleInset } from './cameraLayout.ts';
+import { overviewPanBounds } from './viewport.ts';
+import { day } from '../domain/data.ts';
+import { clamp, mix, unit, type Point } from '../domain/geometry.ts';
 import { ZoomIntent } from './zoomPath.ts';
 import { PhaseGesture } from '../domain/progress.ts';
 import { coastMs, readyProgress, StageSwipe } from './stageSwipe.ts';
@@ -24,9 +27,30 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   root.ownerDocument.addEventListener('keydown', event => {
     if (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ') nav.retainFocus();
   }, { capture: true, signal });
-  let timer = 0, locked = false, ignoreTailUntil = 0;
+  let timer = 0, settleTimer = 0, locked = false, ignoreTailUntil = 0;
+  const clearOverviewSettle = () => {
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+  };
+  const scheduleOverviewSettle = () => {
+    clearOverviewSettle();
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      nav.settleOverview();
+    }, 120);
+  };
+  const isOverviewOverscrolled = () => {
+    if (nav.local || nav.whole || nav.c.key || nav.c.trace) return false;
+    const { l, r } = nav.world.bounds;
+    const rail = titleInset(nav.c.z, nav.d, nav.aligned, nav.gutter);
+    const { min, max } = overviewPanBounds(nav.c, nav.d.width, l, r, rail, day(nav.today) * unit);
+    return nav.c.x < min - 1e-4 || nav.c.x > max + 1e-4;
+  };
   const cancel = () => {
     clearTimeout(timer);
+    clearOverviewSettle();
     swipe.clear();
     shortcut.clear();
     locked = false;
@@ -124,8 +148,12 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       return;
     }
     cancel();
-    if (e.shiftKey || ruler) nav.pan(vertical ? dy : dx, 0);
-    else nav.pan(index ? 0 : dx, dy);
+    const panX = e.shiftKey || ruler ? (vertical ? dy : dx) : (index ? 0 : dx);
+    const panY = e.shiftKey || ruler ? 0 : dy;
+    nav.pan(panX, panY);
+    if (panX && !nav.local && !nav.whole && !nav.c.key && !nav.c.trace) {
+      scheduleOverviewSettle();
+    }
   }, { passive: false, signal });
 
   const points = new Map<number, Point>();
@@ -247,10 +275,13 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
         else nav.back(false, false);
       }
       clearPinch();
+      if (!paired && moved) nav.settleOverview();
       return;
     }
     if (swipe.active) { release(); return; }
-    if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
+    if (moved && isOverviewOverscrolled()) {
+      nav.settleOverview();
+    } else if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
       const gain = Math.min(125, 340 / Math.hypot(vx, vy));
       nav.pan(nav.local && !horizontalDrag && !ruler ? 0 : gain * vx, nav.local && horizontalDrag ? 0 : gain * vy, 320);
     } else if (moved) {
@@ -276,5 +307,5 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       band.click();
     }
   }, { capture: true, signal });
-  return () => { ctrl.abort(); clearTimeout(timer); clearPinch(); };
+  return () => { ctrl.abort(); clearTimeout(timer); clearOverviewSettle(); clearPinch(); };
 }

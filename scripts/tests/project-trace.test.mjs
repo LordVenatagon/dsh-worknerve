@@ -44,7 +44,7 @@ test('invalid requests fail before reading the repository', () => {
 
 test('all T02 index entries have a separate detailed source, never the index itself', () => {
   const matrix = 'docs/adapter/T02-ACCEPTANCE-MATRIX.md';
-  const text = execFileSync('git', ['show', 'HEAD:' + matrix], { encoding: 'utf8' });
+  const text = execFileSync('git', ['show', 'HEAD:' + matrix], { encoding: 'utf8', windowsHide: true });
   const index = text.slice(text.indexOf('## 2.'), text.indexOf('## 3.'));
   const ids = [...index.matchAll(/^\| ([A-Z][A-Z0-9-]*\d) \|/gm)].map(m => m[1]);
   assert.equal(new Set(ids).size, 106);
@@ -103,7 +103,7 @@ test('R-101 links business inputs, the actual DD-09 example and Atlas in the sam
 
 test('trace distinguishes design pointers from verdicts across backend and product work', () => {
   const output = execFileSync(process.execPath, ['scripts/project-trace.mjs', 'HEAD', 'XCON-04', 'R-101'],
-    { encoding: 'utf8' });
+    { encoding: 'utf8', windowsHide: true });
   assert.match(output, /未执行验收.*现行契约.*可替换的做法/);
   assert.match(output, /XCON-04.*原空查询失效/);
   assert.match(output, /DSH-Atlas456-Baseline.png .*只读原型/);

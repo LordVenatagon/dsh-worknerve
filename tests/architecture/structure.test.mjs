@@ -63,7 +63,7 @@ function scratchWorkspace(t) {
 }
 
 function rejects(command, args, cwd, pattern) {
-  const result = spawnSync(process.execPath, [command, ...args], { cwd, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [command, ...args], { cwd, encoding: 'utf8', windowsHide: true });
   if (result.error) throw result.error;
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout + result.stderr, pattern);
@@ -75,7 +75,7 @@ test('shared fixture, schema, catalog and lock changes reach all four build targ
   for (const file of ['tests/fixtures/requirements.mjs', 'reference/S1-RC02-05/schemas/protocol.json',
     'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.json']) {
     const result = spawnSync(process.execPath, [cli, 'show', 'projects', '--affected', '--files=' + file, '--json'],
-      { cwd: root, encoding: 'utf8' });
+      { cwd: root, encoding: 'utf8', windowsHide: true });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).sort(),
       ['@worknerve/contracts', '@worknerve/core', '@worknerve/dsh-plugin', '@worknerve/presentation'], file);
@@ -252,7 +252,7 @@ test('an ordinary Node entry can consume the public codec without declaring its 
   writeFileSync(join(workspace, 'packages/dsh-plugin/src/backend/index.ts'),
     "export { decodeCanonicalSnapshot } from '@worknerve/contracts/protocol';");
   writeFileSync(join(workspace, 'packages/dsh-plugin/src/client/index.ts'), 'export const marker = "client";');
-  const result = spawnSync(process.execPath, [checker, workspace], { cwd: workspace, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [checker, workspace], { cwd: workspace, encoding: 'utf8', windowsHide: true });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /dsh-plugin\/backend bundle: /);

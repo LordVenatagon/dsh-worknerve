@@ -340,19 +340,25 @@ function detectSourceKind(rawSource: string, explicitKind?: PullSourceKind): Res
   return 'npm-package';
 }
 
-function validateSafeGitUrl(source: string): string | undefined {
-  if (!source || source.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(source)) {
+const SHELL_META_RE = /["&|<>^%!]/;
+
+export function validateSafeGitUrl(source: string): string | undefined {
+  const trimmed = source.trim();
+  if (!trimmed || trimmed.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
     return 'Git URL must not start with "-" or contain whitespace/control characters';
   }
-  if (/^file:/i.test(source) || /^[a-z0-9+.-]*::/i.test(source)) {
+  if (SHELL_META_RE.test(trimmed)) {
+    return 'Git URL contains forbidden shell metacharacters';
+  }
+  if (/^file:/i.test(trimmed) || /^[a-z0-9+.-]*::/i.test(trimmed)) {
     return 'Unsafe Git protocol (file:// and ext:: transports are forbidden; use local-dir for local paths)';
   }
-  if (/[a-z]+:\/\/[^/\s:@]+:[^/\s@]+@/i.test(source)) {
+  if (/[a-z]+:\/\/[^/\s:@]+:[^/\s@]+@/i.test(trimmed)) {
     return 'Embedded credentials in Git URL are forbidden';
   }
-  if (/^(?:https?|ssh):\/\//i.test(source)) {
+  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
     try {
-      const parsed = new URL(source);
+      const parsed = new URL(trimmed);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
         return `Unsupported Git URL protocol: ${parsed.protocol}`;
       }
@@ -362,12 +368,15 @@ function validateSafeGitUrl(source: string): string | undefined {
       if (!parsed.hostname || hasParentSegment(parsed.pathname)) {
         return 'Invalid Git URL hostname or path';
       }
+      if (SHELL_META_RE.test(parsed.href)) {
+        return 'Git URL contains forbidden shell metacharacters';
+      }
       return undefined;
     } catch {
       return 'Malformed Git URL';
     }
   }
-  const scpMatch = SCP_GIT_URL_RE.exec(source);
+  const scpMatch = SCP_GIT_URL_RE.exec(trimmed);
   if (scpMatch) {
     const repoPath = scpMatch[2] ?? '';
     if (!repoPath || repoPath.startsWith('-') || repoPath.startsWith('/') || hasParentSegment(repoPath)) {
@@ -376,6 +385,14 @@ function validateSafeGitUrl(source: string): string | undefined {
     return undefined;
   }
   return 'Unsupported Git URL scheme (expected https://, http://, ssh://, or git@host:owner/repo)';
+}
+
+function normalizeSafeGitUrl(source: string): string {
+  const trimmed = source.trim();
+  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+    return new URL(trimmed).href;
+  }
+  return trimmed;
 }
 
 export type EphemeralGitAuthContext = Readonly<{
@@ -403,6 +420,7 @@ export function buildEphemeralGitAuthContext(
   if (urlErr) {
     throw new Error(urlErr);
   }
+  const normalizedUrl = normalizeSafeGitUrl(gitUrl);
   const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -410,7 +428,7 @@ export function buildEphemeralGitAuthContext(
   };
   const headerName = auth?.headerName?.trim();
   const headerValue = auth?.headerValue?.trim();
-  const isHttpUrl = /^https?:\/\//i.test(gitUrl.trim());
+  const isHttpUrl = /^https?:\/\//i.test(normalizedUrl);
 
   if (isHttpUrl && headerName && headerValue && /^[A-Za-z0-9-]+$/.test(headerName) && !/[\r\n]/.test(headerValue)) {
     return Object.freeze({
@@ -423,7 +441,7 @@ export function buildEphemeralGitAuthContext(
       gitArgsPrefix: Object.freeze([]),
       usesAskpass: false,
       usesExtraHeader: true,
-      sanitizedRemoteUrl: gitUrl.trim(),
+      sanitizedRemoteUrl: normalizedUrl,
       cleanup: () => {}
     });
   }
@@ -438,7 +456,7 @@ export function buildEphemeralGitAuthContext(
     const isWin = process.platform === 'win32';
     const scriptPath = join(tempDir, isWin ? 'askpass.cmd' : 'askpass.sh');
     const scriptBody = isWin
-      ? '@echo off\r\nsetlocal EnableDelayedExpansion\r\nset "WN_PROMPT=%~1"\r\necho(!WN_PROMPT!| findstr /I "Username" >nul\r\nif not errorlevel 1 (\r\n  echo(!WN_GIT_ASKPASS_USER!\r\n) else (\r\n  echo(!WN_GIT_ASKPASS_PASS!\r\n)\r\n'
+      ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "WN_PROMPT=%~1"\r\nsetlocal EnableDelayedExpansion\r\nif not defined WN_PROMPT (\r\n  echo(!WN_GIT_ASKPASS_PASS!\r\n  exit /b 0\r\n)\r\nset "WN_PROMPT=!WN_PROMPT:"=!"\r\nif /I not "!WN_PROMPT:Username=!"=="!WN_PROMPT!" (\r\n  echo(!WN_GIT_ASKPASS_USER!\r\n) else (\r\n  echo(!WN_GIT_ASKPASS_PASS!\r\n)\r\n'
       : '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) printf "%s\\n" "$WN_GIT_ASKPASS_USER" ;;\n  *) printf "%s\\n" "$WN_GIT_ASKPASS_PASS" ;;\nesac\n';
     writeFileSync(scriptPath, scriptBody, { encoding: 'utf8', mode: 0o700 });
     return Object.freeze({
@@ -451,7 +469,7 @@ export function buildEphemeralGitAuthContext(
       gitArgsPrefix: Object.freeze([]),
       usesAskpass: true,
       usesExtraHeader: false,
-      sanitizedRemoteUrl: gitUrl.trim(),
+      sanitizedRemoteUrl: normalizedUrl,
       cleanup: () => {
         try {
           rmSync(tempDir, { recursive: true, force: true });
@@ -467,7 +485,7 @@ export function buildEphemeralGitAuthContext(
     gitArgsPrefix: Object.freeze([]),
     usesAskpass: false,
     usesExtraHeader: false,
-    sanitizedRemoteUrl: gitUrl.trim(),
+    sanitizedRemoteUrl: normalizedUrl,
     cleanup: () => {}
   });
 }

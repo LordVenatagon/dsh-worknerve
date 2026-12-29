@@ -109,6 +109,7 @@ test('default CLI path writes the Actions summary from the artifact and reports 
       execFileSync(process.execPath, [script], {
         cwd: directory,
         env: { ...process.env, GITHUB_STEP_SUMMARY: summaryPath },
+        windowsHide: true,
       });
       return readFileSync(summaryPath, 'utf8');
     };

@@ -260,7 +260,7 @@ export function checkHandover(coverage, report, candidate, hasEvidence) {
 
 function readHandover(coverage) {
   const cwd = fileURLToPath(new URL('../', import.meta.url));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
   const path = 'docs/reports/WN-M01-FOUNDATION-COVERAGE.md';
   const report = readFileSync(resolve(cwd, path), 'utf8');
   const candidate = report.match(/^Candidate ([a-f0-9]{40})\r?$/m)?.[1] ?? '';

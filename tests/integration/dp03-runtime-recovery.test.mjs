@@ -1781,6 +1781,7 @@ test('DP-03 abrupt child process termination (SIGKILL, not hardware power loss):
     cwd: TEST_WORKSPACE,
     encoding: 'utf8',
     timeout: 30000,
+    windowsHide: true,
     env: {
       ...process.env,
       CHILD_R101: copy.paths.r101,

@@ -287,7 +287,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
     omniCapsule
       ? omniCapsule
       : !hideSearch && h('button', { className: 'wn-search', type: 'button', onClick: () => onFocusOmni ? onFocusOmni() : toggle('search'), 'aria-label': msg('搜索') },
-          icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据')), h('kbd', null, 'Ctrl K')),
+          icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据'))),
     h('button', { type: 'button', className: 'wn-updated', onClick: () => showSummary({ kind: 'activity' }),
       'aria-label': msg('业务动态') + (changes.size ? ' · ' + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看') : ''),
       'data-tip': msg('全部授权范围 · ') + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看'), 'data-pending': changes.size > 0 },

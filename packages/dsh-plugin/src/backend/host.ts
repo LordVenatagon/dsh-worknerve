@@ -13,7 +13,11 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
-import { handleCopilotStreamRequest } from './enterprise-runtime/copilot-session-bridge.ts';
+import {
+  handleCopilotStreamRequest,
+  isValidDshSessionId,
+  readDshSessionTranscript
+} from './enterprise-runtime/copilot-session-bridge.ts';
 import {
   admitOwner,
   attachAuthorizedSseStream,
@@ -434,7 +438,7 @@ export async function installWorkbenchWithEnterprise(
   const workspaceListeners = new Set<() => void>();
   const seenListeners = new Set<(receipt: string) => void>();
   const notifyBindings = () => { for (const fn of bindingListeners) fn(); };
-  const notifyProposalEvent = (ev: 'proposal-created' | 'proposal-resolved', payload: object) => {
+  const notifyProposalEvent = (ev: 'proposal-created' | 'proposal-resolved' | 'session-transcript', payload: object) => {
     for (const fn of bridgeEventListeners) fn(ev, payload);
   };
 
@@ -462,6 +466,29 @@ export async function installWorkbenchWithEnterprise(
     }
     if (event.kind === 'approval-resolved') {
       for (const fn of bridgeEventListeners) fn('approval-resolved', { approvalId: event.approvalId, approved: event.approved });
+      return;
+    }
+    const rawEvent = event as Record<string, any>;
+    if (rawEvent.kind === 'publish-gate' || rawEvent.kind === 'publish-gate-request') {
+      if (typeof rawEvent.subject === 'string' && rawEvent.subject && rawEvent.subject !== enterprise.getSubject()) return;
+      const payload = rawEvent.proposal && typeof rawEvent.proposal === 'object'
+        ? rawEvent.proposal
+        : rawEvent.request && typeof rawEvent.request === 'object'
+          ? rawEvent.request
+          : rawEvent;
+      for (const fn of bridgeEventListeners) fn(rawEvent.kind, payload);
+      return;
+    }
+    if (rawEvent.kind === 'publish-gate-resolved') {
+      if (typeof rawEvent.subject === 'string' && rawEvent.subject && rawEvent.subject !== enterprise.getSubject()) return;
+      const payload = {
+        proposalId: rawEvent.proposalId,
+        approved: Boolean(rawEvent.approved),
+        ...(rawEvent.cancelled !== undefined ? { cancelled: Boolean(rawEvent.cancelled) } : {}),
+        ...(rawEvent.decision !== undefined ? { decision: rawEvent.decision } : {}),
+        ...(rawEvent.subject !== undefined ? { subject: rawEvent.subject } : {})
+      };
+      for (const fn of bridgeEventListeners) fn('publish-gate-resolved', payload);
       return;
     }
     if (event.kind === 'revoked' || event.kind === 'subject-switched') {
@@ -878,6 +905,22 @@ export async function installWorkbenchWithEnterprise(
     return send(response, outcome, 200);
   });
 
+  // Real DSH native session transcript reader (R2-17 / ADR 0007 §1.1).
+  register(nextBase + '/copilot/transcript', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (enterprise.isExplicitlyRevoked?.() === true || !enterprise.isAuthorized()) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const sessionId = (url.searchParams.get('sessionId') ?? '').trim();
+    if (!sessionId) return send(response, { ok: false, reason: 'sessionId-required' }, 400);
+    if (!isValidDshSessionId(sessionId)) return send(response, { ok: false, reason: 'invalid-session-id' }, 400);
+    const transcript = await readDshSessionTranscript(ctx, sessionId);
+    return send(response, transcript, 200);
+  });
+
   // Real streaming multi-turn Copilot SSE endpoint (T2-13 / Wave 1).
   register(nextBase + '/copilot/stream', async (request: any, response: any) => {
     await handleCopilotStreamRequest(ctx, request, response, {
@@ -936,7 +979,11 @@ export async function installWorkbenchWithEnterprise(
       if (receipt) stream.write('seen', { type: 'seen', receipt });
     };
     const onBridgeEvent = (ev: string, payload: object) => {
-      if (!bindingsOnly && ev !== 'closed' && ev !== 'proposal-created' && ev !== 'proposal-resolved') return;
+      if (ev === 'publish-gate' || ev === 'publish-gate-request' || ev === 'publish-gate-resolved') {
+        if (!bindingsOnly || !enterprise.isAuthorized()) return;
+      } else if (!bindingsOnly && ev !== 'closed' && ev !== 'proposal-created' && ev !== 'proposal-resolved' && ev !== 'session-transcript') {
+        return;
+      }
       if (ev === 'closed') {
         lastPushedVersion = 0;
         stream.closeWithRevoked('revoked');

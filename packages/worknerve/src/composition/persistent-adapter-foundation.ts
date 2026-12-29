@@ -2208,7 +2208,9 @@ export async function openPersistentAdapterFoundation(
       const committed = store.runInBusinessTransaction(() => {
         assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'appendWitnessFact');
         if (fact.principalKind === 'adapter') {
-          const acl = checkAdapterSpaceAcl(fact.spaceId, fact.principalId);
+          const acl = checkAdapterSpaceAcl(fact.spaceId, fact.principalId, undefined, {
+            enforceUnseededNonDefault: true
+          });
           if (!acl.allowed) {
             forbiddenMessage = acl.message;
             return undefined;
@@ -2256,7 +2258,9 @@ export async function openPersistentAdapterFoundation(
       let forbiddenMessage: string | undefined;
       const recorded = store.runInBusinessTransaction(() => {
         assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'recordSourceWatermark');
-        const acl = checkAdapterSpaceAcl(input.spaceId, input.sourceInstanceId);
+        const acl = checkAdapterSpaceAcl(input.spaceId, input.sourceInstanceId, undefined, {
+          enforceUnseededNonDefault: true
+        });
         if (!acl.allowed) {
           forbiddenMessage = acl.message;
           return undefined;

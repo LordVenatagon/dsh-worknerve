@@ -337,7 +337,7 @@ export function ensureDefaultWorkshopWorkspaceDir(worknerveRootDir: string): str
       [
         '# WorkNerve Adapter 工作坊',
         '',
-        '本工作区用于探测企业研发平台接口、编排与验证 6 层零凭据 Enterprise Adapter（`manifest.json` 与可选 `connectors/*.ts`）、试跑预览及演进治理。',
+        '本工作区用于探测企业业务平台接口、编排与验证 6 层零凭据 Enterprise Adapter（`manifest.json` 与可选 `connectors/*.ts`）、试跑预览及演进治理。',
         '',
         '- 任何个人 Token / Cookie 仅保存在本机隔离凭据库，严禁写入本目录或提交到 Git。',
         '- 候选包须经本机人工确认审批后方可安装生效。'
@@ -704,13 +704,13 @@ export function defaultChoicesForWorkshopStage(stage: WorkshopWorkflowStage): re
         Object.freeze({
           id: 'discover-start',
           label: '开始引导初始化',
-          prompt: '请按 worknerve-adapter-init 扫描并发现可接入的研发平台，给出编号选项。',
+          prompt: '请按 worknerve-adapter-init 扫描并发现可接入的业务平台，给出编号选项。',
           recommended: true
         }),
         Object.freeze({
           id: 'discover-url',
           label: '输入公司平台地址',
-          prompt: '我想直接提供公司研发平台地址（GitLab / Jenkins / 需求门户）开始配置。'
+          prompt: '我想直接提供公司业务平台地址（GitLab / Jenkins / 需求门户）开始配置。'
         }),
         Object.freeze({
           id: 'discover-template',
@@ -734,7 +734,7 @@ export function defaultChoicesForWorkshopStage(stage: WorkshopWorkflowStage): re
         Object.freeze({
           id: 'probe-more',
           label: '补充其他平台',
-          prompt: '我想回到平台选择补充或排除其他研发平台。'
+          prompt: '我想回到平台选择补充或排除其他业务平台。'
         })
       ]);
     case 'S2_AUTHOR':

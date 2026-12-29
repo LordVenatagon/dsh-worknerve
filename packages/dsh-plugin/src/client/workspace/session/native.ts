@@ -3274,6 +3274,22 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         });
       };
       const es = new EventSource(base + '/events?bindings=1');
+      const handleRevocationClosed = () => {
+        try { es.close(); } catch { /* ignore */ }
+        wipeCredDomInputs();
+        setCredPrompt(null);
+        setCredFieldValues({});
+        setCredRevealed(false);
+        setCredError(null);
+        setCredBusy(false);
+        setApprovalPrompt(null);
+        setApprovalBusy(false);
+        setShaExpanded(false);
+        setPublishGateProposal(null);
+        setPublishGateBusy(false);
+        setPublishGateError(null);
+      };
+      es.addEventListener('closed', handleRevocationClosed);
       es.addEventListener('credential-request', (ev: any) => {
         try { openCred(JSON.parse(ev.data) as CredPrompt); } catch { /* ignore */ }
       });
@@ -3301,7 +3317,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       es.onmessage = (ev: any) => {
         try {
           const payload = JSON.parse(ev.data);
-          if (payload?.type === 'credential-request') openCred(payload as CredPrompt);
+          if (payload?.type === 'closed') handleRevocationClosed();
+          else if (payload?.type === 'credential-request') openCred(payload as CredPrompt);
           else if (payload?.type === 'credential-resolved') closeCredIfMatches(payload);
           else if (payload?.type === 'publish-gate' || payload?.type === 'publish-gate-request' || payload?.kind === 'publish-gate') openPublishGate(payload);
           else if (payload?.type === 'publish-gate-resolved') closePublishGateIfMatches(payload);
@@ -3557,14 +3574,29 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           }
           return;
         }
-        const isCookie = schema.effectiveAuthMode === 'browser-session';
         const isOtp = schema.dockMode === 'otp';
+        const STATIC_TOKEN_AUTH_MODES = new Set(['token', 'bearer', 'pat', 'api-key', 'basic', 'custom-header', '']);
+        const portalUrl =
+          typeof active.browserLoginUrl === 'string' && active.browserLoginUrl.trim()
+            ? active.browserLoginUrl.trim()
+            : undefined;
+        const isWebForm =
+          schema.dockMode === 'form' &&
+          (schema.effectiveAuthMode === 'browser-session' ||
+            schema.effectiveAuthMode === 'form' ||
+            schema.effectiveAuthMode === 'web-form' ||
+            schema.effectiveAuthMode === 'username-password' ||
+            schema.effectiveAuthMode === 'sso' ||
+            (Boolean(portalUrl) && !STATIC_TOKEN_AUTH_MODES.has(schema.effectiveAuthMode)));
+        const isExplicitCookiePaste =
+          schema.effectiveAuthMode === 'browser-session' &&
+          (schema.dockMode !== 'form' || (schema.fields.length === 1 && /cookie/i.test(schema.fields[0]?.key ?? '')));
         const res = await fetch('/__worknerve_enterprise/owner/credential', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
           body: JSON.stringify(
-            isCookie
+            isExplicitCookiePaste
               ? {
                   sourceInstanceId: active.sourceInstanceId,
                   mode: 'browser-session',
@@ -3579,25 +3611,62 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
                     mode: 'otp',
                     otp: derivedSecretValue,
                     secret: derivedSecretValue,
+                    ...(portalUrl ? { portalUrl } : {}),
                     fields: cleanFields,
                     secretValue: derivedSecretValue,
                     requestId: active.requestId
                   }
-                : {
-                    sourceInstanceId: active.sourceInstanceId,
-                    mode: 'token',
-                    secret: derivedSecretValue,
-                    ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
-                    fields: cleanFields,
-                    secretValue: derivedSecretValue,
-                    requestId: active.requestId
-                  }
+                : isWebForm
+                  ? {
+                      sourceInstanceId: active.sourceInstanceId,
+                      mode: 'form',
+                      secret: derivedSecretValue,
+                      ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
+                      ...(portalUrl ? { portalUrl } : {}),
+                      fields: cleanFields,
+                      secretValue: derivedSecretValue,
+                      requestId: active.requestId
+                    }
+                  : {
+                      sourceInstanceId: active.sourceInstanceId,
+                      mode: 'token',
+                      secret: derivedSecretValue,
+                      ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
+                      fields: cleanFields,
+                      secretValue: derivedSecretValue,
+                      requestId: active.requestId
+                    }
           )
         });
         if (res.ok) {
           clearCredSessionState();
         } else {
-          setCredError(tr('保存凭据失败，请重试。', 'Failed to save credential. Please retry.'));
+          const errPayload = await res.json().catch(() => null);
+          if (errPayload?.requiresVisibleBrowser) {
+            const reasonText =
+              typeof errPayload?.reason === 'string' && errPayload.reason.trim()
+                ? errPayload.reason.trim()
+                : typeof errPayload?.error?.message === 'string' && errPayload.error.message.trim()
+                  ? errPayload.error.message.trim()
+                  : '';
+            setCredError(
+              reasonText
+                ? tr(
+                    `${reasonText} 请点击下方「改用受控浏览器登录 ↗」在 [WorkNerve Agent] 窗口完成登录。`,
+                    `${reasonText} Please click "Use controlled browser login ↗" below to sign in via [WorkNerve Agent].`
+                  )
+                : tr(
+                    '当前平台需要人机校验或浏览器 SSO，请点击下方「改用受控浏览器登录 ↗」在 [WorkNerve Agent] 窗口完成登录。',
+                    'This portal requires interactive verification or browser SSO. Click "Use controlled browser login ↗" below to sign in via [WorkNerve Agent].'
+                  )
+            );
+          } else {
+            const detail =
+              typeof errPayload?.error?.message === 'string' && errPayload.error.message.trim()
+                ? errPayload.error.message.trim()
+                : '';
+            setCredError(detail || tr('保存凭据失败，请重试。', 'Failed to save credential. Please retry.'));
+          }
         }
       } catch {
         setCredError(tr('本机凭据服务暂时不可用，请重试。', 'Local credential service unavailable. Please retry.'));

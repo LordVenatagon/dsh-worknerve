@@ -20,6 +20,21 @@ export const COPILOT_STREAM_TIMEOUT_MS = 45_000;
 const OFFLINE_PROVIDER_RE = /(?:worknerve-enterprise-tape|fixed-responses|tape|offline)/i;
 
 export type CopilotHistoryTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+export type DshTranscriptTurn = Readonly<{
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp?: string;
+  fromDsh: true;
+}>;
+export type DshSessionTranscriptResult = Readonly<{
+  ok: true;
+  sessionId: string;
+  title: string;
+  workspaceId: string;
+  mode: 'dsh-native' | 'map-llm-bridge';
+  turns: readonly DshTranscriptTurn[];
+}>;
 export type ResolvedLlmTarget = Readonly<{ providerId?: string; modelId?: string; displayModel: string }>;
 export type LiveSessionSummary = Readonly<{ sessionId: string; workspaceId: string; workspaceTitle: string; title: string; boundTargetId?: string }>;
 export type CopilotStreamDeps = Readonly<{
@@ -204,6 +219,240 @@ export async function streamLlmCompletion(
   }
 }
 
+export function detectNativeAgentDispatch(
+  ctx: any,
+  sessionId?: string
+): ((text: string) => Promise<unknown>) | undefined {
+  if (!sessionId) return undefined;
+  const agent = ctx?.agents?.get?.(sessionId);
+  if (!agent || typeof agent !== 'object') return undefined;
+  if (typeof agent.send === 'function') return (text: string) => Promise.resolve(agent.send(text));
+  if (typeof agent.prompt === 'function') return (text: string) => Promise.resolve(agent.prompt(text));
+  if (typeof agent.enqueueUserMessage === 'function') return (text: string) => Promise.resolve(agent.enqueueUserMessage(text));
+  if (agent.inbox && typeof agent.inbox.enqueue === 'function') {
+    return (text: string) => Promise.resolve(agent.inbox.enqueue({ kind: 'user', role: 'user', text, content: [{ type: 'text', text }] }));
+  }
+  return undefined;
+}
+
+function normalizeEventTimestamp(ev: any): string | undefined {
+  const raw = ev?.timestamp ?? ev?.at ?? ev?.ts ?? ev?.data?.timestamp ?? ev?.data?.at;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    try { return new Date(raw).toISOString(); } catch { return undefined; }
+  }
+  return undefined;
+}
+
+function summarizeToolValue(raw: unknown, maxLen = 220): string {
+  if (raw === undefined || raw === null) return '';
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map(item => (typeof item === 'string' ? item : typeof item?.text === 'string' ? item.text : ''))
+      .filter(Boolean)
+      .join(' ');
+  } else if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.text === 'string') text = obj.text;
+    else if (typeof obj.output === 'string') text = obj.output;
+    else {
+      try { text = JSON.stringify(raw); } catch { text = ''; }
+    }
+  }
+  const clean = scrubSecretText(text).replace(/\s+/g, ' ').trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function extractTextBlocksFromEventData(data: any): string {
+  if (!data) return '';
+  if (typeof data === 'string') return scrubSecretText(data).trim();
+  const parts: string[] = [];
+  const pushClean = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const clean = scrubSecretText(val).trim();
+    if (clean) parts.push(clean);
+  };
+  if (Array.isArray(data.content)) {
+    for (const block of data.content) {
+      if (typeof block === 'string') {
+        pushClean(block);
+      } else if (block && typeof block === 'object') {
+        const b = block as Record<string, unknown>;
+        if (b.type === 'tool_use' || b.type === 'tool-call' || b.type === 'tool_call') {
+          const name = asNonEmpty(b.name ?? b.toolName ?? b.tool) ?? 'tool';
+          const argSummary = summarizeToolValue(b.input ?? b.arguments, 140);
+          parts.push(argSummary ? `[工具调用: ${scrubSecretText(name)}] ${argSummary}` : `[工具调用: ${scrubSecretText(name)}]`);
+        } else if (b.type === 'tool_result' || b.type === 'tool-result') {
+          const name = asNonEmpty(b.name ?? b.toolName ?? b.tool);
+          const outSummary = summarizeToolValue(b.content ?? b.output ?? b.text ?? b.result, 200);
+          parts.push(name ? `[工具结果: ${scrubSecretText(name)}]${outSummary ? ` ${outSummary}` : ''}` : `[工具结果]${outSummary ? ` ${outSummary}` : ''}`);
+        } else {
+          pushClean(b.text ?? b.delta ?? b.content);
+        }
+      }
+    }
+  } else if (typeof data.content === 'string') {
+    pushClean(data.content);
+  }
+  if (parts.length === 0) {
+    pushClean(data.text ?? data.delta ?? data.message);
+  }
+  return parts.join('\n').trim();
+}
+
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+export function isValidDshSessionId(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_SESSION_ID_RE.test(value) && value !== '.' && value !== '..';
+}
+
+export async function readDshSessionTranscript(ctx: any, sessionId: string): Promise<DshSessionTranscriptResult> {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!isValidDshSessionId(sid)) {
+    return Object.freeze({
+      ok: true as const,
+      sessionId: '',
+      title: '',
+      workspaceId: '',
+      mode: 'map-llm-bridge' as const,
+      turns: Object.freeze([])
+    });
+  }
+  const live = ctx?.sessions?.get?.(sid);
+  let events: any[] | undefined;
+  let persistedHeader: any;
+  try {
+    if (live && typeof live.snapshotEvents === 'function') {
+      const snap = live.snapshotEvents();
+      if (Array.isArray(snap)) events = snap;
+    }
+  } catch { /* fallback to persistence */ }
+
+  if (!events && ctx?.sessionPersistence && typeof ctx.sessionPersistence.read === 'function') {
+    try {
+      const persisted = await ctx.sessionPersistence.read(sid);
+      if (Array.isArray(persisted)) {
+        events = persisted;
+      } else if (persisted && typeof persisted === 'object') {
+        persistedHeader = persisted.header;
+        if (Array.isArray(persisted.events)) events = persisted.events;
+        else if (Array.isArray(persisted.entries)) events = persisted.entries;
+      }
+    } catch { /* ignore unavailable persistence */ }
+  }
+
+  const wsList = Array.isArray(ctx?.workspaceRegistry?.list?.()) ? (ctx.workspaceRegistry.list() as any[]) : [];
+  const ws = wsList.find((w: any) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sid));
+  const workspaceId = String(ws?.id ?? live?.header?.workspaceId ?? persistedHeader?.workspaceId ?? '');
+  let title = asNonEmpty(live?.header?.title ?? persistedHeader?.title) ?? sid;
+
+  const turns: Array<{ id: string; role: 'user' | 'assistant'; text: string; timestamp?: string; fromDsh: true }> = [];
+  const rawEvents = Array.isArray(events) ? events : [];
+
+  for (let i = 0; i < rawEvents.length; i += 1) {
+    const ev = rawEvents[i];
+    if (!ev || typeof ev !== 'object') continue;
+    const type = typeof ev.type === 'string' ? ev.type : '';
+    if (type === 'session/title' || type === 'session/rename') {
+      const nextTitle = asNonEmpty(ev.data?.title ?? ev.data?.name);
+      if (nextTitle) title = nextTitle;
+      continue;
+    }
+
+    const ts = normalizeEventTimestamp(ev);
+    const id = `dsh-${sid}-${Number.isSafeInteger(ev.seq) ? ev.seq : i}`;
+
+    if (type === 'user/message') {
+      const sourceKind = ev.data?.source?.kind;
+      if (typeof sourceKind === 'string' && sourceKind !== 'user') continue;
+      const text = extractTextBlocksFromEventData(ev.data);
+      if (!text) continue;
+      turns.push({ id, role: 'user', text, ...(ts ? { timestamp: ts } : {}), fromDsh: true });
+      continue;
+    }
+
+    if (type === 'assistant/message' || type === 'agent/message' || type === 'assistant/text' || type === 'model/message') {
+      const text = extractTextBlocksFromEventData(ev.data);
+      if (!text) continue;
+      turns.push({ id, role: 'assistant', text, ...(ts ? { timestamp: ts } : {}), fromDsh: true });
+      continue;
+    }
+
+    if (type === 'tool/call' || type === 'tool_call' || type === 'tool/use') {
+      const toolName = scrubSecretText(asNonEmpty(ev.data?.name ?? ev.data?.toolName ?? ev.data?.tool) ?? 'tool');
+      const argSummary = summarizeToolValue(ev.data?.arguments ?? ev.data?.input ?? ev.data?.args ?? ev.data?.command, 160);
+      const line = argSummary ? `[工具调用: ${toolName}] ${argSummary}` : `[工具调用: ${toolName}]`;
+      const prev = turns[turns.length - 1];
+      if (prev && prev.role === 'assistant') {
+        turns[turns.length - 1] = { ...prev, text: `${prev.text}\n${line}` };
+      } else {
+        turns.push({ id, role: 'assistant', text: line, ...(ts ? { timestamp: ts } : {}), fromDsh: true });
+      }
+      continue;
+    }
+
+    if (type === 'tool/result' || type === 'tool_result') {
+      const toolName = scrubSecretText(asNonEmpty(ev.data?.name ?? ev.data?.toolName ?? ev.data?.tool) ?? 'tool');
+      const outSummary = summarizeToolValue(ev.data?.output ?? ev.data?.result ?? ev.data?.content ?? ev.data?.text, 220);
+      const line = outSummary ? `[工具结果: ${toolName}] ${outSummary}` : `[工具结果: ${toolName}]`;
+      const prev = turns[turns.length - 1];
+      if (prev && prev.role === 'assistant') {
+        turns[turns.length - 1] = { ...prev, text: `${prev.text}\n${line}` };
+      } else {
+        turns.push({ id, role: 'assistant', text: line, ...(ts ? { timestamp: ts } : {}), fromDsh: true });
+      }
+    }
+  }
+
+  const mode: 'dsh-native' | 'map-llm-bridge' = detectNativeAgentDispatch(ctx, sid) ? 'dsh-native' : 'map-llm-bridge';
+  return Object.freeze({
+    ok: true as const,
+    sessionId: sid,
+    title: scrubSecretText(title),
+    workspaceId,
+    mode,
+    turns: Object.freeze(turns.slice(-80).map(t => Object.freeze(t)))
+  });
+}
+
+function mergeAuthoritativeHistory(
+  dshTurns: readonly DshTranscriptTurn[],
+  clientHistory: readonly CopilotHistoryTurn[]
+): readonly CopilotHistoryTurn[] {
+  const merged: CopilotHistoryTurn[] = [];
+  for (const t of dshTurns.slice(-12)) {
+    const clean = scrubSecretText(t.text).trim();
+    if (clean) merged.push(Object.freeze({ role: t.role, text: clean.slice(0, 2000) }));
+  }
+  for (const h of clientHistory) {
+    const clean = scrubSecretText(h.text).trim();
+    if (!clean) continue;
+    const dup = merged.some(m => m.role === h.role && m.text === clean);
+    if (!dup) merged.push(Object.freeze({ role: h.role, text: clean.slice(0, 2000) }));
+  }
+  return Object.freeze(merged.slice(-16));
+}
+
+function buildCarryOverTurns(
+  clientHistory: readonly CopilotHistoryTurn[],
+  prompt: string,
+  answer: string
+): readonly CopilotHistoryTurn[] {
+  const out: CopilotHistoryTurn[] = [];
+  for (const turn of clientHistory.slice(-10)) {
+    const clean = scrubSecretText(turn.text).trim();
+    if (clean) out.push(Object.freeze({ role: turn.role, text: clean.slice(0, 2000) }));
+  }
+  const cleanPrompt = scrubSecretText(prompt).trim();
+  if (cleanPrompt) out.push(Object.freeze({ role: 'user', text: cleanPrompt.slice(0, 2000) }));
+  const cleanAnswer = scrubSecretText(answer).trim();
+  if (cleanAnswer) out.push(Object.freeze({ role: 'assistant', text: cleanAnswer.slice(0, 4000) }));
+  return Object.freeze(out);
+}
+
 export function listLiveDshSessions(
   ctx: any,
   getBoundTargetId?: (sessionId: string) => string | undefined
@@ -260,7 +509,8 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
   if (!prompt) return sendJson(response, { ok: false, error: 'prompt is required' }, 400);
   const history = parseHistory(body.history);
   const focusedReq = asNonEmpty(body.focusedReq ?? body.focusedReqId);
-  const sessionId = asNonEmpty(body.sessionId);
+  const rawSessionId = asNonEmpty(body.sessionId);
+  const sessionId = rawSessionId && isValidDshSessionId(rawSessionId) ? rawSessionId : undefined;
   const locale: 'zh' | 'en' = body.locale === 'en' ? 'en' : 'zh';
   const queried = deps.enterprise.queryUnifiedWorkspace();
   if (!queried.ok) return sendJson(response, { status: 'unavailable', reason: queried.reason === 'revoked' ? 'grant-required' : 'unavailable' }, 403);
@@ -299,7 +549,13 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
   const liveSessions = listLiveDshSessions(ctx, deps.getBoundTargetIdForSession);
   const pending = deps.listPendingProposals?.() ?? [];
   const proposal = sessionId ? pending.find(p => p.sessionId === sessionId) ?? pending[0] : pending[0];
-  const resolvedLlm = deps.enterprise.getLlmMode?.() !== 'offline' ? await resolveActiveLlmTarget(ctx) : undefined;
+  const nativeDispatch = sessionId ? detectNativeAgentDispatch(ctx, sessionId) : undefined;
+  const streamMode: 'dsh-native' | 'map-llm-bridge' = nativeDispatch ? 'dsh-native' : 'map-llm-bridge';
+  const dshTranscript = sessionId && !nativeDispatch ? await readDshSessionTranscript(ctx, sessionId) : undefined;
+  const effectiveHistory = dshTranscript && dshTranscript.turns.length > 0
+    ? mergeAuthoritativeHistory(dshTranscript.turns, history)
+    : history;
+  const resolvedLlm = !nativeDispatch && deps.enterprise.getLlmMode?.() !== 'offline' ? await resolveActiveLlmTarget(ctx) : undefined;
 
   response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
 
@@ -346,9 +602,104 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
   });
 
   try {
-    if (!emitSse('meta', { highlights, mapAction, suggestedWorkspace, ...(proposal ? { proposal } : {}), ...(resolvedLlm ? { model: resolvedLlm.displayModel } : {}), liveSessions })) {
+    if (!emitSse('meta', {
+      mode: streamMode,
+      ...(sessionId ? { sessionId } : {}),
+      highlights,
+      mapAction,
+      suggestedWorkspace,
+      ...(proposal ? { proposal } : {}),
+      ...(resolvedLlm ? { model: resolvedLlm.displayModel } : {}),
+      liveSessions
+    })) {
       return;
     }
+
+    if (nativeDispatch && sessionId) {
+      let fullText = '';
+      let streamErr: string | undefined;
+      let finishTurn!: () => void;
+      let settled = false;
+      const turnDone = new Promise<void>(resolve => {
+        finishTurn = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+      });
+      const timer = setTimeout(() => {
+        if (!fullText) streamErr = 'dsh-session-timeout';
+        finishTurn();
+      }, COPILOT_STREAM_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+      const onAbort = () => finishTurn();
+      ac.signal.addEventListener('abort', onAbort, { once: true });
+
+      const offNativeEvent = typeof ctx.on === 'function'
+        ? ctx.on('session/event', (sess: any, ev: any) => {
+            if (closed || settled || !sess || sess.id !== sessionId || !ev) return;
+            const evType = typeof ev.type === 'string' ? ev.type : '';
+            if (evType === 'assistant/delta' || evType === 'assistant/text-delta' || evType === 'text-delta') {
+              const delta = scrubSecretText(extractLlmChunkText(ev.data ?? ev));
+              if (delta) {
+                fullText += delta;
+                emitSse('delta', { text: delta });
+              }
+            } else if (evType === 'assistant/message' || evType === 'agent/message' || evType === 'assistant/text') {
+              const text = extractTextBlocksFromEventData(ev.data);
+              if (text && !fullText.endsWith(text)) {
+                const delta = fullText && text.startsWith(fullText) ? text.slice(fullText.length) : (fullText ? `\n${text}` : text);
+                if (delta) {
+                  fullText += delta;
+                  emitSse('delta', { text: delta });
+                }
+              }
+            } else if (evType === 'turn/end' || evType === 'turn/error') {
+              if (evType === 'turn/error' || ev.data?.reason?.kind === 'error') {
+                const rawErr = asNonEmpty(ev.data?.error ?? ev.data?.message ?? ev.data?.reason?.message);
+                if (rawErr) streamErr = scrubSecretText(rawErr);
+              }
+              finishTurn();
+            }
+          })
+        : undefined;
+
+      try {
+        const dispatchRes = await nativeDispatch(scrubSecretText(prompt));
+        if (typeof dispatchRes === 'string' && dispatchRes.trim() && !fullText && !settled) {
+          const cleanDirect = scrubSecretText(dispatchRes).trim();
+          fullText = cleanDirect;
+          emitSse('delta', { text: cleanDirect });
+          finishTurn();
+        }
+        await turnDone;
+      } catch (err) {
+        streamErr = scrubSecretText(err instanceof Error ? err.message : 'dsh-native-dispatch-error');
+      } finally {
+        clearTimeout(timer);
+        ac.signal.removeEventListener('abort', onAbort);
+        try { offNativeEvent?.(); } catch { /* ignore */ }
+      }
+
+      if (closed) return;
+      if (streamErr && !fullText.trim()) {
+        emitSse('error', { message: streamErr });
+        return;
+      }
+      const cleanAnswer = scrubSecretText(fullText).trim();
+      emitSse('done', {
+        answer: cleanAnswer,
+        answerSource: 'dsh-native',
+        mode: 'dsh-native',
+        sessionId,
+        highlights,
+        mapAction,
+        suggestedWorkspace,
+        ...(proposal ? { proposal } : {})
+      });
+      return;
+    }
+
     if (resolvedLlm) {
       const llmCtx = buildAskMapLlmContext(snapshot, prompt, {
         ...(focusedReq ? { focusedReqId: focusedReq } : {}),
@@ -361,7 +712,7 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
       const streamed = await streamLlmCompletion(ctx, {
         systemPrompt: llmCtx.systemPrompt,
         userPrompt: boundCtx ? `${boundCtx}\n\n${llmCtx.userPrompt}` : llmCtx.userPrompt,
-        history,
+        history: effectiveHistory,
         maxTokens: COPILOT_DEFAULT_MAX_TOKENS,
         timeoutMs: COPILOT_STREAM_TIMEOUT_MS,
         purpose: 'worknerve-copilot-stream',
@@ -370,7 +721,19 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
       });
       if (closed) return;
       if (streamed.ok) {
-        emitSse('done', { answer: scrubSecretText(streamed.text), answerSource: 'llm', highlights, mapAction, suggestedWorkspace, ...(proposal ? { proposal } : {}), model: streamed.model });
+        const cleanAnswer = scrubSecretText(streamed.text);
+        emitSse('done', {
+          answer: cleanAnswer,
+          answerSource: 'llm',
+          mode: 'map-llm-bridge',
+          ...(sessionId ? { sessionId } : {}),
+          carryOverTurns: buildCarryOverTurns(history, prompt, cleanAnswer),
+          highlights,
+          mapAction,
+          suggestedWorkspace,
+          ...(proposal ? { proposal } : {}),
+          model: streamed.model
+        });
       } else {
         emitSse('error', { message: scrubSecretText(streamed.reason) });
       }
@@ -378,7 +741,17 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
     }
     const cleanDet = scrubSecretText(deterministic.answer);
     if (emitSse('delta', { text: cleanDet })) {
-      emitSse('done', { answer: cleanDet, answerSource: 'deterministic', highlights, mapAction, suggestedWorkspace, ...(proposal ? { proposal } : {}) });
+      emitSse('done', {
+        answer: cleanDet,
+        answerSource: 'deterministic',
+        mode: 'map-llm-bridge',
+        ...(sessionId ? { sessionId } : {}),
+        carryOverTurns: buildCarryOverTurns(history, prompt, cleanDet),
+        highlights,
+        mapAction,
+        suggestedWorkspace,
+        ...(proposal ? { proposal } : {})
+      });
     }
   } finally {
     unsubRevoke?.();

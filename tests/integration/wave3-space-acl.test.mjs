@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { ADAPTER_SDK_VERSION } from '@worknerve/contracts/adapter-sdk';
 import { openPersistentAdapterFoundation } from '../../packages/worknerve/src/composition/persistent-adapter-foundation.ts';
+import { createUnifiedBusinessContext } from '../../packages/worknerve/src/composition/unified-business-context.ts';
 import {
   computeManifestDigest,
   createTrustedAssetRegistry
@@ -869,6 +870,84 @@ test('Wave 3 (e): runtime-host queryWorkspaceCached TTL invalidation, T1-02 subp
     assert.equal(postResetQuery.ok, true, 'Workspace query must succeed after owner re-enters credentials post-reset');
   } finally {
     await ctx.dispose();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
+test('Wave 3.5 P1 #4 & Constitution #3: Unseeded non-default spaces fail closed on fact/watermark writes and submitFeedback rejects non-human principals', async () => {
+  const dir = makeTempDir('wn-w35-acl-human-');
+  const businessDbPath = join(dir, 'business.sqlite');
+  const credentialDbPath = join(dir, 'creds.sqlite');
+
+  const foundation = await openPersistentAdapterFoundation({
+    businessDbPath,
+    credentialDbPath,
+    plugins: [makeMockPlugin()],
+    transport: async () => ({ ok: true, value: {} })
+  });
+  const businessContext = createUnifiedBusinessContext(foundation);
+
+  try {
+    const grant = foundation.grant('alice');
+
+    // space_adapter_acl is completely empty (unseeded): non-default spaceId MUST fail closed!
+    const factUnseeded = foundation.appendWitnessFact('alice', grant.accessEpoch, grant.generation, {
+      spaceId: 'space-unseeded',
+      principalKind: 'adapter',
+      principalId: 'adapter-x',
+      factKind: 'Observation',
+      entityKey: 'REQ-U1',
+      payload: { blocked: true }
+    });
+    assert.equal(factUnseeded.ok, false);
+    assert.equal(factUnseeded.error.code, 'forbidden');
+
+    const wmUnseeded = foundation.recordSourceWatermark('alice', grant.accessEpoch, grant.generation, {
+      spaceId: 'space-unseeded',
+      sourceInstanceId: 'adapter-x',
+      observedMs: Date.now(),
+      commitSeq: 1
+    });
+    assert.equal(wmUnseeded.ok, false);
+    assert.equal(wmUnseeded.error.code, 'forbidden');
+
+    // Default s_root remains backward-compatible when unseeded
+    const factRoot = foundation.appendWitnessFact('alice', grant.accessEpoch, grant.generation, {
+      spaceId: 's_root',
+      principalKind: 'adapter',
+      principalId: 'adapter-x',
+      factKind: 'Observation',
+      entityKey: 'REQ-ROOT-1',
+      payload: { ok: true }
+    });
+    assert.equal(factRoot.ok, true);
+
+    // Kernel defense-in-depth: submitFeedback rejects principalKind: 'agent' and 'adapter'
+    const agentFb = businessContext.submitFeedback('alice', grant.accessEpoch, grant.generation, {
+      summary: 'Agent attempting feedback mutation',
+      principalKind: 'agent'
+    });
+    assert.equal(agentFb.ok, false);
+    assert.equal(agentFb.error.code, 'forbidden');
+    assert.match(agentFb.error.message, /human principals/i);
+
+    const adapterFb = businessContext.submitFeedback('alice', grant.accessEpoch, grant.generation, {
+      summary: 'Adapter attempting feedback mutation',
+      principalKind: 'adapter'
+    });
+    assert.equal(adapterFb.ok, false);
+    assert.equal(adapterFb.error.code, 'forbidden');
+
+    assert.equal(businessContext.listFeedbackRecords().length, 0, 'Rejected non-human feedback must leave zero records');
+
+    // Human principal and omitted principalKind (backward-compatible) succeed
+    const humanFb = businessContext.submitFeedback('alice', grant.accessEpoch, grant.generation, {
+      summary: 'Human feedback works',
+      principalKind: 'human'
+    });
+    assert.equal(humanFb.ok, true);
+  } finally {
+    foundation.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });

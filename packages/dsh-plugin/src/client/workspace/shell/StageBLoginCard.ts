@@ -9,6 +9,7 @@
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
+import { deriveEpistemicAssessment, renderEpistemicBadge } from './epistemicBadge.ts';
 import {
   evaluateHonestSourceState,
   isJenkinsSource,
@@ -414,7 +415,11 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                       ? msg('重新登录')
                       : msg('登录')))
               : evaluation.kind === 'stale'
-                ? h('span', { className: 'wn-stageb-state warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept'))
+                ? renderEpistemicBadge(
+                    h,
+                    deriveEpistemicAssessment(null, { itemStale: true }),
+                    { surface: 'drawer', compact: true }
+                  )
                 : h('span', { className: 'wn-stageb-state ok' },
                     isPublic ? msg('免凭据') : msg('已连接'))),
         showForm && renderInlineCredentialForm(item, isBrowserAuth));

@@ -4,6 +4,7 @@
 // network body inspection or probe machinery.
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2484,4 +2485,779 @@ export async function summarizeWorkshopPortalProbe(
     candidateOperations: candidateOps,
     recommendedPortalPlugin
   });
+}
+
+export type HeadlessFormLoginInput = Readonly<{
+  url: string;
+  fields?: Readonly<Record<string, string>>;
+  otpCode?: string;
+  existingCookies?: readonly CdpInjectCookie[];
+  timeoutMs?: number;
+  executablePath?: string;
+}>;
+
+export type HeadlessFormLoginResult = Readonly<
+  | {
+      ok: true;
+      cookieHeader: string;
+      expiresAt: string;
+      finalUrl: string;
+      cookiesByHost?: Readonly<Record<string, CdpCapturedHostCookies>>;
+    }
+  | {
+      ok: false;
+      requiresVisibleBrowser: boolean;
+      reason: string;
+      loginFormInspection?: LoginFormInspectionResult;
+      finalUrl?: string;
+    }
+>;
+
+export type LiveQrSessionAuthenticatedPayload = Readonly<{
+  cookieHeader: string;
+  expiresAt: string;
+  finalUrl: string;
+  cookiesByHost?: Readonly<Record<string, CdpCapturedHostCookies>>;
+}>;
+
+export type CaptureLoginQrInput = Readonly<{
+  url: string;
+  existingCookies?: readonly CdpInjectCookie[];
+  timeoutMs?: number;
+  executablePath?: string;
+  sessionKey?: string;
+  ttlMs?: number;
+  pollIntervalMs?: number;
+  onAuthenticated?: (payload: LiveQrSessionAuthenticatedPayload) => Promise<void> | void;
+  onExpired?: (reason: string) => void;
+}>;
+
+export type CaptureLoginQrResult = Readonly<
+  | {
+      ok: true;
+      qrDataUrl: string;
+      expiresAt: string;
+      refreshToken: string;
+      finalUrl?: string;
+      liveSessionKey?: string;
+    }
+  | {
+      ok: false;
+      requiresVisibleBrowser: boolean;
+      reason: string;
+      message?: string;
+    }
+>;
+
+export type LiveQrPageHandle = Readonly<{
+  targetUrl: URL;
+  readDom: () => Promise<Readonly<{ html: string; url: string }>>;
+  locateQr: () => Promise<Readonly<{ found: boolean; dataUrl?: string; clip?: Readonly<{ x: number; y: number; width: number; height: number }> }>>;
+  captureClipPng: (clip: Readonly<{ x: number; y: number; width: number; height: number }>) => Promise<string | undefined>;
+  getAllCookies: () => Promise<readonly CdpCookie[]>;
+  dispose: () => Promise<void>;
+}>;
+
+export type LiveQrSessionManager = Readonly<{
+  startOrRefresh: (input: CaptureLoginQrInput) => Promise<CaptureLoginQrResult>;
+  cancelSession: (sessionKey: string, reason?: string) => Promise<boolean>;
+  cancelBySubject: (subject: string, reason?: string) => Promise<number>;
+  cancelAll: (reason?: string) => Promise<number>;
+  getActiveCount: () => number;
+}>;
+
+const SAFE_CUSTOM_FIELD_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const LIVE_QR_MAX_TTL_MS = 120_000;
+const LIVE_QR_DEFAULT_POLL_MS = 1_500;
+
+function validateHeadlessLoginUrl(rawUrl: string): Readonly<{ ok: true; url: URL } | { ok: false; reason: string }> {
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(rawUrl);
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      return Object.freeze({ ok: false as const, reason: 'Invalid login URL: only http:// and https:// URLs are supported' });
+    }
+  } catch {
+    return Object.freeze({ ok: false as const, reason: 'Invalid login URL: only http:// and https:// URLs are supported' });
+  }
+  if (targetUrl.username || targetUrl.password) {
+    return Object.freeze({ ok: false as const, reason: 'Embedded credentials in login URL are forbidden' });
+  }
+  return Object.freeze({ ok: true as const, url: targetUrl });
+}
+
+async function openHeadlessCdpPageHandle(
+  options: Readonly<{ url: string; existingCookies?: readonly CdpInjectCookie[]; timeoutMs?: number; executablePath?: string }>
+): Promise<Readonly<
+  | { ok: true; cdp: CdpSessionClient; targetUrl: URL; deadlineMs: number; dispose: () => Promise<void> }
+  | { ok: false; requiresVisibleBrowser: true; reason: string }
+>> {
+  const checkedUrl = validateHeadlessLoginUrl(options.url);
+  if (!checkedUrl.ok) {
+    return Object.freeze({ ok: false as const, requiresVisibleBrowser: true as const, reason: checkedUrl.reason });
+  }
+  const targetUrl = checkedUrl.url;
+
+  const browserPath = detectLocalBrowserExecutable(options.executablePath);
+  if (!browserPath) {
+    return Object.freeze({
+      ok: false as const,
+      requiresVisibleBrowser: true as const,
+      reason: 'No local Chrome/Edge executable found; please use a visible browser window'
+    });
+  }
+
+  const timeoutMs = Math.max(3_000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 60_000));
+  const deadlineMs = Date.now() + timeoutMs;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'worknerve-cdp-auth-'));
+  let child: ChildProcess | undefined;
+  let cdp: CdpSessionClient | undefined;
+  let disposed = false;
+
+  const dispose = async () => {
+    if (disposed) return;
+    disposed = true;
+    try { cdp?.close(); } catch { /* ignore */ }
+    await terminateBrowserProcess(child);
+    await removeTempDirWithRetries(userDataDir);
+  };
+
+  try {
+    const browserEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete browserEnv.ELECTRON_RUN_AS_NODE;
+    child = spawn(
+      browserPath,
+      [
+        '--remote-debugging-port=0',
+        `--user-data-dir=${userDataDir}`,
+        '--no-first-run',
+        '--disable-fre',
+        '--no-default-browser-check',
+        '--disable-background-networking',
+        '--disable-default-apps',
+        '--disable-extensions',
+        '--disable-sync',
+        '--metrics-recording-only',
+        '--mute-audio',
+        '--headless=new',
+        '--disable-gpu',
+        'about:blank'
+      ],
+      { env: browserEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+
+    const { port } = await waitForDevToolsEndpoint(child, userDataDir, deadlineMs);
+    const pageWsUrl = await resolvePageTargetWsUrl(port, deadlineMs);
+    cdp = await CdpSessionClient.connect(pageWsUrl, Math.max(2_000, deadlineMs - Date.now()));
+    await cdp.send('Network.enable', {}, 4_000);
+    await cdp.send('Page.enable', {}, 4_000);
+    await cdp.send('Runtime.enable', {}, 4_000);
+
+    if (options.existingCookies && options.existingCookies.length > 0) {
+      const setParams = formatCdpSetCookiesParams(options.existingCookies, targetUrl);
+      if (setParams.cookies.length > 0) {
+        await cdp.send('Network.setCookies', setParams as unknown as Record<string, unknown>, 4_000);
+      }
+    }
+
+    await cdp.send('Page.navigate', { url: targetUrl.toString() }, Math.max(3_000, Math.min(10_000, deadlineMs - Date.now())));
+    const loadUntil = Math.min(deadlineMs, Date.now() + 5_000);
+    while (Date.now() < loadUntil) {
+      const readyRes = await cdp
+        .send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, 1_500)
+        .catch(() => undefined);
+      if (readyRes?.result?.value === 'complete') break;
+      await delay(120);
+    }
+    await delay(250);
+
+    return Object.freeze({ ok: true as const, cdp, targetUrl, deadlineMs, dispose });
+  } catch (err) {
+    await dispose();
+    return Object.freeze({
+      ok: false as const,
+      requiresVisibleBrowser: true as const,
+      reason: err instanceof Error ? err.message : String(err)
+    });
+  }
+}
+
+async function withHeadlessCdpPage<T>(
+  options: Readonly<{ url: string; existingCookies?: readonly CdpInjectCookie[]; timeoutMs?: number; executablePath?: string }>,
+  runner: (ctx: Readonly<{ cdp: CdpSessionClient; targetUrl: URL; deadlineMs: number }>) => Promise<T>
+): Promise<Readonly<{ ok: true; value: T } | { ok: false; requiresVisibleBrowser: true; reason: string }>> {
+  const opened = await openHeadlessCdpPageHandle(options);
+  if (!opened.ok) return opened;
+  try {
+    const value = await runner({ cdp: opened.cdp, targetUrl: opened.targetUrl, deadlineMs: opened.deadlineMs });
+    return Object.freeze({ ok: true as const, value });
+  } catch (err) {
+    return Object.freeze({
+      ok: false as const,
+      requiresVisibleBrowser: true as const,
+      reason: err instanceof Error ? err.message : String(err)
+    });
+  } finally {
+    await opened.dispose();
+  }
+}
+
+async function readPageDomSnapshot(cdp: CdpSessionClient): Promise<Readonly<{ html: string; url: string }>> {
+  const res = await cdp
+    .send(
+      'Runtime.evaluate',
+      {
+        expression: '({ html: (document.documentElement && document.documentElement.outerHTML ? document.documentElement.outerHTML.slice(0, 131072) : ""), url: String(location.href || "") })',
+        returnByValue: true
+      },
+      3_000
+    )
+    .catch(() => undefined);
+  const val = res?.result?.value as { html?: unknown; url?: unknown } | undefined;
+  return Object.freeze({
+    html: typeof val?.html === 'string' ? val.html : '',
+    url: typeof val?.url === 'string' ? val.url : ''
+  });
+}
+
+function groupCdpCookiesByHost(cookies: readonly CdpCookie[]): Readonly<Record<string, CdpCapturedHostCookies>> {
+  const byHost = new Map<string, CdpCookie[]>();
+  for (const c of cookies) {
+    const dom = c.domain.trim().toLowerCase().replace(/^\./, '');
+    if (!dom || !c.name) continue;
+    const list = byHost.get(dom) ?? [];
+    list.push(c);
+    byHost.set(dom, list);
+  }
+  const out: Record<string, CdpCapturedHostCookies> = {};
+  for (const [host, list] of byHost.entries()) {
+    const sel = selectCookiesAndExpiry(list, host, undefined);
+    if (sel.cookieHeader && sel.expiresAt) {
+      out[host] = Object.freeze({ cookieHeader: sel.cookieHeader, expiresAt: sel.expiresAt });
+    }
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Executes a Zero-Echo headless form / OTP login over pure CDP (`R2-12`):
+ * - Inspects the login page via `inspectLoginFormStructure` first.
+ * - Immediately fails closed with `{ ok: false, requiresVisibleBrowser: true }`
+ *   whenever CAPTCHA, WebAuthn/Passkey, or external SSO redirect is detected
+ *   (NEVER bypasses CAPTCHA or anti-bot challenges).
+ * - Otherwise fills username/password/OTP fields, submits, and extracts cookies
+ *   via `Network.getAllCookies`.
+ */
+export async function executeHeadlessFormLogin(
+  input: HeadlessFormLoginInput
+): Promise<HeadlessFormLoginResult> {
+  const session = await withHeadlessCdpPage(
+    {
+      url: input.url,
+      ...(input.existingCookies ? { existingCookies: input.existingCookies } : {}),
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.executablePath ? { executablePath: input.executablePath } : {})
+    },
+    async ({ cdp, targetUrl, deadlineMs }): Promise<HeadlessFormLoginResult> => {
+      const before = await readPageDomSnapshot(cdp);
+      const inspection = inspectLoginFormStructure({ html: before.html, url: before.url || targetUrl.toString() });
+      if (inspection.hasCaptcha || inspection.hasWebAuthn || inspection.requiresVisibleBrowser) {
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: inspection.reason,
+          loginFormInspection: inspection,
+          finalUrl: sanitizeUrlForLog(before.url || targetUrl.toString())
+        });
+      }
+
+      const fieldsPayload: Record<string, string> = {};
+      for (const [k, v] of Object.entries(input.fields ?? {})) {
+        if (typeof v === 'string' && v.length > 0 && SAFE_CUSTOM_FIELD_KEY_RE.test(k)) {
+          fieldsPayload[k] = v;
+        }
+      }
+      if (typeof input.otpCode === 'string' && input.otpCode.trim().length > 0 && !fieldsPayload.otpCode) {
+        fieldsPayload.otpCode = input.otpCode.trim();
+      }
+
+      const fillExpr = `(() => {
+        const data = ${JSON.stringify(fieldsPayload)};
+        const setVal = (el, val) => {
+          if (!el || typeof val !== 'string') return false;
+          const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+          if (proto && typeof proto.set === 'function') proto.set.call(el, val);
+          else el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        };
+        const isVisible = (el) => {
+          if (!el || el.disabled || el.type === 'hidden') return false;
+          const st = window.getComputedStyle(el);
+          return st.display !== 'none' && st.visibility !== 'hidden';
+        };
+        let filled = 0;
+        let activeForm = null;
+        const usernameVal = data.username || data.user || data.email || data.account || '';
+        const passwordVal = data.password || data.pass || data.passwd || '';
+        const otpVal = data.otpCode || data.otp || data.code || '';
+
+        if (usernameVal) {
+          const userEl =
+            document.querySelector('input[autocomplete="username"], input[name*="user" i], input[name*="login" i], input[name*="account" i], input[name*="email" i], input[id*="user" i]') ||
+            Array.from(document.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"], input:not([type])')).find(isVisible);
+          if (setVal(userEl, usernameVal)) {
+            filled += 1;
+            activeForm = activeForm || userEl.form;
+          }
+        }
+        if (passwordVal) {
+          const passEl = document.querySelector('input[type="password"]');
+          if (setVal(passEl, passwordVal)) {
+            filled += 1;
+            activeForm = activeForm || passEl.form;
+          }
+        }
+        if (otpVal) {
+          const otpEl =
+            document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="sms" i], input[name*="code" i], input[id*="otp" i], input[id*="code" i]') ||
+            (!usernameVal && !passwordVal
+              ? Array.from(document.querySelectorAll('input[type="text"], input[type="tel"], input[type="number"], input:not([type])')).find(isVisible)
+              : null);
+          if (setVal(otpEl, otpVal)) {
+            filled += 1;
+            activeForm = activeForm || otpEl.form;
+          }
+        }
+        for (const [k, v] of Object.entries(data)) {
+          if (['username', 'user', 'email', 'account', 'password', 'pass', 'passwd', 'otpCode', 'otp', 'code'].includes(k)) continue;
+          if (!/^[A-Za-z0-9_.-]{1,64}$/.test(k)) continue;
+          const el = document.querySelector('input[name="' + k + '"], input[id="' + k + '"]');
+          if (setVal(el, v)) {
+            filled += 1;
+            activeForm = activeForm || el.form;
+          }
+        }
+        if (filled === 0) return { submitted: false, filled: 0 };
+        const submitBtn =
+          (activeForm && activeForm.querySelector('button[type="submit"], input[type="submit"], button:not([type="button"])')) ||
+          document.querySelector('button[type="submit"], input[type="submit"]');
+        if (activeForm && typeof activeForm.requestSubmit === 'function') {
+          activeForm.requestSubmit(submitBtn instanceof HTMLElement ? submitBtn : undefined);
+          return { submitted: true, filled };
+        }
+        if (submitBtn instanceof HTMLElement) {
+          submitBtn.click();
+          return { submitted: true, filled };
+        }
+        if (activeForm && typeof activeForm.submit === 'function') {
+          activeForm.submit();
+          return { submitted: true, filled };
+        }
+        return { submitted: false, filled };
+      })()`;
+
+      const fillRes = await cdp.send('Runtime.evaluate', { expression: fillExpr, returnByValue: true }, 4_000);
+      const fillVal = fillRes?.result?.value as { submitted?: boolean; filled?: number } | undefined;
+      if (!fillVal?.submitted) {
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: 'Could not locate submittable form/OTP inputs on login page; please use [WorkNerve Agent] visible browser.',
+          loginFormInspection: inspection,
+          finalUrl: sanitizeUrlForLog(before.url || targetUrl.toString())
+        });
+      }
+
+      const initialUrl = before.url || targetUrl.toString();
+      const waitUntil = Math.min(deadlineMs, Date.now() + 5_000);
+      await delay(350);
+      let finalUrl = initialUrl;
+      let latestCookies: readonly CdpCookie[] = [];
+      while (Date.now() < waitUntil) {
+        const snap = await readPageDomSnapshot(cdp);
+        finalUrl = snap.url || finalUrl;
+        const cookieRes = await cdp.send('Network.getAllCookies', {}, 2_500).catch(() => ({ cookies: [] }));
+        latestCookies = Array.isArray(cookieRes?.cookies) ? (cookieRes.cookies as CdpCookie[]) : [];
+        const sel = selectCookiesAndExpiry(latestCookies, targetUrl.hostname, undefined);
+        const navigatedAway = finalUrl !== initialUrl && !isLoginPageUrl(finalUrl);
+        if (navigatedAway && sel.cookieHeader) break;
+        if (sel.cookieHeader && !isLoginPageUrl(finalUrl)) break;
+        await delay(200);
+      }
+
+      const after = await readPageDomSnapshot(cdp);
+      const postInspection = inspectLoginFormStructure({ html: after.html, url: after.url || finalUrl });
+      if (postInspection.hasCaptcha || postInspection.hasWebAuthn) {
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: postInspection.reason,
+          loginFormInspection: postInspection,
+          finalUrl: sanitizeUrlForLog(after.url || finalUrl)
+        });
+      }
+
+      const finalCookieRes = await cdp.send('Network.getAllCookies', {}, 2_500).catch(() => ({ cookies: latestCookies }));
+      const allCookies = Array.isArray(finalCookieRes?.cookies) ? (finalCookieRes.cookies as CdpCookie[]) : latestCookies;
+      const selected = selectCookiesAndExpiry(allCookies, targetUrl.hostname, undefined);
+      if (!selected.cookieHeader || !selected.expiresAt) {
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: 'Headless login completed without yielding authenticated session cookies; please complete login in [WorkNerve Agent] visible browser.',
+          loginFormInspection: postInspection,
+          finalUrl: sanitizeUrlForLog(after.url || finalUrl)
+        });
+      }
+
+      return Object.freeze({
+        ok: true as const,
+        cookieHeader: selected.cookieHeader,
+        expiresAt: selected.expiresAt,
+        finalUrl: sanitizeUrlForLog(after.url || finalUrl),
+        cookiesByHost: groupCdpCookiesByHost(allCookies)
+      });
+    }
+  );
+
+  if (!session.ok) {
+    return Object.freeze({
+      ok: false as const,
+      requiresVisibleBrowser: true,
+      reason: session.reason
+    });
+  }
+  return session.value;
+}
+
+async function launchRealLiveQrPage(
+  input: CaptureLoginQrInput
+): Promise<Readonly<{ ok: true; handle: LiveQrPageHandle } | { ok: false; requiresVisibleBrowser: true; reason: string }>> {
+  const opened = await openHeadlessCdpPageHandle({
+    url: input.url,
+    ...(input.existingCookies ? { existingCookies: input.existingCookies } : {}),
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.executablePath ? { executablePath: input.executablePath } : {})
+  });
+  if (!opened.ok) return opened;
+  const { cdp, targetUrl, dispose } = opened;
+  const handle: LiveQrPageHandle = Object.freeze({
+    targetUrl,
+    readDom: () => readPageDomSnapshot(cdp),
+    locateQr: async () => {
+      const locateRes = await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const selectors = [
+              '[data-qr] canvas',
+              '[class*="qr" i] canvas',
+              '[id*="qr" i] canvas',
+              'canvas[class*="qr" i]',
+              'canvas[id*="qr" i]',
+              '[data-qr] img',
+              '[class*="qr" i] img',
+              '[id*="qr" i] img',
+              'img[class*="qr" i]',
+              'img[id*="qr" i]',
+              'img[alt*="qr" i]',
+              'img[alt*="二维" i]',
+              '[data-qr]',
+              '[class*="qr-code" i]',
+              '[id*="qrcode" i]',
+              'canvas'
+            ];
+            for (const sel of selectors) {
+              const el = document.querySelector(sel);
+              if (!el) continue;
+              const rect = el.getBoundingClientRect();
+              if (!rect || rect.width < 48 || rect.height < 48) continue;
+              if (el.tagName === 'CANVAS') {
+                try {
+                  const dataUrl = el.toDataURL('image/png');
+                  if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
+                    return { found: true, dataUrl, clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
+                  }
+                } catch {}
+              }
+              return { found: true, clip: { x: Math.max(0, rect.x), y: Math.max(0, rect.y), width: rect.width, height: rect.height } };
+            }
+            return { found: false };
+          })()`,
+          returnByValue: true
+        },
+        3_000
+      );
+      const val = locateRes?.result?.value as
+        | { found?: boolean; dataUrl?: string; clip?: { x: number; y: number; width: number; height: number } }
+        | undefined;
+      return Object.freeze({
+        found: Boolean(val?.found),
+        ...(typeof val?.dataUrl === 'string' ? { dataUrl: val.dataUrl } : {}),
+        ...(val?.clip ? { clip: Object.freeze({ ...val.clip }) } : {})
+      });
+    },
+    captureClipPng: async (clip) => {
+      const shot = await cdp.send(
+        'Page.captureScreenshot',
+        {
+          format: 'png',
+          clip: {
+            x: clip.x,
+            y: clip.y,
+            width: Math.min(800, clip.width),
+            height: Math.min(800, clip.height),
+            scale: 1
+          }
+        },
+        4_000
+      );
+      return typeof shot?.data === 'string' && shot.data.length > 0
+        ? `data:image/png;base64,${shot.data}`
+        : undefined;
+    },
+    getAllCookies: async () => {
+      const res = await cdp.send('Network.getAllCookies', {}, 2_500).catch(() => ({ cookies: [] }));
+      return Array.isArray(res?.cookies) ? (res.cookies as CdpCookie[]) : [];
+    },
+    dispose
+  });
+  return Object.freeze({ ok: true as const, handle });
+}
+
+/**
+ * Bounded-TTL live headless QR session manager (`R2-12`):
+ * - Enforces max 1 live session per `sessionKey` (e.g. `subject:sourceId`).
+ * - Captures raster PNG QR and keeps the headless page alive up to `ttlMs` (<= 120s).
+ * - Polls cookies + URL transition every ~1.5s; invokes `onAuthenticated` on scan completion.
+ * - Guarantees zero zombie Chrome processes on completion, expiry, refresh replacement,
+ *   subject revocation, or host shutdown.
+ */
+export function createLiveHeadlessQrSessionManager(
+  deps?: Readonly<{
+    launchPage?: (input: CaptureLoginQrInput) => Promise<Readonly<{ ok: true; handle: LiveQrPageHandle } | { ok: false; requiresVisibleBrowser: true; reason: string }>>;
+  }>
+): LiveQrSessionManager {
+  const launchPage = deps?.launchPage ?? launchRealLiveQrPage;
+  const sessions = new Map<string, {
+    sessionKey: string;
+    refreshToken: string;
+    close: (reason: string, notifyExpired: boolean) => Promise<void>;
+  }>();
+
+  async function cancelSession(sessionKey: string, reason = 'cancelled'): Promise<boolean> {
+    const existing = sessions.get(sessionKey);
+    if (!existing) return false;
+    await existing.close(reason, true);
+    return true;
+  }
+
+  async function cancelBySubject(subject: string, reason = 'revoked'): Promise<number> {
+    const prefix = `${subject}:`;
+    let count = 0;
+    for (const [key, rec] of [...sessions.entries()]) {
+      if (key === subject || key.startsWith(prefix)) {
+        await rec.close(reason, true);
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async function cancelAll(reason = 'host-closed'): Promise<number> {
+    let count = 0;
+    for (const rec of [...sessions.values()]) {
+      await rec.close(reason, true);
+      count += 1;
+    }
+    return count;
+  }
+
+  async function startOrRefresh(input: CaptureLoginQrInput): Promise<CaptureLoginQrResult> {
+    const checkedUrl = validateHeadlessLoginUrl(input.url);
+    if (!checkedUrl.ok) {
+      return Object.freeze({
+        ok: false as const,
+        requiresVisibleBrowser: true,
+        reason: checkedUrl.reason,
+        message: '登录地址无效或包含禁止的嵌入式凭据，请改用受控浏览器登录。'
+      });
+    }
+
+    const sessionKey = (input.sessionKey?.trim() || `anon:${checkedUrl.url.host}`).slice(0, 160);
+    // Max 1 live QR session per sessionKey: cleanly tear down any prior session before spawning replacement.
+    await cancelSession(sessionKey, 'replaced');
+
+    const launched = await launchPage(input);
+    if (!launched.ok) {
+      return Object.freeze({
+        ok: false as const,
+        requiresVisibleBrowser: true,
+        reason: launched.reason,
+        message: '二维码捕获不可用，请改用受控浏览器登录。'
+      });
+    }
+
+    const handle = launched.handle;
+    try {
+      const snap = await handle.readDom();
+      const inspection = inspectLoginFormStructure({ html: snap.html, url: snap.url || handle.targetUrl.toString() });
+      if (inspection.hasCaptcha || inspection.hasWebAuthn) {
+        await handle.dispose();
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: inspection.reason,
+          message: inspection.reason
+        });
+      }
+
+      const located = await handle.locateQr();
+      if (!located.found) {
+        await handle.dispose();
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: 'No scannable QR code container found on login page',
+          message: '未在登录页检测到可扫描二维码，请改用受控浏览器登录。'
+        });
+      }
+
+      let qrDataUrl =
+        typeof located.dataUrl === 'string' && located.dataUrl.startsWith('data:image/png;base64,')
+          ? located.dataUrl
+          : '';
+      if (!qrDataUrl && located.clip) {
+        qrDataUrl = (await handle.captureClipPng(located.clip)) ?? '';
+      }
+      if (!qrDataUrl.startsWith('data:image/png;base64,')) {
+        await handle.dispose();
+        return Object.freeze({
+          ok: false as const,
+          requiresVisibleBrowser: true,
+          reason: 'Unable to capture raster PNG QR image',
+          message: '二维码截图捕获失败，请改用受控浏览器登录。'
+        });
+      }
+
+      const ttlMs = Math.max(500, Math.min(input.ttlMs ?? LIVE_QR_MAX_TTL_MS, LIVE_QR_MAX_TTL_MS));
+      const pollMs = Math.max(50, Math.min(input.pollIntervalMs ?? LIVE_QR_DEFAULT_POLL_MS, 5_000));
+      const refreshToken = `qr-${randomUUID()}`;
+      const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+      const initialUrl = snap.url || handle.targetUrl.toString();
+      const baselineCookies = await handle.getAllCookies().catch(() => [] as readonly CdpCookie[]);
+      const baselineHeader = selectCookiesAndExpiry(baselineCookies, handle.targetUrl.hostname, undefined).cookieHeader ?? '';
+
+      let closed = false;
+      let polling = false;
+      let pollTimer: ReturnType<typeof setInterval> | undefined;
+      let ttlTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const close = async (reason: string, notifyExpired: boolean): Promise<void> => {
+        if (closed) return;
+        closed = true;
+        if (pollTimer) clearInterval(pollTimer);
+        if (ttlTimer) clearTimeout(ttlTimer);
+        if (sessions.get(sessionKey)?.refreshToken === refreshToken) {
+          sessions.delete(sessionKey);
+        }
+        await handle.dispose();
+        if (notifyExpired) {
+          try { input.onExpired?.(reason); } catch { /* isolate callback */ }
+        }
+      };
+
+      ttlTimer = setTimeout(() => {
+        void close('expired', true);
+      }, ttlMs);
+      if (typeof ttlTimer.unref === 'function') ttlTimer.unref();
+
+      pollTimer = setInterval(() => {
+        if (closed || polling) return;
+        polling = true;
+        void (async () => {
+          try {
+            const curDom = await handle.readDom();
+            const curUrl = curDom.url || initialUrl;
+            const cookies = await handle.getAllCookies();
+            const sel = selectCookiesAndExpiry(cookies, handle.targetUrl.hostname, undefined);
+            const navigatedAway = curUrl !== initialUrl && !isLoginPageUrl(curUrl);
+            const cookiesChanged = Boolean(sel.cookieHeader && sel.cookieHeader !== baselineHeader);
+            if (sel.cookieHeader && sel.expiresAt && (navigatedAway || cookiesChanged)) {
+              const payload: LiveQrSessionAuthenticatedPayload = Object.freeze({
+                cookieHeader: sel.cookieHeader,
+                expiresAt: sel.expiresAt,
+                finalUrl: sanitizeUrlForLog(curUrl),
+                cookiesByHost: groupCdpCookiesByHost(cookies)
+              });
+              await close('authenticated', false);
+              try {
+                await input.onAuthenticated?.(payload);
+              } catch {
+                /* isolate caller callback error after browser teardown */
+              }
+            }
+          } catch {
+            /* ignore transient poll error until next tick or TTL */
+          } finally {
+            polling = false;
+          }
+        })();
+      }, pollMs);
+      if (typeof pollTimer.unref === 'function') pollTimer.unref();
+
+      sessions.set(sessionKey, { sessionKey, refreshToken, close });
+      return Object.freeze({
+        ok: true as const,
+        qrDataUrl,
+        expiresAt,
+        refreshToken,
+        finalUrl: sanitizeUrlForLog(initialUrl),
+        liveSessionKey: sessionKey
+      });
+    } catch (err) {
+      await handle.dispose();
+      return Object.freeze({
+        ok: false as const,
+        requiresVisibleBrowser: true,
+        reason: err instanceof Error ? err.message : String(err),
+        message: '二维码捕获异常，请改用受控浏览器登录。'
+      });
+    }
+  }
+
+  return Object.freeze({
+    startOrRefresh,
+    cancelSession,
+    cancelBySubject,
+    cancelAll,
+    getActiveCount: () => sessions.size
+  });
+}
+
+const defaultLiveQrManager = createLiveHeadlessQrSessionManager();
+
+/**
+ * Starts or refreshes a bounded-TTL (<=120s) live headless QR login session (`R2-12`).
+ * Captures a raster PNG QR code (`data:image/png;base64,...`) and keeps the page alive
+ * polling for scan completion until authenticated, expired, replaced, revoked, or shut down.
+ */
+export async function captureLoginQrCode(
+  input: CaptureLoginQrInput
+): Promise<CaptureLoginQrResult> {
+  return defaultLiveQrManager.startOrRefresh(input);
+}
+
+export function cancelLiveQrSession(sessionKey: string, reason?: string): Promise<boolean> {
+  return defaultLiveQrManager.cancelSession(sessionKey, reason);
+}
+
+export function cancelLiveQrSessionsForSubject(subject: string, reason?: string): Promise<number> {
+  return defaultLiveQrManager.cancelBySubject(subject, reason);
+}
+
+export function cancelAllLiveQrSessions(reason?: string): Promise<number> {
+  return defaultLiveQrManager.cancelAll(reason);
 }

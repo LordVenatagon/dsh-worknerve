@@ -533,7 +533,7 @@ export function evaluateHonestSourceState(
     }
     return {
       kind: 'unreachable',
-      endpointLabel: health.reason || tr('认证已过期或暂不可达', 'Authentication expired or unreachable'),
+      endpointLabel: health.reason || tr('认证已过期或无法连接', 'Authentication expired or unreachable'),
       diagnosticKind: 'auth-401',
       isTlsUntrustedCa: false
     };

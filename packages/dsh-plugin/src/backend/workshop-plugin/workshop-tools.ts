@@ -20,6 +20,7 @@ import {
   type CustomLayerSpec,
   type EnterpriseStandardCategory,
   type IdentityAlignmentRule,
+  type ProposalEnvelope,
   type SemanticDescriptor,
   type SourceTopologyInstance,
   type TrustedAssetPackageManifest
@@ -56,6 +57,10 @@ import {
   compileAndLoadL2CustomModules,
   type LoadedL2CustomPlugin
 } from './l2-hot-loader.ts';
+import type {
+  ProposePublishInput,
+  ProposePublishResult
+} from './controlled-publish-gate.ts';
 import {
   WORKSHOP_WORKFLOW_STAGE_ORDER,
   isValidWorkshopWorkflowStage,
@@ -83,6 +88,7 @@ export const workshopBuildAdapterTool = 'worknerve_workshop_build_adapter';
 export const workshopPreviewCandidateTool = 'worknerve_workshop_preview_candidate';
 export const workshopDefineLayerTool = 'worknerve_workshop_define_layer';
 export const workshopEvolveTool = 'worknerve_workshop_evolve';
+export const workshopPublishTool = 'worknerve_workshop_publish';
 
 export const WORKSHOP_TOOL_NAMES = Object.freeze([
   workshopWorkflowTool,
@@ -95,7 +101,8 @@ export const WORKSHOP_TOOL_NAMES = Object.freeze([
   workshopBuildAdapterTool,
   workshopPreviewCandidateTool,
   workshopDefineLayerTool,
-  workshopEvolveTool
+  workshopEvolveTool,
+  workshopPublishTool
 ] as const);
 
 // Verbatim enums aligned 100% with `packages/contracts/src/adapter-sdk.ts`!
@@ -323,6 +330,13 @@ export type WorkshopToolsDeps = Readonly<{
     workflow: ReconciledWorkshopWorkflowState,
     meta?: Readonly<{ action?: string }>
   ) => void;
+  publishGate?: Readonly<{
+    proposePublish: (input: ProposePublishInput) => Promise<ProposePublishResult>;
+  }>;
+  emitPublishGateProposal?: (input: Readonly<{
+    subject: string;
+    proposal: ProposalEnvelope<any>;
+  }>) => void;
 }>;
 
 export type DshWorkshopToolDefinition = Readonly<{
@@ -3698,6 +3712,130 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     }
   });
 
+  // 11. `worknerve_workshop_publish` (R2-14 Controlled Publish Gate proposal -> DockPublishGateCard)
+  const publishDef: DshWorkshopToolDefinition = Object.freeze({
+    name: workshopPublishTool,
+    host: 'independent',
+    description:
+      'Propose a Zero-Secret controlled Git publish ("create-and-push" or "branch-and-mr") for the trusted Workshop adapter repository. Scans every file for secrets, locks full-tree repoTreeDigest + manifestDigest in a 5-minute single-use ProposalEnvelope, and emits the publish-gate event so DockPublishGateCard pops up for explicit local owner confirmation. NEVER pushes without human confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoDir: {
+          type: 'string',
+          description: 'Optional adapter repository directory (defaults to the active trusted Workshop workspace CWD).'
+        },
+        remoteUrl: {
+          type: 'string',
+          description: 'Target Git remote URL (https://, http://, ssh://, or git@host:owner/repo; no embedded credentials).'
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Target repository project path (e.g. "platform/acme-adapter").'
+        },
+        mode: {
+          type: 'string',
+          enum: ['create-and-push', 'branch-and-mr'],
+          description: 'Publish mode: create-and-push (create remote repo if missing and push) or branch-and-mr.'
+        },
+        branchName: {
+          type: 'string',
+          description: 'Source/target branch name to commit and push (e.g. "main" or "chore/adapter-1.1.0").'
+        },
+        targetBranch: {
+          type: 'string',
+          description: 'Merge target branch (defaults to "main").'
+        },
+        version: {
+          type: 'string',
+          description: 'Adapter package version being published (e.g. "1.0.0").'
+        },
+        spaceId: {
+          type: 'string',
+          description: 'Optional target spaceId (defaults to "s_root").'
+        },
+        sessionId: {
+          type: 'string',
+          description: 'Optional originating DSH sessionId.'
+        }
+      },
+      required: ['remoteUrl', 'projectPath', 'mode', 'branchName', 'version'],
+      additionalProperties: false
+    },
+    output: {
+      schema: { type: 'string' },
+      render: renderStringToolOutput
+    },
+    async execute(args: unknown) {
+      const startedAt = Date.now();
+      const rec = asRecord(args);
+      if (!deps.publishGate) {
+        recordMetric(workshopPublishTool, startedAt, false, 'publishGate unavailable');
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'unsupported', message: 'Controlled publish gate is not wired on this host' }
+        });
+      }
+      const subject = deps.getActiveSubject();
+      const grant = deps.getActiveGrant(subject);
+      if (!grant) {
+        recordMetric(workshopPublishTool, startedAt, false, 'subject not authorized');
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'forbidden', message: 'Authenticated local subject grant is required to propose publish' }
+        });
+      }
+      const repoDir = asNonEmptyString(rec?.repoDir) ?? resolveActiveWorkflowCwd();
+      const remoteUrl = asNonEmptyString(rec?.remoteUrl);
+      const projectPath = asNonEmptyString(rec?.projectPath);
+      const rawMode = asNonEmptyString(rec?.mode);
+      const branchName = asNonEmptyString(rec?.branchName);
+      const targetBranch = asNonEmptyString(rec?.targetBranch) ?? 'main';
+      const version = asNonEmptyString(rec?.version);
+      if (!repoDir || !remoteUrl || !projectPath || !branchName || !version || (rawMode !== 'create-and-push' && rawMode !== 'branch-and-mr')) {
+        recordMetric(workshopPublishTool, startedAt, false, 'invalid args');
+        return JSON.stringify({
+          ok: false,
+          error: {
+            code: 'invalid-data',
+            message: 'repoDir (or active Workshop workspace), remoteUrl, projectPath, mode ("create-and-push" | "branch-and-mr"), branchName, and version are required'
+          }
+        });
+      }
+
+      try {
+        const res = await deps.publishGate.proposePublish({
+          subject,
+          authGeneration: grant.generationNumber,
+          ...(asNonEmptyString(rec?.spaceId) ? { spaceId: asNonEmptyString(rec?.spaceId)! } : {}),
+          ...(asNonEmptyString(rec?.sessionId) ? { sessionId: asNonEmptyString(rec?.sessionId)! } : {}),
+          repoDir,
+          remoteUrl,
+          projectPath,
+          mode: rawMode,
+          branchName,
+          targetBranch,
+          version
+        });
+        if (!res.ok) {
+          recordMetric(workshopPublishTool, startedAt, false, res.error.code);
+          return JSON.stringify({ ok: false, error: res.error });
+        }
+        deps.emitPublishGateProposal?.({ subject, proposal: res.proposal });
+        recordMetric(workshopPublishTool, startedAt, true, `${rawMode} ${projectPath}@${version}`);
+        return JSON.stringify({
+          ok: true,
+          requiresHumanConfirmation: true,
+          proposal: res.proposal
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        recordMetric(workshopPublishTool, startedAt, false, msg.slice(0, 120));
+        return JSON.stringify({ ok: false, error: { code: 'publish-propose-failed', message: msg } });
+      }
+    }
+  });
+
   const tools: DshWorkshopToolDefinition[] = [
     workflowDef,
     discoverDef,
@@ -3709,7 +3847,8 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     buildAdapterDef,
     previewCandidateDef,
     defineLayerDef,
-    evolveDef
+    evolveDef,
+    publishDef
   ];
 
   // Optional backwards-compatible post-install query tool (`worknerve_enterprise_workshop`)

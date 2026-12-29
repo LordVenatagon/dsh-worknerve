@@ -8,8 +8,7 @@ import { dockAuthPublishStyles } from '../../styles/floatStyles.ts';
 function sanitizeQrImageSrc(raw?: string): string | null {
   const s = (raw ?? '').trim();
   if (!s) return null;
-  if (/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
-  if (/^data:image\/svg\+xml(?:;charset=utf-8)?(?:;base64)?,/i.test(s) && !/<script/i.test(s)) return s;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
   try {
     const u = new URL(s);
     if ((u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password) return u.toString();

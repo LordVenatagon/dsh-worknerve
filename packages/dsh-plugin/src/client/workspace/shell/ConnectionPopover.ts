@@ -4,6 +4,7 @@
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
+import { deriveEpistemicAssessment, renderEpistemicBadge } from './epistemicBadge.ts';
 import { icon } from './ui.ts';
 import {
   evaluateHonestSourceState,
@@ -189,7 +190,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
                   'data-open-workshop-panel': '',
                   'data-start-workshop-chat': '',
                   onClick: handleOpenWorkshopAction
-                }, msg('打开 Adapter 工作坊工作区')),
+                }, msg('接入数据源')),
             onOpenSpaceDrawer && h('button', {
               type: 'button',
               className: 'wn-ap-btn full',
@@ -260,7 +261,11 @@ export function createConnectionPopover(React: WorkbenchReact) {
                               onClick: () => state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !isExpanded }))
                             }, evaluation.expired ? msg('重新登录') : msg('登录'))
                           : evaluation.kind === 'stale'
-                            ? h('span', { className: 'wn-ap-state-text warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept'))
+                            ? renderEpistemicBadge(
+                                h,
+                                deriveEpistemicAssessment(null, { itemStale: true }),
+                                { surface: 'popover', compact: true }
+                              )
                             : h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常'))),
                     showForm && renderInlineCredentialStrip(item));
                 }))),
@@ -273,7 +278,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
             'data-start-workshop-chat': '',
             onClick: handleOpenWorkshopAction
           },
-            h('span', null, msg('打开 Adapter 工作坊工作区')),
+            h('span', null, msg('接入数据源')),
             icon(h, 'external', 13)),
           onOpenSpaceDrawer && h('button', {
             type: 'button',

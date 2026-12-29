@@ -167,6 +167,8 @@ export type SubmitBusinessFeedbackInput = Readonly<{
   category?: FeedbackTriageCategory;
   targetId?: string;
   groupKey?: string;
+  /** Optional principal kind guard (ADR 0007): non-human principals fail closed. */
+  principalKind?: 'human' | 'agent' | 'adapter';
   /** Optional explicit personal perception rule payload when category === 'personal-preference'. */
   perceptionRule?: Readonly<{
     kind: PersonalPerceptionRuleKind;
@@ -1133,6 +1135,15 @@ export function createUnifiedBusinessContext(
     generation: string,
     input: SubmitBusinessFeedbackInput
   ): AdapterResult<SubmitBusinessFeedbackResult> {
+    if (input.principalKind !== undefined && input.principalKind !== 'human') {
+      return {
+        ok: false,
+        error: {
+          code: 'forbidden',
+          message: 'Only human principals may submit feedback mutations'
+        }
+      };
+    }
     if (!foundation.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
     }

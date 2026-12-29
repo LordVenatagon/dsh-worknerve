@@ -187,9 +187,6 @@ export function createGithubWorkspace(React:WorkbenchReact,theme?:ThemeBridge,na
     return h('section',{className:'wn wn-gh',lang:language,'data-mp-app':'github','data-detail':mobile,'data-theme':dark?'dark':'light',
       onKeyDown:(e:KeyboardEvent)=>{
         if (e.key === 'Escape') { if (access) toggle(false); else back(); }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-          e.preventDefault(); peek(false); requestAnimationFrame(()=>find.current?.focus());
-        }
       }},
       h('style',null,styles+githubStyles),
       h('header',null,native && button(msg('返回会话'),native.exit,{'data-exit-workspace':''}),
@@ -208,7 +205,7 @@ export function createGithubWorkspace(React:WorkbenchReact,theme?:ThemeBridge,na
         h('aside',null,h('div',{className:'gh-tools'},
           h('div',null,button(msg('事项 ')+issues.length+'/'+coverage.issuesTotal,()=>select('issues'),{'aria-pressed':tab==='issues'}),
             button((coverage.history ? msg('历史 PR ') : msg('近期 PR '))+pulls.length,()=>select('pulls'),{'aria-pressed':tab==='pulls'})),
-          h('input',{type:'search',value:query,ref:find,'aria-label':msg('搜索事项或 PR'),placeholder:msg('按编号或标题搜索　Ctrl K'),
+          h('input',{type:'search',value:query,ref:find,'aria-label':msg('搜索事项或 PR'),placeholder:msg('按编号或标题搜索'),
             onChange:(e:any)=>search(e.target.value)}),
           tab==='issues' && h('div',null,...(['all','open','unscheduled','changed'] as const).map((f,index)=>
             button([msg('全部'),msg('开放 ')+data.openTotal,msg('无结束日'),msg('有变更')][index],()=>limit(f),{key:f,'aria-pressed':filter===f})))),

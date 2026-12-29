@@ -22,7 +22,7 @@ export type PublishGateMode = 'create-and-push' | 'branch-and-mr';
 
 export type PublishGatePayload = Readonly<{
   mode: PublishGateMode; remoteUrl: string; projectPath: string; branchName: string; targetBranch: string; version: string;
-  files: readonly string[]; filesChanged: number; added: number; removed: number; manifestDigest: string;
+  files: readonly string[]; filesChanged: number; added: number; removed: number; manifestDigest: string; repoTreeDigest: string;
   zeroSecretVerified: true; reversibilityNote: string; isDirectMainPush: boolean;
   validationSummary?: Readonly<{ passed: boolean; passedCases: number; totalCases: number }>;
 }>;
@@ -33,9 +33,17 @@ export type ProposePublishInput = Readonly<{
   branchName: string; targetBranch: string; version: string; validationReport?: AdapterValidationReport;
 }>;
 
+export type PublishGitCommandRunner = (
+  args: readonly string[],
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+  timeoutMs?: number
+) => Promise<string>;
+
 export type PublishGitExecRequest = Readonly<{
   repoDir: string; remoteUrl: string; projectPath: string; mode: PublishGateMode;
-  branchName: string; targetBranch: string; version: string; manifestDigest: string; token?: string;
+  branchName: string; targetBranch: string; version: string; manifestDigest: string; repoTreeDigest: string;
+  token?: string; fetchImpl?: typeof fetch; execGitImpl?: PublishGitCommandRunner;
 }>;
 
 export type PublishGitExecResult =
@@ -46,7 +54,8 @@ export type PublishGitExecutor = (req: PublishGitExecRequest) => Promise<Publish
 
 export type ConfirmPublishInput = Readonly<{
   proposalId: string; subject: string; authGeneration: number;
-  confirmedByHuman: string; payloadHash?: string; token?: string; gitExecutor?: PublishGitExecutor;
+  confirmedByHuman: string; payloadHash?: string; token?: string;
+  gitExecutor?: PublishGitExecutor; fetchImpl?: typeof fetch; execGitImpl?: PublishGitCommandRunner;
 }>;
 
 export type CancelPublishInput = Readonly<{ proposalId: string; subject: string }>;
@@ -56,7 +65,7 @@ export type ProposePublishResult =
   | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string; file?: string }> }>;
 
 export type ConfirmPublishResult =
-  | Readonly<{ ok: true; remoteUrl: string; pullUrl: string; version: string; mrUrl?: string; confirmedBy: string; manifestDigest: string }>
+  | Readonly<{ ok: true; remoteUrl: string; pullUrl: string; version: string; mrUrl?: string; confirmedBy: string; manifestDigest: string; repoTreeDigest: string }>
   | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
 
 export type CancelPublishResult =
@@ -65,6 +74,7 @@ export type CancelPublishResult =
 
 export type ControlledPublishGateOptions = Readonly<{
   ttlMs?: number; nowMs?: () => number; defaultGitExecutor?: PublishGitExecutor;
+  fetchImpl?: typeof fetch; execGitImpl?: PublishGitCommandRunner;
 }>;
 
 type StoredPublishProposal = {
@@ -72,6 +82,8 @@ type StoredPublishProposal = {
 };
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const MAX_STORED_PROPOSALS = 100;
+const SHELL_META_RE = /["&|<>^%!]/;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.worknerve']);
 const SECRET_FILE_RE = /^(?:\.env(?:\..+)?|.*\.(?:pem|key|p12|pfx|jks|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519)|credentials\.json|\.netrc|\.npmrc)$/i;
 const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
@@ -85,9 +97,10 @@ const sha256Hex = (text: string): string => `sha256:${createHash('sha256').updat
 const fail = (status: number, code: string, message: string, file?: string) =>
   Object.freeze({ ok: false as const, status, error: Object.freeze({ code, message, ...(file ? { file } : {}) }) });
 
-function validateRemoteUrl(raw: string): string | undefined {
+export function validateRemoteUrl(raw: string): string | undefined {
   const t = raw.trim();
   if (!t || t.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(t)) return 'Invalid remoteUrl';
+  if (SHELL_META_RE.test(t)) return 'Remote URL contains forbidden shell metacharacters';
   if (/^(?:file:|ext::|[a-z0-9+.-]+::)/i.test(t)) return 'Unsafe Git transport protocol';
   if (/[a-z]+:\/\/[^/\s:@]+:[^/\s@]+@/i.test(t)) return 'Embedded credentials in remoteUrl are forbidden';
   if (/^git@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$/.test(t)) return t.includes('..') ? 'Path traversal in remoteUrl' : undefined;
@@ -95,10 +108,19 @@ function validateRemoteUrl(raw: string): string | undefined {
     const u = new URL(t);
     if (!['https:', 'http:', 'ssh:'].includes(u.protocol)) return `Unsupported remoteUrl protocol: ${u.protocol}`;
     if (u.password || (u.protocol !== 'ssh:' && u.username)) return 'Embedded credentials in remoteUrl are forbidden';
+    if (SHELL_META_RE.test(u.href)) return 'Remote URL contains forbidden shell metacharacters';
     return !u.hostname || u.pathname.includes('..') ? 'Invalid remoteUrl host or path' : undefined;
   } catch {
     return 'Malformed remoteUrl';
   }
+}
+
+function normalizeRemoteUrl(raw: string): string {
+  const t = raw.trim();
+  if (/^(?:https?|ssh):\/\//i.test(t)) {
+    return new URL(t).href.replace(/\/+$/, '');
+  }
+  return t.replace(/\/+$/, '');
 }
 
 const isValidRef = (ref: string): boolean => {
@@ -125,7 +147,7 @@ function scanTextForSecrets(text: string, isJson: boolean): string | undefined {
 }
 
 export function scanRepoForSecrets(repoDir: string): Readonly<
-  | { ok: true; files: readonly string[]; totalLines: number; manifestDigest: string }
+  | { ok: true; files: readonly string[]; totalLines: number; manifestDigest: string; repoTreeDigest: string }
   | { ok: false; file: string; reason: string }
 > {
   const root = resolve(repoDir);
@@ -164,12 +186,13 @@ export function scanRepoForSecrets(repoDir: string): Readonly<
 
   const err = walk(root, 0);
   if (err) return Object.freeze({ ok: false as const, file: err.file, reason: err.reason });
-  let manifestDigest = sha256Hex(hashes.join('\n'));
+  const repoTreeDigest = sha256Hex(hashes.join('\n'));
+  let manifestDigest = repoTreeDigest;
   const mf = join(root, 'manifest.json');
   if (existsSync(mf)) {
     try { manifestDigest = sha256Hex(canonicalStableJson(JSON.parse(readFileSync(mf, 'utf8')))); } catch { /* fallback */ }
   }
-  return Object.freeze({ ok: true as const, files: Object.freeze(files), totalLines, manifestDigest });
+  return Object.freeze({ ok: true as const, files: Object.freeze(files), totalLines, manifestDigest, repoTreeDigest });
 }
 
 function execGit(args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv, timeoutMs = 15_000): Promise<string> {
@@ -210,7 +233,7 @@ export function deriveGitLabApiBaseUrl(remoteUrl: string, projectPath: string): 
   return `${u.origin}${subPath}/api/v4`;
 }
 
-function createEphemeralGitEnv(token?: string): Readonly<{ env: NodeJS.ProcessEnv; cleanup: () => void }> {
+export function createEphemeralGitEnv(token?: string): Readonly<{ env: NodeJS.ProcessEnv; cleanup: () => void }> {
   const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
   const clean = token?.trim();
   if (!clean) return Object.freeze({ env: baseEnv, cleanup: () => {} });
@@ -220,7 +243,7 @@ function createEphemeralGitEnv(token?: string): Readonly<{ env: NodeJS.ProcessEn
   writeFileSync(
     script,
     isWin
-      ? '@echo off\r\nsetlocal EnableDelayedExpansion\r\nset "WN_PROMPT=%~1"\r\necho(!WN_PROMPT!| findstr /I "Username" >nul\r\nif not errorlevel 1 (\r\n  echo(oauth2\r\n) else (\r\n  echo(!WN_PUB_TOKEN!\r\n)\r\n'
+      ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "WN_PROMPT=%~1"\r\nsetlocal EnableDelayedExpansion\r\nif not defined WN_PROMPT (\r\n  echo(!WN_PUB_TOKEN!\r\n  exit /b 0\r\n)\r\nset "WN_PROMPT=!WN_PROMPT:"=!"\r\nif /I not "!WN_PROMPT:Username=!"=="!WN_PROMPT!" (\r\n  echo(oauth2\r\n) else (\r\n  echo(!WN_PUB_TOKEN!\r\n)\r\n'
       : '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf "%s\\n" "oauth2" ;; *) printf "%s\\n" "$WN_PUB_TOKEN" ;; esac\n',
     { encoding: 'utf8', mode: 0o700 }
   );
@@ -230,27 +253,158 @@ function createEphemeralGitEnv(token?: string): Readonly<{ env: NodeJS.ProcessEn
   });
 }
 
+async function ensureRemoteRepository(
+  req: PublishGitExecRequest,
+  cleanRemote: string,
+  fetchFn: typeof fetch
+): Promise<Readonly<{ ok: true; created: boolean } | { ok: false; message: string }>> {
+  const token = req.token?.trim();
+  if (!token || !/^https?:\/\//i.test(cleanRemote)) {
+    return Object.freeze({ ok: true as const, created: false });
+  }
+  const u = new URL(cleanRemote);
+  const host = u.hostname.toLowerCase();
+  const isGitHub = host === 'github.com' || host.endsWith('.github.com');
+  const cleanPath = req.projectPath.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  const segments = cleanPath.split('/').filter(Boolean);
+  const repoName = segments[segments.length - 1] ?? cleanPath;
+  const ownerOrNamespace = segments.length > 1 ? segments.slice(0, -1).join('/') : '';
+
+  if (isGitHub) {
+    const apiBase = host === 'github.com' ? 'https://api.github.com' : `${u.origin}/api/v3`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`
+    };
+    const body = JSON.stringify({ name: repoName, private: true });
+    let res = ownerOrNamespace
+      ? await fetchFn(`${apiBase}/orgs/${encodeURIComponent(ownerOrNamespace)}/repos`, {
+          method: 'POST',
+          headers,
+          body,
+          signal: AbortSignal.timeout(10_000)
+        })
+      : await fetchFn(`${apiBase}/user/repos`, {
+          method: 'POST',
+          headers,
+          body,
+          signal: AbortSignal.timeout(10_000)
+        });
+    if (ownerOrNamespace && res.status === 404) {
+      res = await fetchFn(`${apiBase}/user/repos`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(10_000)
+      });
+    }
+    if (res.ok || res.status === 409) {
+      return Object.freeze({ ok: true as const, created: res.ok });
+    }
+    const errText = await res.text().catch(() => '');
+    if (res.status === 422 && /already exists/i.test(errText)) {
+      return Object.freeze({ ok: true as const, created: false });
+    }
+    return Object.freeze({
+      ok: false as const,
+      message: scrubSecretText(`GitHub repository creation failed (${res.status}): ${errText.slice(0, 200)}`)
+    });
+  }
+
+  const apiBase = deriveGitLabApiBaseUrl(cleanRemote, req.projectPath);
+  let resolvedNamespaceId: number | undefined;
+  if (ownerOrNamespace) {
+    try {
+      const nsRes = await fetchFn(`${apiBase}/namespaces?search=${encodeURIComponent(ownerOrNamespace)}`, {
+        method: 'GET',
+        headers: { 'PRIVATE-TOKEN': token },
+        signal: AbortSignal.timeout(10_000)
+      });
+      if (nsRes.ok) {
+        const list = (await nsRes.json().catch(() => undefined)) as Array<{ id?: unknown; full_path?: unknown; path?: unknown }> | undefined;
+        if (Array.isArray(list)) {
+          const targetLower = ownerOrNamespace.toLowerCase();
+          const hit = list.find(
+            item =>
+              typeof item?.id === 'number' &&
+              Number.isSafeInteger(item.id) &&
+              (String(item.full_path ?? '').toLowerCase() === targetLower ||
+                (!ownerOrNamespace.includes('/') && String(item.path ?? '').toLowerCase() === targetLower))
+          );
+          if (hit && typeof hit.id === 'number') {
+            resolvedNamespaceId = hit.id;
+          }
+        }
+      }
+    } catch {
+      /* fallback to namespace_path if namespaces endpoint is unavailable */
+    }
+  }
+  const res = await fetchFn(`${apiBase}/projects`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'PRIVATE-TOKEN': token
+    },
+    body: JSON.stringify({
+      name: repoName,
+      path: repoName,
+      ...(resolvedNamespaceId !== undefined
+        ? { namespace_id: resolvedNamespaceId }
+        : ownerOrNamespace
+          ? { namespace_path: ownerOrNamespace }
+          : {}),
+      visibility: 'private'
+    }),
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (res.ok || res.status === 409) {
+    return Object.freeze({ ok: true as const, created: res.ok });
+  }
+  const errText = await res.text().catch(() => '');
+  if (res.status === 400 && /already been taken|already exists/i.test(errText)) {
+    return Object.freeze({ ok: true as const, created: false });
+  }
+  return Object.freeze({
+    ok: false as const,
+    message: scrubSecretText(`GitLab project creation failed (${res.status}): ${errText.slice(0, 200)}`)
+  });
+}
+
 async function runDefaultGitPublish(req: PublishGitExecRequest): Promise<PublishGitExecResult> {
+  const remoteErr = validateRemoteUrl(req.remoteUrl);
+  if (remoteErr) {
+    return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'invalid-data', message: remoteErr }) });
+  }
   const rescan = scanRepoForSecrets(req.repoDir);
   if (!rescan.ok) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'secret-detected', message: `Pre-push Zero-Secret blocked ${rescan.file}: ${rescan.reason}` }) });
-  if (rescan.manifestDigest !== req.manifestDigest) {
+  if (rescan.repoTreeDigest !== req.repoTreeDigest || rescan.manifestDigest !== req.manifestDigest) {
     return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'toctou-mismatch', message: 'Repository contents changed since publish proposal (TOCTOU guard); please re-propose before pushing' }) });
   }
+  const fetchFn = req.fetchImpl ?? globalThis.fetch;
+  const runGit = req.execGitImpl ?? execGit;
+  const cleanRemote = normalizeRemoteUrl(req.remoteUrl);
   const auth = createEphemeralGitEnv(req.token);
   try {
-    await execGit(existsSync(join(req.repoDir, '.git')) ? ['checkout', '-B', req.branchName] : ['init', '-b', req.branchName], req.repoDir, auth.env);
-    await execGit(['add', '-A'], req.repoDir, auth.env);
-    if ((await execGit(['status', '--porcelain'], req.repoDir, auth.env)).trim()) {
-      await execGit(['-c', 'user.name=WorkNerve Owner', '-c', 'user.email=owner@worknerve.local', 'commit', '-m', `chore(adapter): publish ${req.version}`], req.repoDir, auth.env);
+    if (req.mode === 'create-and-push' && /^https?:\/\//i.test(cleanRemote) && req.token?.trim()) {
+      const ensured = await ensureRemoteRepository(req, cleanRemote, fetchFn);
+      if (!ensured.ok) {
+        return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'remote-create-failed', message: ensured.message }) });
+      }
     }
-    const cleanRemote = req.remoteUrl.replace(/\/+$/, '');
+    await runGit(existsSync(join(req.repoDir, '.git')) ? ['checkout', '-B', req.branchName] : ['init', '-b', req.branchName], req.repoDir, auth.env);
+    await runGit(['add', '-A'], req.repoDir, auth.env);
+    if ((await runGit(['status', '--porcelain'], req.repoDir, auth.env)).trim()) {
+      await runGit(['-c', 'user.name=WorkNerve Owner', '-c', 'user.email=owner@worknerve.local', 'commit', '-m', `chore(adapter): publish ${req.version}`], req.repoDir, auth.env);
+    }
     const pullUrl = cleanRemote.endsWith('.git') ? cleanRemote : `${cleanRemote}.git`;
-    await execGit(['push', pullUrl, `HEAD:refs/heads/${req.branchName}`], req.repoDir, auth.env);
+    await runGit(['push', pullUrl, `HEAD:refs/heads/${req.branchName}`], req.repoDir, auth.env);
 
     let mrUrl: string | undefined;
     if (req.mode === 'branch-and-mr' && /^https?:\/\//i.test(cleanRemote) && req.token?.trim()) {
       const apiBase = deriveGitLabApiBaseUrl(cleanRemote, req.projectPath);
-      const mrRes = await fetch(`${apiBase}/projects/${encodeURIComponent(req.projectPath)}/merge_requests`, {
+      const mrRes = await fetchFn(`${apiBase}/projects/${encodeURIComponent(req.projectPath)}/merge_requests`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'PRIVATE-TOKEN': req.token.trim() },
         body: JSON.stringify({ source_branch: req.branchName, target_branch: req.targetBranch, title: `WorkNerve Adapter ${req.version}` }),
@@ -275,13 +429,34 @@ export function createControlledPublishGate(options: ControlledPublishGateOption
   const defaultExecutor = options.defaultGitExecutor ?? runDefaultGitPublish;
   const proposals = new Map<string, StoredPublishProposal>();
 
+  function pruneProposals(): void {
+    const now = nowMs();
+    for (const [id, rec] of proposals.entries()) {
+      if (now > rec.expiresAtMs) proposals.delete(id);
+    }
+    if (proposals.size > MAX_STORED_PROPOSALS) {
+      for (const [id, rec] of proposals.entries()) {
+        if (proposals.size <= MAX_STORED_PROPOSALS) break;
+        if (rec.consumed) proposals.delete(id);
+      }
+    }
+    if (proposals.size > MAX_STORED_PROPOSALS) {
+      for (const id of proposals.keys()) {
+        if (proposals.size <= MAX_STORED_PROPOSALS) break;
+        proposals.delete(id);
+      }
+    }
+  }
+
   async function proposePublish(input: ProposePublishInput): Promise<ProposePublishResult> {
+    pruneProposals();
     const subject = input.subject?.trim() ?? '';
     if (!subject || FORBIDDEN_APPROVER_RE.test(subject)) return fail(403, 'forbidden', 'Authenticated local human subject is required');
     if (!Number.isSafeInteger(input.authGeneration) || input.authGeneration < 0) return fail(400, 'invalid-data', 'Valid authGeneration is required');
     if (input.mode !== 'create-and-push' && input.mode !== 'branch-and-mr') return fail(400, 'invalid-data', 'mode must be "create-and-push" or "branch-and-mr"');
     const remoteErr = validateRemoteUrl(input.remoteUrl ?? '');
     if (remoteErr) return fail(400, 'invalid-data', remoteErr);
+    const normalizedRemote = normalizeRemoteUrl(input.remoteUrl);
     const projectPath = (input.projectPath ?? '').trim();
     if (!SAFE_PATH_RE.test(projectPath) || projectPath.includes('..')) return fail(400, 'invalid-data', 'Invalid projectPath');
     if (!isValidRef(input.branchName ?? '') || !isValidRef(input.targetBranch ?? '')) return fail(400, 'invalid-data', 'Invalid branchName or targetBranch');
@@ -301,9 +476,10 @@ export function createControlledPublishGate(options: ControlledPublishGateOption
       : '将直接推送到远端仓库目标分支；推送后远端历史不可自动撤销';
 
     const payload: PublishGatePayload = Object.freeze({
-      mode: input.mode, remoteUrl: input.remoteUrl.trim(), projectPath, branchName, targetBranch, version,
+      mode: input.mode, remoteUrl: normalizedRemote, projectPath, branchName, targetBranch, version,
       files: scan.files, filesChanged: diff.filesChanged, added: diff.added, removed: diff.removed,
-      manifestDigest: scan.manifestDigest, zeroSecretVerified: true as const, reversibilityNote, isDirectMainPush,
+      manifestDigest: scan.manifestDigest, repoTreeDigest: scan.repoTreeDigest,
+      zeroSecretVerified: true as const, reversibilityNote, isDirectMainPush,
       ...(input.validationReport
         ? { validationSummary: Object.freeze({ passed: input.validationReport.passed, passedCases: input.validationReport.passedCases, totalCases: input.validationReport.totalCases }) }
         : {})
@@ -323,10 +499,12 @@ export function createControlledPublishGate(options: ControlledPublishGateOption
     });
 
     proposals.set(proposalId, { proposal, repoDir: resolve(input.repoDir), expiresAtMs, consumed: false });
+    pruneProposals();
     return Object.freeze({ ok: true as const, proposal });
   }
 
   function cancelPublish(input: CancelPublishInput): CancelPublishResult {
+    pruneProposals();
     const proposalId = input.proposalId?.trim() ?? '';
     const record = proposals.get(proposalId);
     if (!record) return fail(404, 'not-found', 'Publish proposal not found');
@@ -341,10 +519,17 @@ export function createControlledPublishGate(options: ControlledPublishGateOption
   async function confirmPublish(input: ConfirmPublishInput): Promise<ConfirmPublishResult> {
     const proposalId = input.proposalId?.trim() ?? '';
     const record = proposals.get(proposalId);
-    if (!record) return fail(404, 'not-found', 'Publish proposal not found');
-    if (record.consumed) return fail(409, 'replay-rejected', 'Publish proposal is single-use and already consumed');
+    if (!record) {
+      pruneProposals();
+      return fail(404, 'not-found', 'Publish proposal not found');
+    }
+    if (record.consumed) {
+      pruneProposals();
+      return fail(409, 'replay-rejected', 'Publish proposal is single-use and already consumed');
+    }
     if (nowMs() > record.expiresAtMs) {
       proposals.delete(proposalId);
+      pruneProposals();
       return fail(410, 'expired', 'Publish proposal has expired (5-minute TTL)');
     }
     const subject = input.subject?.trim() ?? '';
@@ -360,18 +545,37 @@ export function createControlledPublishGate(options: ControlledPublishGateOption
       return fail(409, 'integrity-error', 'Submitted payloadHash does not match staged publish proposal');
     }
 
-    record.consumed = true;
     const p = record.proposal.payload;
+    const precheck = scanRepoForSecrets(record.repoDir);
+    if (!precheck.ok) {
+      record.consumed = true;
+      pruneProposals();
+      return fail(422, 'secret-detected', `Pre-push Zero-Secret blocked ${precheck.file}: ${precheck.reason}`);
+    }
+    if (precheck.repoTreeDigest !== p.repoTreeDigest || precheck.manifestDigest !== p.manifestDigest) {
+      record.consumed = true;
+      pruneProposals();
+      return fail(409, 'toctou-mismatch', 'Repository contents changed since publish proposal (TOCTOU guard); please re-propose before pushing');
+    }
+
+    record.consumed = true;
+    pruneProposals();
+    const effectiveFetch = input.fetchImpl ?? options.fetchImpl;
+    const effectiveExecGit = input.execGitImpl ?? options.execGitImpl;
     const execRes = await (input.gitExecutor ?? defaultExecutor)({
       repoDir: record.repoDir, remoteUrl: p.remoteUrl, projectPath: p.projectPath, mode: p.mode,
-      branchName: p.branchName, targetBranch: p.targetBranch, version: p.version, manifestDigest: p.manifestDigest,
-      ...(input.token ? { token: input.token } : {})
+      branchName: p.branchName, targetBranch: p.targetBranch, version: p.version,
+      manifestDigest: p.manifestDigest, repoTreeDigest: p.repoTreeDigest,
+      ...(input.token ? { token: input.token } : {}),
+      ...(effectiveFetch ? { fetchImpl: effectiveFetch } : {}),
+      ...(effectiveExecGit ? { execGitImpl: effectiveExecGit } : {})
     });
     if (!execRes.ok) return fail(execRes.error.code === 'toctou-mismatch' ? 409 : 500, execRes.error.code, scrubSecretText(execRes.error.message));
 
     return Object.freeze({
       ok: true as const, remoteUrl: execRes.remoteUrl, pullUrl: execRes.pullUrl, version: execRes.version,
-      ...(execRes.mrUrl ? { mrUrl: execRes.mrUrl } : {}), confirmedBy: approver, manifestDigest: p.manifestDigest
+      ...(execRes.mrUrl ? { mrUrl: execRes.mrUrl } : {}), confirmedBy: approver,
+      manifestDigest: p.manifestDigest, repoTreeDigest: p.repoTreeDigest
     });
   }
 

@@ -1325,10 +1325,13 @@ export const floatStyles = `
   .wn .wn-stageb-input { flex: 1 1 160px }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wn :is([data-layer-preview], .wn-omni-reply, .wn-omni-drop, .wn-adapter-pop, .wn-space-drawer) {
+  .wn :is([data-layer-preview], .wn-omni-reply, .wn-omni-drop) {
     animation: none;
   }
-  .wn :is(.wn-head .wn-ask-capsule, .wn-ask-icon, .wn-ask-send, .wn-ask-hint-chip, .wn-adapter-trigger svg, .wn-stageb-ready-summary > summary::before, .wn-sd-cap-fold > summary::after, .wn-sd-tech > summary::after, .wn-sd-registry-details > summary::before) {
+  .wn :is(.wn-adapter-pop, .wn-space-drawer) {
+    animation: wn-reduced-fade 140ms ease-out both;
+  }
+  .wn :is(.wn-floating-bar, .wn-head .wn-ask-capsule, .wn-ask-icon, .wn-ask-send, .wn-ask-hint-chip, .wn-adapter-trigger svg, .wn-stageb-ready-summary > summary::before, .wn-sd-cap-fold > summary::after, .wn-sd-tech > summary::after, .wn-sd-registry-details > summary::before) {
     transition: none;
   }
 }
@@ -1338,12 +1341,51 @@ export const floatStyles = `
 .wn:has(.wn-copilot-split) .wn-plane { min-height: 240px }
 .wn .wn-floating-bar {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 11;
-  width: min(520px, calc(100% - 260px)); height: 44px; min-width: 240px;
+  width: min(520px, calc(100% - 48px)); height: 44px; min-width: min(240px, calc(100% - 32px));
   display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px;
   border-radius: 13px; border: 1px solid rgba(15,23,42,.12);
   background: rgba(255,255,255,.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 8px 28px rgba(15,23,42,.10), 0 1px 3px rgba(15,23,42,.06);
   color: var(--text); pointer-events: auto; cursor: default;
+  transition: left 140ms ease, width 140ms ease;
+}
+/* Clear .wn-minimap (right: 68px..234px) and right-side drawers (.wn-inspector 410px, [data-space-drawer] 460px) across 960px–1440px+ */
+.wn:has(.wn-minimap) .wn-floating-bar {
+  width: min(520px, calc(100% - 496px));
+}
+.wn:has(.wn-inspector) .wn-floating-bar {
+  left: calc((100% - 410px) / 2);
+  width: min(460px, calc(100% - 410px - 48px));
+}
+.wn:has(.wn-inspector):has(.wn-minimap) .wn-floating-bar {
+  left: calc((100% - 600px) / 2);
+  width: min(460px, calc(100% - 600px - 32px));
+}
+.wn:has([data-space-drawer]) .wn-floating-bar {
+  left: calc((100% - 460px) / 2);
+  width: min(460px, calc(100% - 460px - 48px));
+}
+.wn:has([data-space-drawer]):has(.wn-minimap) .wn-floating-bar {
+  left: calc((100% - 654px) / 2);
+  width: min(460px, calc(100% - 654px - 32px));
+}
+@container (min-width: 960px) {
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index) .wn-floating-bar {
+    left: calc((100% + clamp(288px, 22.3%, 382px)) / 2);
+    width: min(520px, calc(100% - clamp(288px, 22.3%, 382px) - 48px));
+  }
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index):has(.wn-minimap) .wn-floating-bar {
+    left: calc((100% - 248px + clamp(288px, 22.3%, 382px)) / 2);
+    width: min(520px, calc(100% - clamp(288px, 22.3%, 382px) - 248px - 32px));
+  }
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index):has(.wn-inspector) .wn-floating-bar {
+    left: calc((100% - 410px + clamp(288px, 22.3%, 382px)) / 2);
+    width: min(460px, calc(100% - 410px - clamp(288px, 22.3%, 382px) - 32px));
+  }
+  .wn[data-timeline="records"]:has(.wn-content > .wn-index):has([data-space-drawer]) .wn-floating-bar {
+    left: calc((100% - 460px + clamp(288px, 22.3%, 382px)) / 2);
+    width: min(460px, calc(100% - 460px - clamp(288px, 22.3%, 382px) - 32px));
+  }
 }
 .wn[data-theme=dark] .wn-floating-bar {
   border-color: rgba(255,255,255,.13); background: rgba(22,27,34,.78);
@@ -1418,6 +1460,7 @@ export const floatStyles = `
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px;
   border-radius: 7px; font-size: 12.5px; color: var(--text); justify-content: flex-start;
 }
+.wn .wn-fb-match:is(.is-active, [aria-selected=true]) { background: var(--accent-bg); color: var(--accent) }
 .wn .wn-fb-match-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .wn .wn-fb-match-kind { flex: none; font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--wash); color: var(--muted) }
 
@@ -1428,6 +1471,7 @@ export const floatStyles = `
   color: var(--text); z-index: 16; user-select: text;
 }
 .wn:has(.wn-inspector) .wn-copilot-split { margin-right: 410px }
+.wn:has([data-space-drawer]) .wn-copilot-split { margin-right: min(460px, 92vw) }
 .wn .wn-copilot-handle {
   flex: none; height: 6px; cursor: ns-resize; display: flex; align-items: center; justify-content: center;
   background: transparent; touch-action: none;
@@ -1471,8 +1515,17 @@ export const floatStyles = `
 .wn .wn-proposal-done.ok { color: var(--accent) }
 
 @container (max-width: 780px) {
-  .wn .wn-floating-bar { width: calc(100% - 24px); max-width: calc(100% - 24px) }
-  .wn:has(.wn-inspector) .wn-copilot-split { margin-right: 0 }
+  .wn .wn-floating-bar,
+  .wn:has(.wn-minimap) .wn-floating-bar,
+  .wn:has(.wn-inspector) .wn-floating-bar,
+  .wn:has(.wn-inspector):has(.wn-minimap) .wn-floating-bar,
+  .wn:has([data-space-drawer]) .wn-floating-bar,
+  .wn:has([data-space-drawer]):has(.wn-minimap) .wn-floating-bar {
+    left: 50%; width: calc(100% - 24px); max-width: calc(100% - 24px);
+  }
+  .wn:has(.wn-floating-bar) .wn-minimap { bottom: 68px }
+  .wn:has(.wn-inspector) .wn-copilot-split,
+  .wn:has([data-space-drawer]) .wn-copilot-split { margin-right: 0 }
 }
 
 /* Wave 2 · MECE 4-State Epistemic Visual Grammar (WCAG 1.4.1), Offline Notice & External Deep Links */

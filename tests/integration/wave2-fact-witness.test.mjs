@@ -167,6 +167,16 @@ test('Wave 2 (a): fact_log DDL has space_id default s_root, STRICT schema, monot
   assert.equal(f1.value.payloadDigest, expectedSha);
 
   nowMs += 5_000;
+  foundation.grantSpaceAdapterAcl({
+    spaceId: 's_root',
+    sourceInstanceId: 'portal-main',
+    grantedByHuman: 'owner:alice'
+  });
+  foundation.grantSpaceAdapterAcl({
+    spaceId: 'space:payments',
+    sourceInstanceId: 'portal-main',
+    grantedByHuman: 'owner:alice'
+  });
   const f2 = foundation.appendWitnessFact('alice', grant.accessEpoch, grant.generation, {
     spaceId: 'space:payments',
     principalKind: 'adapter',
@@ -274,6 +284,16 @@ test('Wave 2 (b): source_watermarks Fold/View clock invariance — evalTimeMs sh
     entityKey: 'portal-main',
     payload: { observedMs: tFuture },
     committedAt: '2026-12-29T10:05:00Z'
+  });
+  foundation.grantSpaceAdapterAcl({
+    spaceId: 's_root',
+    sourceInstanceId: 'portal-main',
+    grantedByHuman: 'owner:alice'
+  });
+  foundation.grantSpaceAdapterAcl({
+    spaceId: 'space:payments',
+    sourceInstanceId: 'portal-main',
+    grantedByHuman: 'owner:alice'
   });
   const f3 = foundation.appendWitnessFact('alice', grant.accessEpoch, grant.generation, {
     spaceId: 'space:payments',

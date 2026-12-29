@@ -19,7 +19,7 @@ const reviewedImplementations = new Set(['ad61558ebb217b189b70d30276570aad39b2b4
 const reviewedEngineeringBlob = '77665d8cbcff3a733f426901768302a51e80c04c';
 
 function git(...args) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
 }
 
 test('the M1 handover carries every J05 evidence field', () => {

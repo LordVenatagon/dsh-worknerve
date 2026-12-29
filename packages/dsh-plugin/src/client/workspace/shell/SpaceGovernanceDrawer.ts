@@ -9,6 +9,7 @@ import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
 import { clearRowGroupCache } from '../layers/layerRenderer.ts';
 import { clearSceneStorage } from '../session/scene.ts';
+import { deriveEpistemicAssessment, renderEpistemicBadge } from './epistemicBadge.ts';
 import { icon } from './ui.ts';
 import {
   evaluateHonestSourceState,
@@ -388,15 +389,10 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       list.length > 0 && h('div', { className: 'wn-sd-cap-block' },
         h('div', { className: 'wn-ap-row between' },
           h('strong', { style: { fontSize: '13px' } }, msg('候选连接审批')),
-          h('input', {
-            type: 'text',
-            value: state.approver,
-            'aria-label': msg('审批人'),
-            placeholder: msg('审批人'),
-            'data-studio-approver': '',
-            style: { maxWidth: '120px', flex: '0 1 120px' },
-            onChange: (e: any) => state.setApprover(e.target.value)
-          })),
+          h('span', {
+            className: 'wn-sd-badge',
+            'data-studio-approver-readonly': ''
+          }, tr('确认人：本机已认证主体', 'Confirmed by: Authenticated local owner'))),
         list.map(cand => {
           const previewData = state.previewMap[cand.manifestPath];
           return h('div', { key: cand.manifestPath, className: 'wn-ap-cand', 'data-candidate-pkg': cand.packageId },
@@ -785,7 +781,11 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                                 }, msg('证书未受信任'))
                               : h('span', { className: 'wn-ap-state-text warn' }, msg('不可达'))
                           ),
-                          evaluation.kind === 'stale' && h('span', { className: 'wn-ap-state-text warn' }, tr('待刷新核验 · 保留历史', 'Needs refresh · history kept')),
+                          evaluation.kind === 'stale' && renderEpistemicBadge(
+                            h,
+                            deriveEpistemicAssessment(null, { itemStale: true }),
+                            { surface: 'drawer', compact: true }
+                          ),
                           evaluation.kind === 'healthy' && h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常')),
                           !isPublic && evaluation.kind === 'unreachable' && h('button', {
                             type: 'button',
@@ -857,7 +857,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 : msg('我的个人图层')),
               h('span', { className: 'wn-sd-badge' }, msg('仅本机生效'))),
             state.personalLayers.length === 0
-              ? h('small', { className: 'wn-ap-muted' }, msg('暂无个人图层。可在顶部提问栏直接输入如「建一个受阻任务图层」按需生成。'))
+              ? h('small', { className: 'wn-ap-muted' }, tr('暂无个人图层。可在底部输入框直接输入如「建一个受阻任务图层」按需生成。', 'No personal layers yet. Type e.g. "create a blocked tasks layer" in the bottom input bar to generate one.'))
               : h('div', { className: 'wn-sd-personal-layers' },
                   state.personalLayers.map(layer =>
                     h('div', {

@@ -24,6 +24,11 @@ import {
 } from './adapter-packager.ts';
 import { detectLocalBrowserExecutable } from './enterprise-runtime/auth-b-login.ts';
 import {
+  cancelAllLiveQrSessions,
+  cancelLiveQrSession,
+  cancelLiveQrSessionsForSubject,
+  captureLoginQrCode,
+  executeHeadlessFormLogin,
   exploreTargetWithCdp,
   summarizeWorkshopPortalProbe
 } from './workshop-plugin/cdp-explorer.ts';
@@ -67,6 +72,16 @@ export type WorkshopCdpExplorerApi = Readonly<{
   detectLocalBrowserExecutable: typeof detectLocalBrowserExecutable;
   exploreTargetWithCdp: typeof exploreTargetWithCdp;
   summarizeWorkshopPortalProbe: typeof summarizeWorkshopPortalProbe;
+  executeHeadlessFormLogin: typeof executeHeadlessFormLogin;
+  captureLoginQrCode: typeof captureLoginQrCode;
+}>;
+
+export type WorkshopHeadlessAuthBridge = Readonly<{
+  executeHeadlessFormLogin: typeof executeHeadlessFormLogin;
+  captureLoginQrCode: typeof captureLoginQrCode;
+  cancelQrSession: typeof cancelLiveQrSession;
+  cancelQrSessionsForSubject: typeof cancelLiveQrSessionsForSubject;
+  cancelAllQrSessions: typeof cancelAllLiveQrSessions;
 }>;
 
 export type WorkshopPackagerApi = Readonly<{
@@ -106,6 +121,7 @@ export type WorkshopExtension = Readonly<{
   cliScriptPath?: string;
   toolNames: readonly string[];
   cdpExplorer: WorkshopCdpExplorerApi;
+  headlessAuthBridge: WorkshopHeadlessAuthBridge;
   packager: WorkshopPackagerApi;
   l2HotLoader: WorkshopL2HotLoaderApi;
   workspaceScope: WorkshopWorkspaceScopeApi;
@@ -143,7 +159,17 @@ export type {
 const workshopCdpExplorerApi: WorkshopCdpExplorerApi = Object.freeze({
   detectLocalBrowserExecutable,
   exploreTargetWithCdp,
-  summarizeWorkshopPortalProbe
+  summarizeWorkshopPortalProbe,
+  executeHeadlessFormLogin,
+  captureLoginQrCode
+});
+
+const workshopHeadlessAuthBridge: WorkshopHeadlessAuthBridge = Object.freeze({
+  executeHeadlessFormLogin,
+  captureLoginQrCode,
+  cancelQrSession: cancelLiveQrSession,
+  cancelQrSessionsForSubject: cancelLiveQrSessionsForSubject,
+  cancelAllQrSessions: cancelAllLiveQrSessions
 });
 
 const workshopPackagerApi: WorkshopPackagerApi = Object.freeze({
@@ -202,6 +228,7 @@ export function createWorkshopExtension(explicitPackageRootDir?: string): Worksh
     ...(existsSync(cliScriptPath) ? { cliScriptPath } : {}),
     toolNames: WORKSHOP_TOOL_NAMES,
     cdpExplorer: workshopCdpExplorerApi,
+    headlessAuthBridge: workshopHeadlessAuthBridge,
     packager: workshopPackagerApi,
     l2HotLoader: workshopL2HotLoaderApi,
     workspaceScope: workshopWorkspaceScopeApi,

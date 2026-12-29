@@ -462,12 +462,13 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     assert.deepEqual(
       workshopToolKeys,
       [...WORKSHOP_TOOL_NAMES].sort(),
-      'Trusted Adapter Workshop workspace must receive all 11 worknerve_workshop_* tools'
+      'Trusted Adapter Workshop workspace must receive all 12 worknerve_workshop_* tools'
     );
-    assert.equal(workshopToolKeys.length, 11);
+    assert.equal(workshopToolKeys.length, WORKSHOP_TOOL_NAMES.length);
     assert.equal(workshopToolKeys.includes('worknerve_workshop_workflow'), true);
     assert.equal(workshopToolKeys.includes('worknerve_workshop_probe_source'), true);
     assert.equal(workshopToolKeys.includes('worknerve_workshop_request_probe_credential'), true);
+    assert.equal(workshopToolKeys.includes('worknerve_workshop_publish'), true);
 
     // Fail-closed runtime guard: executing workshop tools (including the 2 new probe/credential tools)
     // with any untrusted exec agent (ordinary repo or untrusted candidate) MUST fail closed

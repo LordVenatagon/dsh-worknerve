@@ -281,7 +281,7 @@ function atHandShelf(ui: UI, items: ReturnType<typeof shelfItems>, spotted?: Ret
   return h('div', { className: 'wn-at-hand', 'aria-label': en ? 'At-hand references' : '手边依据' },
     h('div', { className: 'wn-at-hand-head' },
       h('span', null, en ? 'At hand' : '就在手边'),
-      h('small', null, en ? 'Ctrl K to search inside' : 'Ctrl K 搜文档段落')),
+      h('small', null, en ? 'Search inside docs' : '搜文档段落')),
     news && whisper && h('button', { type: 'button', className: 'wn-at-hand-whisper', 'data-at-hand-whisper': news.target.id,
       'data-tip': news.reason, onClick: () => open(news.target) },
       h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true }), h('span', null, whisper)),

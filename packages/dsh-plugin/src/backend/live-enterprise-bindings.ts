@@ -259,16 +259,39 @@ function collectTextFromEvent(ev: any): string {
   return chunks.join('\n');
 }
 
+type BindingUnbindProposalPayload = Readonly<{
+  action: 'propose_unbind';
+  sessionId: string;
+  workspaceId?: string;
+  target?: BusinessTarget;
+  reason?: string;
+}>;
+
+type BindingRebindProposalPayload = Readonly<{
+  action: 'propose_rebind';
+  sessionId: string;
+  workspaceId: string;
+  target: BusinessTarget;
+  reason?: string;
+}>;
+
+type PendingProposalPayload =
+  | SubmitBusinessFeedbackInput
+  | BindingUnbindProposalPayload
+  | BindingRebindProposalPayload;
+
+type LiveBindingsBridgeEvent = 'proposal-created' | 'proposal-resolved' | 'session-transcript';
+
 export function createLiveEnterpriseBindings(
   ctx: any,
   _legacyRuntime: WorkspaceRuntime | undefined,
   enterprise: EnterpriseWorkbenchBridge,
   changed: () => void,
-  onProposalEvent?: (event: 'proposal-created' | 'proposal-resolved', payload: object) => void
+  onProposalEvent?: (event: LiveBindingsBridgeEvent, payload: object) => void
 ) {
   const tickets = new Map<string, Proposal>();
   const pendingAutoBinds = new Map<string, PendingBindEntry>();
-  const pendingProposals = new Map<string, ProposalEnvelope<SubmitBusinessFeedbackInput>>();
+  const pendingProposals = new Map<string, ProposalEnvelope<PendingProposalPayload>>();
   const activeTurnBySession = new Map<
     string,
     { turn: number; start: number; at: string; end: (outcome: Exclude<NativeOutcome, 'running'>, observation?: 'observed' | 'unknown') => void }
@@ -326,7 +349,38 @@ export function createLiveEnterpriseBindings(
     return proposal;
   }
 
-  function listPendingProposals(): readonly ProposalEnvelope<SubmitBusinessFeedbackInput>[] {
+  async function createBindingProposal<TPayload extends BindingUnbindProposalPayload | BindingRebindProposalPayload>(
+    payload: TPayload,
+    summary: string,
+    sessionId?: string
+  ): Promise<ProposalEnvelope<TPayload>> {
+    pruneExpiredProposals();
+    if (pendingProposals.size >= 128) {
+      const oldestKey = pendingProposals.keys().next().value;
+      if (oldestKey) pendingProposals.delete(oldestKey);
+    }
+    const subject = enterprise.getSubject();
+    const authGeneration = enterprise.getAuthGeneration(subject);
+    const sanitizedSummary = scrubSecretText(summary).trim();
+    const payloadHash = await sha256Digest(canonicalStableJson(payload));
+    const proposal: ProposalEnvelope<TPayload> = Object.freeze({
+      proposalId: `prop-${globalThis.crypto.randomUUID()}`,
+      kind: 'approval-request',
+      subject,
+      spaceId: 's_root',
+      authGeneration,
+      ...(sessionId ? { sessionId } : {}),
+      expiresAt: new Date(Date.now() + PROPOSAL_TTL_MS).toISOString(),
+      summary: sanitizedSummary,
+      payloadHash,
+      payload
+    });
+    pendingProposals.set(proposal.proposalId, proposal);
+    onProposalEvent?.('proposal-created', proposal);
+    return proposal;
+  }
+
+  function listPendingProposals(): readonly ProposalEnvelope<PendingProposalPayload>[] {
     if (stopped || !enterprise.isAuthorized()) return Object.freeze([]);
     pruneExpiredProposals();
     const subject = enterprise.getSubject();
@@ -368,7 +422,50 @@ export function createLiveEnterpriseBindings(
       return Object.freeze({ ok: false as const, status: 409 as const, reason: 'payload-hash-mismatch' });
     }
     pendingProposals.delete(proposalId);
-    const res = enterprise.submitFeedback(proposal.payload, subject);
+
+    const payloadAny = proposal.payload as Record<string, unknown>;
+    if (payloadAny.action === 'propose_unbind') {
+      const p = proposal.payload as BindingUnbindProposalPayload;
+      const outcome = detachSession(p.workspaceId, p.sessionId, p.target);
+      onProposalEvent?.('proposal-resolved', { proposalId, status: 'confirmed', action: 'propose_unbind', subject });
+      return Object.freeze({
+        ok: true as const,
+        status: 200 as const,
+        proposalId,
+        resolution: 'confirmed' as const,
+        action: 'propose_unbind' as const,
+        ...outcome
+      });
+    }
+
+    if (payloadAny.action === 'propose_rebind') {
+      const p = proposal.payload as BindingRebindProposalPayload;
+      const outcome = await directQuickBindWithStatus(p.workspaceId, p.sessionId, p.target);
+      if (!outcome.ok) {
+        onProposalEvent?.('proposal-resolved', { proposalId, status: 'rejected', action: 'propose_rebind', reason: outcome.reason, subject });
+        return Object.freeze({
+          ok: false as const,
+          status: outcome.reason === 'anti-rebind-locked' ? (409 as const) : (400 as const),
+          reason: outcome.reason
+        });
+      }
+      onProposalEvent?.('proposal-resolved', { proposalId, status: 'confirmed', action: 'propose_rebind', subject });
+      return Object.freeze({
+        ok: true as const,
+        status: 200 as const,
+        proposalId,
+        resolution: 'confirmed' as const,
+        action: 'propose_rebind' as const,
+        sessionId: p.sessionId,
+        workspaceId: p.workspaceId,
+        target: p.target
+      });
+    }
+
+    const res = enterprise.submitFeedback(
+      { ...(proposal.payload as SubmitBusinessFeedbackInput), principalKind: 'human' as const },
+      subject
+    );
     onProposalEvent?.('proposal-resolved', { proposalId, status: 'confirmed', subject });
     if (!res.ok) {
       return Object.freeze({
@@ -1082,6 +1179,17 @@ export function createLiveEnterpriseBindings(
           observeSessionHostArtifacts(sessionId);
           changed();
         }
+        if (
+          enterprise.isAuthorized() &&
+          (event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'turn/end')
+        ) {
+          onProposalEvent?.('session-transcript', {
+            sessionId,
+            eventType: event.type,
+            ...(Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
+            at: new Date().toISOString()
+          });
+        }
       } catch { /* isolate live activity tracking */ }
     });
     const offAgentCreated = ctx.on('agent/created', ({ agent }: any) => {
@@ -1103,17 +1211,19 @@ export function createLiveEnterpriseBindings(
         name: CONTEXT_TOOL_NAME,
         host: 'independent',
         description:
-          '查询当前 DSH 会话已绑定的 WorkNerve 业务事实、全局业务全景 (portfolio)、跨平台关系图遍历 (traverse)、字段级来源与证据 (evidence)、4态能力与健康报告 (capabilities)，或提交纠偏/个人偏好反馈 (feedback)。返回纯事实数据。',
+          '查询当前 DSH 会话已绑定的 WorkNerve 业务事实、全局业务全景 (portfolio)、跨平台关系图遍历 (traverse)、字段级来源与证据 (evidence)、4态能力与健康报告 (capabilities)，或发起待人工确认的反馈/解绑/改绑提案 (feedback, propose_unbind, propose_rebind)。返回纯事实数据，绝不绕过人工确认直接写库。',
         parameters: {
           type: 'object',
           properties: {
             action: {
               type: 'string',
-              enum: ['summary', 'portfolio', 'traverse', 'evidence', 'capabilities', 'feedback', 'propose_feedback'],
-              description: '默认 summary：返回当前绑定目标或全局全景摘要；portfolio=全局只读全景；traverse=图谱遍历；evidence=字段溯源；capabilities=4态能力报告；feedback/propose_feedback=生成待人工确认的偏好或纠偏提案（不直接落库）'
+              enum: ['summary', 'portfolio', 'traverse', 'evidence', 'capabilities', 'feedback', 'propose_feedback', 'propose_unbind', 'propose_rebind'],
+              description: '默认 summary：返回当前绑定目标或全局全景摘要；portfolio=全局只读全景；traverse=图谱遍历；evidence=字段溯源；capabilities=4态能力报告；feedback/propose_feedback=生成待人工确认的偏好或纠偏提案；propose_unbind=生成待人工确认的会话解绑提案；propose_rebind=生成待人工确认的会话改绑提案（均不直接修改状态）'
             },
             requirementId: { type: 'string', description: '兼容参数：指定需求 ID（等同于 targetId）' },
-            targetId: { type: 'string', description: '可选：目标实体 ID（需求、任务、独立待办、代码提交或构建记录）；省略时使用当前会话绑定主目标' },
+            targetId: { type: 'string', description: '可选：目标实体 ID（需求、任务、独立待办、代码提交或构建记录）；省略时使用当前会话绑定主目标或建议目标' },
+            workspaceId: { type: 'string', description: '可选：显式指定 DSH 工作区 ID（propose_unbind/propose_rebind 默认自动从当前会话推断）' },
+            reason: { type: 'string', description: 'propose_unbind/propose_rebind 时的简短说明' },
             maxDepth: { type: 'number', description: 'action="traverse" 的最大遍历跳数 (1-4)' },
             maxEntities: { type: 'number', description: 'action="traverse" 的最大返回实体数 (1-50)' },
             field: { type: 'string', description: 'action="evidence" 时指定要溯源的单个字段名' },
@@ -1203,6 +1313,110 @@ export function createLiveEnterpriseBindings(
               proposalId: proposal.proposalId,
               summary: proposal.summary,
               expiresAt: proposal.expiresAt,
+              proposal
+            });
+          }
+
+          if (action === 'propose_unbind' || action === 'propose_rebind') {
+            if (!sessionId || !validId(sessionId)) {
+              return JSON.stringify({ ok: false, error: `sessionId is required for action="${action}"` });
+            }
+            const snapshot = currentSnapshot();
+            if (!snapshot) return JSON.stringify({ ok: false, error: '当前企业工作区暂无已授权数据。' });
+            const explicitTargetId =
+              (typeof rec.targetId === 'string' && rec.targetId.trim()) ||
+              (typeof rec.requirementId === 'string' && rec.requirementId.trim()) ||
+              '';
+            const reasonText =
+              (typeof rec.reason === 'string' && rec.reason.trim()) ||
+              (typeof rec.feedbackSummary === 'string' && rec.feedbackSummary.trim()) ||
+              undefined;
+            const resolveTargetById = (id: string): { target: BusinessTarget; title: string } | undefined => {
+              const reqHit = snapshot.requirements.find(r => r.id === id);
+              if (reqHit) return { target: { kind: 'requirement', id: reqHit.id, requirementId: reqHit.id }, title: reqHit.title };
+              for (const req of snapshot.requirements) {
+                for (const phase of req.phases) {
+                  if (phase.id === id) return { target: { kind: 'phase', id: phase.id, requirementId: req.id }, title: phase.title };
+                  const taskHit = phase.tasks.find(t => t.id === id);
+                  if (taskHit) return { target: { kind: 'task', id: taskHit.id, requirementId: req.id }, title: taskHit.title };
+                }
+              }
+              const stHit = (snapshot.standaloneTasks ?? []).find(t => t.id === id);
+              if (stHit) return { target: { kind: 'task', id: stHit.id, requirementId: stHit.id }, title: stHit.title };
+              return undefined;
+            };
+            const existingRec = findSessionRecordBySessionId(getSubjectBindings(), sessionId);
+            const matchedWs = ctx.workspaceRegistry?.list?.().find((w: any) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sessionId));
+            const resolvedWsId =
+              (typeof rec.workspaceId === 'string' && validId(rec.workspaceId) ? rec.workspaceId : undefined) ||
+              (existingRec?.workspaceId && validId(existingRec.workspaceId) ? existingRec.workspaceId : undefined) ||
+              (matchedWs?.id && validId(String(matchedWs.id)) ? String(matchedWs.id) : undefined);
+
+            if (action === 'propose_unbind') {
+              let targetObj: { target: BusinessTarget; title: string } | undefined;
+              if (explicitTargetId) {
+                targetObj = resolveTargetById(explicitTargetId);
+                if (!targetObj) {
+                  return JSON.stringify({ ok: false, error: `未找到已授权业务目标 ${explicitTargetId}` });
+                }
+              }
+              const payload: BindingUnbindProposalPayload = Object.freeze({
+                action: 'propose_unbind',
+                sessionId,
+                ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
+                ...(targetObj ? { target: Object.freeze(targetObj.target) } : {}),
+                ...(reasonText ? { reason: scrubSecretText(reasonText) } : {})
+              });
+              const summary = targetObj
+                ? `解绑当前会话与「${targetObj.title}」(${targetObj.target.id}) 的绑定${reasonText ? `（${reasonText}）` : ''}`
+                : `解绑当前会话的全部业务绑定${reasonText ? `（${reasonText}）` : ''}`;
+              const proposal = await createBindingProposal(payload, summary, sessionId);
+              return JSON.stringify({
+                ok: true,
+                pendingHumanConfirmation: true,
+                action: 'propose_unbind',
+                proposalId: proposal.proposalId,
+                summary: proposal.summary,
+                expiresAt: proposal.expiresAt,
+                proposal
+              });
+            }
+
+            // action === 'propose_rebind'
+            let targetObj = explicitTargetId ? resolveTargetById(explicitTargetId) : undefined;
+            if (explicitTargetId && !targetObj) {
+              return JSON.stringify({ ok: false, error: `未找到已授权业务目标 ${explicitTargetId}` });
+            }
+            if (!targetObj) {
+              const brief = getSessionBrief(sessionId) as any;
+              const fallbackCandidate = brief?.branchDrift?.matchedTarget ?? brief?.suggestions?.[0];
+              if (fallbackCandidate && typeof fallbackCandidate.id === 'string') {
+                targetObj = resolveTargetById(fallbackCandidate.id);
+              }
+            }
+            if (!targetObj) {
+              return JSON.stringify({ ok: false, error: 'targetId is required for action="propose_rebind" (no suggested target available)' });
+            }
+            if (!resolvedWsId) {
+              return JSON.stringify({ ok: false, error: 'Unable to resolve workspaceId for session rebind proposal' });
+            }
+            const payload: BindingRebindProposalPayload = Object.freeze({
+              action: 'propose_rebind',
+              sessionId,
+              workspaceId: resolvedWsId,
+              target: Object.freeze(targetObj.target),
+              ...(reasonText ? { reason: scrubSecretText(reasonText) } : {})
+            });
+            const summary = `将当前会话改绑至「${targetObj.title}」(${targetObj.target.id})${reasonText ? `（${reasonText}）` : ''}`;
+            const proposal = await createBindingProposal(payload, summary, sessionId);
+            return JSON.stringify({
+              ok: true,
+              pendingHumanConfirmation: true,
+              action: 'propose_rebind',
+              proposalId: proposal.proposalId,
+              summary: proposal.summary,
+              expiresAt: proposal.expiresAt,
+              target: targetObj.target,
               proposal
             });
           }

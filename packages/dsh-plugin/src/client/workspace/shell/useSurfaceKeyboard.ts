@@ -4,7 +4,6 @@
 // command is issued through the observation session.
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import type { Target } from '../domain/data.ts';
-import { canCompare } from '../map/compare.ts';
 import { readerButton, restoreList, type ListPlace } from '../session/listReturn.ts';
 import type { Menu } from './sourceStatus.ts';
 import type { ObservationSession } from '../session/observation.ts';
@@ -39,7 +38,7 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
   const { session, root, menu, detail, detailCount, returning } = input;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const navKeys = (e: KeyboardEvent) => {
-    const { reading, local, activeAxis, px, results, pick, setCursor, toggle, previous, open, visit, toggleCompare, hideTip, onFocusOmni } = input;
+    const { reading, local, activeAxis, px, results, pick, setCursor, toggle, previous, open, visit, hideTip } = input;
     const key = e.key;
     const picker = (e.target as Element).closest('.wn-language');
     if (picker && (picker.querySelector('[role=menu]') || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key))) return;
@@ -59,8 +58,7 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
     else if (menu === 'search') {
       if (key === 'ArrowDown' || key === 'ArrowUp') setCursor(i => Math.max(0, Math.min(results.length - 1, i + (key === 'ArrowDown' ? 1 : -1))));
       else if (key === 'Enter' && pick && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') {
-        if ((e.ctrlKey || e.metaKey) && canCompare(pick.kind)) toggleCompare(pick);
-        else visit(pick);
+        visit(pick);
       }
       else return;
     } else if (reading && ['Home', 'End', 'PageDown', 'PageUp', 'ArrowUp', 'ArrowDown', ' '].includes(key)
@@ -86,8 +84,8 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
     else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
       if (!e.repeat) session.adjacent(key === 'ArrowLeft' ? -1 : 1);
     }
-    else if (key === 'ArrowLeft' || key === 'ArrowRight') session.pan(px * (key === 'ArrowLeft' ? -3 : 3), 0);
-    else if (key === 'ArrowUp' || key === 'ArrowDown') session.pan(0, (key === 'ArrowUp' ? -1 : 1) * 110);
+    else if (key === 'ArrowLeft' || key === 'ArrowRight') session.pan(px * (key === 'ArrowLeft' ? -3 : 3), 0, 160);
+    else if (key === 'ArrowUp' || key === 'ArrowDown') session.pan(0, (key === 'ArrowUp' ? -1 : 1) * 110, 160);
     else if (key === 'Home') session.reset();
     else {
       const selected = session.camera!.selected;

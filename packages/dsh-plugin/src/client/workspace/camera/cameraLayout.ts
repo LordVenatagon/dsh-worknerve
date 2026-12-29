@@ -61,6 +61,19 @@ export class CameraWorldCache {
  * translucent bottom input bar so the lowest timeline row can always clear it. */
 export const BOTTOM_CHROME_CLEARANCE = 68;
 
+/** Compute safe vertical center/bounds for overview lanes so the lowest row
+ * is always reachable above the persistent bottom chrome bar, while compact
+ * fitted lists stay centered at `(t + b) / 2` unless their bottom edge intrudes. */
+function overviewVerticalRange(t: number, b: number, z: number, height: number) {
+  const topInset = Math.max(rowPitch / 2, (height / 2 - 15) / z);
+  const bottomInset = Math.max(0, (height / 2 - BOTTOM_CHROME_CLEARANCE) / z);
+  const minY = t + topInset;
+  const maxY = b - bottomInset;
+  const midY = (t + b) / 2;
+  const lockedY = b - midY > bottomInset ? maxY : midY;
+  return { minY, maxY, lockedY, fitsWithoutScroll: maxY <= minY + 1e-6 };
+}
+
 /** Keep a camera within reach of the world and today's date. */
 export function safeCamera(cache: CameraWorldCache, c: Camera, d: Size, today: string): Camera {
   const { l, r, t, b } = cache.source.bounds;
@@ -70,16 +83,8 @@ export function safeCamera(cache: CameraWorldCache, c: Camera, d: Size, today: s
     const rows = cache.layout(c.filter, c.workScope);
     if (rows.routes.length) {
       const { t, b } = rows.bounds;
-      const halfSpan = (b - t) / 2;
-      const baseInset = Math.max(rowPitch / 2, (d.height / 2 - 15) / c.z);
-      if (halfSpan <= baseInset + 1e-6) {
-        y = (t + b) / 2;
-      } else {
-        const bottomInset = Math.max(0, (d.height / 2 - 15 - BOTTOM_CHROME_CLEARANCE) / c.z);
-        const minY = t + baseInset;
-        const maxY = Math.max(minY, b - bottomInset);
-        y = clamp(c.y, minY, maxY);
-      }
+      const range = overviewVerticalRange(t, b, c.z, d.height);
+      y = range.fitsWithoutScroll ? range.lockedY : clamp(c.y, range.minY, range.maxY);
     }
   }
   return { ...c, x: clamp(c.x, Math.min(l, day(today) * unit) - padX, Math.max(r, day(today) * unit) + padX), y };
@@ -211,15 +216,18 @@ export function titleInset(z: number, d: Size, aligned: boolean, gutter: number)
   return aligned && !gutter && z * rowPitch < 78 ? Math.min(255, d.width * .23) : 0;
 }
 
-/** Fit every visible lane and day of a layout. */
+/** Fit every visible lane and day of a layout above the bottom chrome bar. */
 export function overviewFrame(world: World, d: Size, aligned: boolean, gutter: number): Lens | undefined {
   const rows = world.routes;
   if (!rows.length) return;
   const { t, b, l, r } = world.bounds;
-  const z = clamp((d.height - 30) / (b - t), minZoom, 1.3);
+  const fitHeight = Math.max(rowPitch * minZoom, d.height - 15 - BOTTOM_CHROME_CLEARANCE);
+  const z = clamp(fitHeight / (b - t), minZoom, 1.3);
   const inset = titleInset(z, d, aligned, gutter);
   const time = savedTime((d.width - 88 - inset) / ((r - l + 72) * z), z);
-  return { x: (l + r) / 2 - inset / (2 * time * z), y: (t + b) / 2, time, z };
+  const range = overviewVerticalRange(t, b, z, d.height);
+  const y = range.fitsWithoutScroll ? range.lockedY : clamp((t + b) / 2, range.minY, range.maxY);
+  return { x: (l + r) / 2 - inset / (2 * time * z), y, time, z };
 }
 
 /** The scale that frames a whole requirement inside the detail viewport. */

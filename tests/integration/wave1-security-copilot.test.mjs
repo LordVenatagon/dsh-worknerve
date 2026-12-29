@@ -525,12 +525,12 @@ test('(c) Anti-rebind fence blocks rebinding after 1 completed turn, DELETE /ses
   // Create a real temporary git repo so inspectWorkspaceGit reads real branches!
   const gitDir = makeTempDir('wn-wave1-git-');
   t.after(() => rmSync(gitDir, { recursive: true, force: true, maxRetries: 5 }));
-  execFileSync('git', ['init', '-b', 'feat/REQ-01-settlement'], { cwd: gitDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitDir, stdio: 'ignore' });
+  execFileSync('git', ['init', '-b', 'feat/REQ-01-settlement'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
   writeFileSync(join(gitDir, 'README.md'), 'init\n', 'utf8');
-  execFileSync('git', ['add', '.'], { cwd: gitDir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: gitDir, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
 
   const { ctx, bridge } = await setupEnterpriseHarness(t, { reqCount: 18, gitRepoDir: gitDir });
 
@@ -645,7 +645,7 @@ test('(c) Anti-rebind fence blocks rebinding after 1 completed turn, DELETE /ses
   assert.equal(attachBlocked.status, 403, 'operation: attach of different target MUST be blocked after 1 completed turn');
 
   // Switch real git branch to feat/REQ-02-checkout and check GET /__worknerve_next/session-binding for branchDrift!
-  execFileSync('git', ['checkout', '-b', 'feat/REQ-02-checkout'], { cwd: gitDir, stdio: 'ignore' });
+  execFileSync('git', ['checkout', '-b', 'feat/REQ-02-checkout'], { cwd: gitDir, stdio: 'ignore', windowsHide: true });
   const driftRes = await callJsonRoute(ctx, '/__worknerve_next/session-binding?sessionId=sess-2&workspaceId=ws-main', 'GET');
   assert.equal(driftRes.status, 200);
   assert.ok(driftRes.body.branchDrift, 'Expected branchDrift after switching git branch');
@@ -810,4 +810,307 @@ test('(e) /copilot/stream scrubs secrets from prompt/delta/done/error AND immedi
   const revokedRes = await inFlight;
   assert.equal(abortedByRevoke, true, 'mid-flight revocation MUST immediately abort in-flight LLM AbortSignal');
   assert.ok(parseSseText(revokedRes.raw).some(e => e.event === 'closed' && e.data.reason === 'revoked'));
+});
+
+test('(f) GET /copilot/transcript returns scrubbed real DSH snapshotEvents() turns, emits session-transcript SSE, and /copilot/stream supports both dsh-native dispatch and map-llm-bridge transcript context', async t => {
+  let capturedLlmRequest;
+  const mockLlm = {
+    listProviders() {
+      return [{ id: 'anthropic-live', enabled: true, configured: true, isDefault: true, defaultModel: 'claude-sonnet-4' }];
+    },
+    async prepareCall() {
+      return {
+        async *stream(req) {
+          capturedLlmRequest = req;
+          yield { type: 'text-delta', delta: 'Bridge reply using DSH history.' };
+        }
+      };
+    }
+  };
+
+  const { ctx, sessions } = await setupEnterpriseHarness(t, { llm: mockLlm });
+
+  // Populate sess-1 with real chronological DSH events including tool call/result & secrets to scrub
+  const sess1Events = [
+    { seq: 1, type: 'session/title', data: { title: 'Payment Investigation' } },
+    {
+      seq: 2,
+      type: 'user/message',
+      timestamp: '2026-12-29T10:00:00Z',
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Check REQ-01 with Bearer dsh-user-secret-token-77777' }] }
+    },
+    {
+      seq: 3,
+      type: 'tool/call',
+      timestamp: '2026-12-29T10:00:02Z',
+      data: { name: 'worknerve_current_business', arguments: { action: 'summary', token: 'glpat-secret-tool-arg-123456' } }
+    },
+    {
+      seq: 4,
+      type: 'tool/result',
+      timestamp: '2026-12-29T10:00:03Z',
+      data: { name: 'worknerve_current_business', output: 'REQ-01 is in-progress (Bearer leak-tool-out-99999)' }
+    },
+    {
+      seq: 5,
+      type: 'assistant/message',
+      timestamp: '2026-12-29T10:00:05Z',
+      data: { content: [{ type: 'text', text: 'REQ-01 settlement review is in progress.' }] }
+    }
+  ];
+  sessions.set('sess-1', {
+    id: 'sess-1',
+    header: { id: 'sess-1', title: 'Payment session', createdAt: 1000, origin: 'user' },
+    snapshotEvents: () => sess1Events
+  });
+
+  // 1. GET /__worknerve_next/copilot/transcript returns scrubbed chronological turns
+  const trRes = await callJsonRoute(ctx, '/__worknerve_next/copilot/transcript?sessionId=sess-1', 'GET');
+  assert.equal(trRes.status, 200);
+  assert.equal(trRes.body.ok, true);
+  assert.equal(trRes.body.sessionId, 'sess-1');
+  assert.equal(trRes.body.title, 'Payment Investigation');
+  assert.equal(trRes.body.workspaceId, 'ws-main');
+  assert.equal(trRes.body.mode, 'map-llm-bridge');
+  assert.ok(trRes.body.turns.length >= 2);
+  assert.equal(trRes.body.turns[0].role, 'user');
+  assert.equal(trRes.body.turns[0].fromDsh, true);
+  assert.equal(trRes.body.turns[0].text.includes('dsh-user-secret-token-77777'), false, 'user turn must scrub Bearer token');
+  assert.match(trRes.body.turns[0].text, /\[REDACTED\]/);
+  const fullTranscriptJson = JSON.stringify(trRes.body.turns);
+  assert.equal(fullTranscriptJson.includes('glpat-secret-tool-arg-123456'), false, 'tool/call must scrub glpat secret');
+  assert.equal(fullTranscriptJson.includes('leak-tool-out-99999'), false, 'tool/result must scrub Bearer secret');
+  assert.ok(fullTranscriptJson.includes('worknerve_current_business'), 'tool call/result summary must be present');
+
+  // 2. Graceful fallback to sessionPersistence.read() when session is not live in ctx.sessions
+  const persistenceReadCalls = [];
+  ctx.sessionPersistence = {
+    async read(sid) {
+      persistenceReadCalls.push(sid);
+      if (sid !== 'sess-archived-persisted') return undefined;
+      return {
+        header: { id: sid, title: 'Persisted History', workspaceId: 'ws-main' },
+        events: [
+          { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'Persisted user turn' }] } },
+          { seq: 2, type: 'assistant/message', data: { content: [{ type: 'text', text: 'Persisted assistant turn' }] } }
+        ]
+      };
+    }
+  };
+  const persistedRes = await callJsonRoute(ctx, '/__worknerve_next/copilot/transcript?sessionId=sess-archived-persisted', 'GET');
+  assert.equal(persistedRes.status, 200);
+  assert.equal(persistedRes.body.title, 'Persisted History');
+  assert.equal(persistedRes.body.turns.length, 2);
+  assert.equal(persistedRes.body.turns[1].text, 'Persisted assistant turn');
+
+  // 2b. Invalid / path-traversal sessionId MUST fail closed with 400 and NEVER invoke sessionPersistence.read
+  const readCountBeforeInvalid = persistenceReadCalls.length;
+  for (const badId of ['../etc/passwd', '..', '.', 'sess/bad']) {
+    const badRes = await callJsonRoute(
+      ctx,
+      `/__worknerve_next/copilot/transcript?sessionId=${encodeURIComponent(badId)}`,
+      'GET'
+    );
+    assert.equal(badRes.status, 400, `Expected 400 for invalid sessionId ${badId}`);
+    assert.equal(badRes.body.reason, 'invalid-session-id');
+  }
+  assert.equal(persistenceReadCalls.length, readCountBeforeInvalid, 'sessionPersistence.read MUST NOT be called for invalid sessionId');
+
+  // 3. map-llm-bridge stream injects real DSH transcript turns into LLM history + returns carryOverTurns
+  const bridgeStream = await callJsonRoute(ctx, '/__worknerve_next/copilot/stream', 'POST', {
+    prompt: 'What is the next step?',
+    sessionId: 'sess-1',
+    workspaceId: 'ws-main'
+  });
+  assert.equal(bridgeStream.status, 200);
+  const bridgeEvs = parseSseText(bridgeStream.raw);
+  const bridgeMeta = bridgeEvs.find(e => e.event === 'meta');
+  assert.equal(bridgeMeta?.data.mode, 'map-llm-bridge');
+  assert.ok(capturedLlmRequest.messages.length >= 3, 'LLM request must include authoritative DSH transcript history');
+  assert.ok(
+    capturedLlmRequest.messages.some(m => m.content?.[0]?.text?.includes('REQ-01 settlement review is in progress.')),
+    'DSH transcript assistant turn must be supplied as authoritative history'
+  );
+  const bridgeDone = bridgeEvs.find(e => e.event === 'done');
+  assert.equal(bridgeDone?.data.mode, 'map-llm-bridge');
+  assert.ok(Array.isArray(bridgeDone?.data.carryOverTurns) && bridgeDone.data.carryOverTurns.length === 2);
+
+  // 4. session/event emits lightweight session-transcript notification over ?bindings=1 SSE
+  const sse = openSseRoute(ctx, '/__worknerve_next/events?bindings=1');
+  ctx.emit('session/event', { id: 'sess-1' }, { type: 'assistant/message', seq: 6, data: { content: [{ type: 'text', text: 'Live update' }] } });
+  const trNotify = sse.parseEvents().find(e => e.event === 'session-transcript' && e.data.sessionId === 'sess-1');
+  assert.ok(trNotify, 'Expected session-transcript SSE notification on assistant/message');
+  assert.equal(trNotify.data.eventType, 'assistant/message');
+  sse.response.simulateClientDisconnect();
+
+  // 5. Real native DSH dispatch (agent.send) switches mode to 'dsh-native' and streams live session/event deltas
+  const dispatchedPrompts = [];
+  const origGetAgent = ctx.agents.get;
+  ctx.agents.get = id => {
+    if (id === 'sess-2') {
+      return {
+        id: 'sess-2',
+        session: sessions.get('sess-2'),
+        async send(text) {
+          dispatchedPrompts.push(text);
+          queueMicrotask(() => {
+            ctx.emit('session/event', { id: 'sess-2' }, { type: 'assistant/delta', data: { delta: 'Native DSH ' } });
+            ctx.emit('session/event', { id: 'sess-2' }, { type: 'assistant/delta', data: { delta: 'response!' } });
+            ctx.emit('session/event', { id: 'sess-2' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+          });
+        }
+      };
+    }
+    return origGetAgent(id);
+  };
+
+  const nativeTr = await callJsonRoute(ctx, '/__worknerve_next/copilot/transcript?sessionId=sess-2', 'GET');
+  assert.equal(nativeTr.body.mode, 'dsh-native');
+
+  const nativeStream = await callJsonRoute(ctx, '/__worknerve_next/copilot/stream', 'POST', {
+    prompt: 'Run native check on REQ-01',
+    sessionId: 'sess-2',
+    workspaceId: 'ws-main'
+  });
+  assert.equal(nativeStream.status, 200);
+  assert.deepEqual(dispatchedPrompts, ['Run native check on REQ-01']);
+  const nativeEvs = parseSseText(nativeStream.raw);
+  assert.equal(nativeEvs.find(e => e.event === 'meta')?.data.mode, 'dsh-native');
+  assert.deepEqual(nativeEvs.filter(e => e.event === 'delta').map(e => e.data.text), ['Native DSH ', 'response!']);
+  const nativeDone = nativeEvs.find(e => e.event === 'done');
+  assert.equal(nativeDone?.data.mode, 'dsh-native');
+  assert.equal(nativeDone?.data.answerSource, 'dsh-native');
+  assert.equal(nativeDone?.data.answer, 'Native DSH response!');
+});
+
+test('(g) worknerve_current_business propose_unbind & propose_rebind create ProposalEnvelope with 0 mutation until human POST /proposals/confirm (honoring anti-rebind fence)', async t => {
+  const { ctx, bridge } = await setupEnterpriseHarness(t);
+  const tool = ctx._tools.get('worknerve_current_business');
+  assert.ok(tool);
+
+  // Bind sess-1 to REQ-01 (0 completed turns)
+  const bind1 = await callJsonRoute(ctx, '/__worknerve_next/session-binding', 'POST', {
+    workspaceId: 'ws-main',
+    sessionId: 'sess-1',
+    target: { kind: 'requirement', id: 'REQ-01', requirementId: 'REQ-01' }
+  });
+  assert.equal(bind1.status, 200);
+
+  // 1. Agent proposes rebind to REQ-02 -> 0 mutation before human confirmation!
+  const rebindPropRaw = await tool.execute(
+    { action: 'propose_rebind', targetId: 'REQ-02', reason: 'Conversation shifted to Checkout Latency Fix' },
+    { sessionId: 'sess-1' }
+  );
+  const rebindProp = JSON.parse(rebindPropRaw);
+  assert.equal(rebindProp.ok, true);
+  assert.equal(rebindProp.pendingHumanConfirmation, true);
+  assert.equal(rebindProp.action, 'propose_rebind');
+  assert.ok(rebindProp.proposalId);
+
+  // Still bound to REQ-01 before human confirms!
+  const beforeConfirmRebind = bridge.listSessionBindings().find(r => r.sessionId === 'sess-1');
+  assert.equal(beforeConfirmRebind?.targetId, 'REQ-01');
+
+  // Human confirms rebind (0 completed turns -> succeeds!)
+  const rebindConfirm = await callJsonRoute(ctx, '/__worknerve_next/proposals/confirm', 'POST', {
+    proposalId: rebindProp.proposalId
+  });
+  assert.equal(rebindConfirm.status, 200, JSON.stringify(rebindConfirm.body));
+  assert.equal(rebindConfirm.body.action, 'propose_rebind');
+  assert.equal(bridge.listSessionBindings().find(r => r.sessionId === 'sess-1')?.targetId, 'REQ-02');
+
+  // 2. Complete 1 turn on sess-1 -> propose_rebind to REQ-03 MUST hit 409 anti-rebind-locked on confirm!
+  ctx.emit('session/event', { id: 'sess-1' }, { type: 'turn/start', seq: 1, data: { turn: 1 } });
+  ctx.emit('session/event', { id: 'sess-1' }, { type: 'turn/end', seq: 2, data: { reason: { kind: 'completed' } } });
+
+  const lockedProp = JSON.parse(await tool.execute(
+    { action: 'propose_rebind', targetId: 'REQ-03', reason: 'Try rebind after 1 turn' },
+    { sessionId: 'sess-1' }
+  ));
+  assert.equal(lockedProp.pendingHumanConfirmation, true);
+  const lockedConfirm = await callJsonRoute(ctx, '/__worknerve_next/proposals/confirm', 'POST', {
+    proposalId: lockedProp.proposalId
+  });
+  assert.equal(lockedConfirm.status, 409);
+  assert.deepEqual(lockedConfirm.body, { ok: false, reason: 'anti-rebind-locked' });
+  assert.equal(bridge.listSessionBindings().find(r => r.sessionId === 'sess-1')?.targetId, 'REQ-02');
+
+  // 3. Agent proposes unbind on sess-1 -> 0 mutation until human confirms, then detaches with anti-rebind exemption!
+  const unbindProp = JSON.parse(await tool.execute(
+    { action: 'propose_unbind', reason: 'User wants general chat without binding' },
+    { sessionId: 'sess-1' }
+  ));
+  assert.equal(unbindProp.ok, true);
+  assert.equal(unbindProp.pendingHumanConfirmation, true);
+  assert.equal(unbindProp.action, 'propose_unbind');
+  assert.equal(bridge.listSessionBindings().find(r => r.sessionId === 'sess-1')?.status, 'bound', '0 mutation before confirm');
+
+  const unbindConfirm = await callJsonRoute(ctx, '/__worknerve_next/proposals/confirm', 'POST', {
+    proposalId: unbindProp.proposalId
+  });
+  assert.equal(unbindConfirm.status, 200, JSON.stringify(unbindConfirm.body));
+  assert.equal(unbindConfirm.body.action, 'propose_unbind');
+  assert.equal(unbindConfirm.body.detached, true);
+  assert.ok(typeof unbindConfirm.body.antiRebindUntilEpoch === 'number' && unbindConfirm.body.antiRebindUntilEpoch > Date.now());
+  const detachedRow = bridge.listSessionBindings().find(r => r.sessionId === 'sess-1');
+  assert.equal(detachedRow?.status, 'detached');
+});
+
+test('(h) publish-gate, publish-gate-request, and publish-gate-resolved bridge events forward over /__worknerve_next/events?bindings=1 only when authorized', async t => {
+  const { ctx, bridge } = await setupEnterpriseHarness(t);
+
+  // Intercept bridge.subscribe to capture host.ts's listener via a wrapped bridge on a fresh route test
+  const listeners = new Set();
+  const origSubscribe = bridge.subscribe.bind(bridge);
+  const wrappedBridge = Object.create(bridge, {
+    subscribe: {
+      value(fn) {
+        listeners.add(fn);
+        const off = origSubscribe(fn);
+        return () => { listeners.delete(fn); off(); };
+      }
+    }
+  });
+  const ctx2 = createFakeDshContext({ workspaces: [], sessions: new Map() });
+  t.after(async () => { await ctx2._disposeAll(); });
+  await installWorkbenchWithEnterprise(ctx2, wrappedBridge);
+
+  const bindingsSse = openSseRoute(ctx2, '/__worknerve_next/events?bindings=1');
+  const workspaceSse = openSseRoute(ctx2, '/__worknerve_next/events');
+
+  const sampleProposal = {
+    proposalId: 'pub-prop-1',
+    kind: 'publish-gate',
+    subject: bridge.getSubject(),
+    spaceId: 's_root',
+    authGeneration: bridge.getAuthGeneration(),
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    summary: 'Publish enterprise adapter to GitLab',
+    payloadHash: 'sha256:abc',
+    payload: { mode: 'branch-and-mr' }
+  };
+
+  for (const fn of listeners) {
+    fn({ kind: 'publish-gate', subject: bridge.getSubject(), proposal: sampleProposal });
+    fn({ kind: 'publish-gate-request', subject: bridge.getSubject(), proposal: { ...sampleProposal, proposalId: 'pub-prop-2' } });
+    fn({ kind: 'publish-gate-resolved', subject: bridge.getSubject(), proposalId: 'pub-prop-1', approved: true, cancelled: false });
+  }
+
+  const bindEvs = bindingsSse.parseEvents();
+  const pg1 = bindEvs.find(e => e.event === 'publish-gate' && e.data.proposalId === 'pub-prop-1');
+  const pg2 = bindEvs.find(e => e.event === 'publish-gate-request' && e.data.proposalId === 'pub-prop-2');
+  const pgRes = bindEvs.find(e => e.event === 'publish-gate-resolved' && e.data.proposalId === 'pub-prop-1');
+  assert.ok(pg1, 'Expected publish-gate SSE event on ?bindings=1');
+  assert.equal(pg1.data.kind, 'publish-gate');
+  assert.ok(pg2, 'Expected publish-gate-request SSE event on ?bindings=1');
+  assert.ok(pgRes, 'Expected publish-gate-resolved SSE event on ?bindings=1');
+  assert.equal(pgRes.data.approved, true);
+
+  // Non-bindings workspace SSE must NOT receive publish-gate events
+  const wsEvs = workspaceSse.parseEvents();
+  assert.equal(wsEvs.some(e => e.event === 'publish-gate' || e.event === 'publish-gate-resolved'), false);
+
+  bindingsSse.response.simulateClientDisconnect();
+  workspaceSse.response.simulateClientDisconnect();
+  void ctx;
 });

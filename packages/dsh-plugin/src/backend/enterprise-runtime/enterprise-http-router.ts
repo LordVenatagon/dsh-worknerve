@@ -80,6 +80,18 @@ export type EnterpriseBridgeEvent =
       approvalId: string;
       approved: boolean;
       decision?: 'approved' | 'rejected' | 'superseded' | 'expired';
+    }>
+  | Readonly<{
+      kind: 'publish-gate';
+      subject: string;
+      proposal: ProposalEnvelope<any>;
+    }>
+  | Readonly<{
+      kind: 'publish-gate-resolved';
+      subject: string;
+      proposalId: string;
+      approved: boolean;
+      cancelled: boolean;
     }>;
 
 export type ViewerIdentityCandidateHttpItem = Readonly<{
@@ -133,6 +145,7 @@ export type ResetLocalDataHttpResult = Readonly<{
   clearedBrowserProfile: boolean;
 }>;
 export type PendingApprovalEntry = {
+  subject?: string;
   request: ApprovalRequestPayload; manifest: TrustedAssetPackageManifest; manifestPath?: string; workspaceCwd?: string;
   customModulesSource?: Readonly<Record<string, string>>; validationReport?: AdapterValidationReport;
   resolve: (result: Readonly<{ ok: boolean; approved: boolean; packaged?: unknown; reason?: string }>) => void;
@@ -237,6 +250,32 @@ const lyEl=document.getElementById('layers'),layers=ly.ok?(ly.layers??[]):[];lyE
 document.getElementById('btn-refresh').onclick=refreshAll;document.getElementById('btn-check').onclick=()=>postOwner('/check',{});document.getElementById('btn-sync').onclick=()=>postOwner('/sync',{});document.getElementById('btn-grant').onclick=()=>postOwner('/grant',{});document.getElementById('btn-revoke').onclick=()=>postOwner('/revoke',{});document.getElementById('btn-sched').onclick=()=>postOwner('/schedule',{intervalSec:Number(document.getElementById('sched-sec').value)||0});refreshAll();
 </script></body></html>`;
 }
+
+export type WorkshopHeadlessAuthBridgePort = Readonly<{
+  executeHeadlessFormLogin: (input: Readonly<{
+    url: string;
+    fields?: Readonly<Record<string, string>>;
+    otpCode?: string;
+    timeoutMs?: number;
+  }>) => Promise<Readonly<
+    | { ok: true; cookieHeader: string; expiresAt: string; finalUrl: string }
+    | { ok: false; requiresVisibleBrowser: boolean; reason: string; finalUrl?: string }
+  >>;
+  captureLoginQrCode: (input: Readonly<{
+    url: string;
+    timeoutMs?: number;
+    sessionKey?: string;
+    ttlMs?: number;
+    onAuthenticated?: (payload: Readonly<{ cookieHeader: string; expiresAt: string; finalUrl: string }>) => Promise<void> | void;
+    onExpired?: (reason: string) => void;
+  }>) => Promise<Readonly<
+    | { ok: true; qrDataUrl: string; expiresAt: string; refreshToken: string; finalUrl?: string; liveSessionKey?: string }
+    | { ok: false; requiresVisibleBrowser: boolean; reason: string; message?: string }
+  >>;
+  cancelQrSession?: (sessionKey: string, reason?: string) => Promise<boolean> | boolean;
+  cancelQrSessionsForSubject?: (subject: string, reason?: string) => Promise<number> | number;
+  cancelAllQrSessions?: (reason?: string) => Promise<number> | number;
+}>;
 
 export type PublishGateHttpPort = Readonly<{
   proposePublish: (input: Readonly<{
@@ -367,17 +406,90 @@ export type EnterpriseHttpRouterDeps = Readonly<{
     | Readonly<{ ok: true; originHost: string; authMode: CandidateProbeAuthMode; configured: true; configuredFields?: readonly string[] }>
     | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
-  pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
+  pendingCredentialPrompts: ReadonlyMap<string, { subject?: string; prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
   resolvePendingCredentialPrompt: (requestId: string | undefined, sourceInstanceId: string, outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => boolean;
   publishGate?: PublishGateHttpPort;
   getPublishGate?: () => PublishGateHttpPort | undefined;
-  bridgeListeners: Set<(event: EnterpriseBridgeEvent) => void>; notifyBridge: (event: EnterpriseBridgeEvent) => void;
+  getWorkshopAuthBridge?: () => WorkshopHeadlessAuthBridgePort | undefined;
+  bridgeListeners: Set<(event: EnterpriseBridgeEvent) => void>;
+  notifyBridge: (event: EnterpriseBridgeEvent) => void;
+  notifyBridgeEvent?: (event: EnterpriseBridgeEvent) => void;
   logError: (context: string, err: unknown) => void;
 }>;
 
 export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRouterDeps): void {
   const admit = (request: any) => admitOwner(ctx, request, deps.logError);
+  const emitBridgeEvent = (event: EnterpriseBridgeEvent): void => {
+    deps.notifyBridge(event);
+    if (deps.notifyBridgeEvent && deps.notifyBridgeEvent !== deps.notifyBridge) {
+      deps.notifyBridgeEvent(event);
+    }
+  };
+
+  const resolvePortalCredentialContext = (
+    body: Readonly<Record<string, unknown>>,
+    subject: string,
+    requestId: string | undefined,
+    sourceInstanceId: string | undefined
+  ): Readonly<{ portalUrl?: string; isBrowserSessionTarget: boolean }> => {
+    const explicitPortalUrl =
+      asNonEmptyString(body.portalUrl) ?? asNonEmptyString(body.loginUrl) ?? asNonEmptyString(body.url);
+    let portalUrl = explicitPortalUrl;
+    let matchedPrompt: CredentialPromptPayload | undefined;
+    if (requestId) {
+      const pending = deps.pendingCredentialPrompts.get(requestId);
+      if (pending && (!pending.subject || pending.subject === subject)) {
+        matchedPrompt = pending.prompt;
+      }
+    }
+    if (!matchedPrompt && sourceInstanceId) {
+      for (const entry of deps.pendingCredentialPrompts.values()) {
+        if (entry.subject && entry.subject !== subject) continue;
+        if (entry.prompt.sourceInstanceId === sourceInstanceId) {
+          matchedPrompt = entry.prompt;
+          break;
+        }
+      }
+    }
+    if (!portalUrl && matchedPrompt) {
+      portalUrl =
+        matchedPrompt.browserLoginUrl ??
+        (matchedPrompt.originHost
+          ? (/^https?:\/\//i.test(matchedPrompt.originHost) ? matchedPrompt.originHost : `https://${matchedPrompt.originHost}`)
+          : undefined);
+    }
+    const inst = sourceInstanceId ? deps.topologyBySource.get(sourceInstanceId) : undefined;
+    if (!portalUrl && inst) {
+      const scopeCfg = asRecord(inst.scopeConfig);
+      portalUrl =
+        asNonEmptyString(scopeCfg?.loginUrl) ??
+        asNonEmptyString(scopeCfg?.baseUrl) ??
+        (inst.allowedHosts[0] ? `https://${inst.allowedHosts[0]}` : undefined);
+    }
+    const originHost = asNonEmptyString(body.originHost);
+    if (!portalUrl && originHost) {
+      portalUrl = /^https?:\/\//i.test(originHost) ? originHost : `https://${originHost}`;
+    }
+    const STATIC_TOKEN_AUTH_MODES = new Set(['token', 'bearer', 'pat', 'api-key', 'basic', 'custom-header']);
+    const isStaticTokenSource = Boolean(
+      (inst?.authMode && STATIC_TOKEN_AUTH_MODES.has(inst.authMode)) ||
+        (matchedPrompt?.authMode && STATIC_TOKEN_AUTH_MODES.has(matchedPrompt.authMode))
+    );
+    const isBrowserSessionTarget = Boolean(
+      (explicitPortalUrl && !isStaticTokenSource) ||
+        inst?.authMode === 'browser-session' ||
+        matchedPrompt?.authMode === 'browser-session' ||
+        matchedPrompt?.authMode === 'form' ||
+        matchedPrompt?.authMode === 'web-form' ||
+        matchedPrompt?.authMode === 'otp' ||
+        matchedPrompt?.authMode === 'username-password' ||
+        matchedPrompt?.authMode === 'sso' ||
+        matchedPrompt?.authChannel === 'Auth-B' ||
+        (matchedPrompt?.browserLoginUrl && !isStaticTokenSource)
+    );
+    return Object.freeze({ ...(portalUrl ? { portalUrl } : {}), isBrowserSessionTarget });
+  };
 
   function sendJson(response: any, data: object, status = 200): void {
     if (response.destroyed) return;
@@ -1251,9 +1363,64 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       const fieldsRec = asRecord(body.fields);
       const formUser = asNonEmptyString(body.username) ?? asNonEmptyString(fieldsRec?.username);
       const formPass = asNonEmptyString(body.password) ?? asNonEmptyString(fieldsRec?.password);
-      const otpCode = asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code) ?? asNonEmptyString(fieldsRec?.otpCode);
+      const otpCode = asNonEmptyString(body.otp) ?? asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code) ?? asNonEmptyString(fieldsRec?.otpCode);
       const cookieVal = asNonEmptyString(body.cookieHeader) ?? asNonEmptyString(body.cookie) ?? asNonEmptyString(body.qrToken);
       const inst = deps.topologyBySource.get(sourceInstanceId);
+      const { portalUrl, isBrowserSessionTarget } = resolvePortalCredentialContext(body, subject, requestId, sourceInstanceId);
+      const authBridge = deps.getWorkshopAuthBridge?.();
+      if ((method === 'form' || method === 'otp') && (isBrowserSessionTarget || (method === 'otp' && Boolean(portalUrl)))) {
+        if (!authBridge?.executeHeadlessFormLogin || !portalUrl) {
+          return sendJson(
+            res,
+            {
+              ok: false,
+              requiresVisibleBrowser: true,
+              error: {
+                code: 'requires-visible-browser',
+                message: '当前未启用无头表单登录桥接或缺少登录页地址，请点击 [WorkNerve Agent] 受控浏览器完成登录。'
+              }
+            },
+            422
+          );
+        }
+        const loginFields: Record<string, string> = {};
+        if (fieldsRec) {
+          for (const [k, v] of Object.entries(fieldsRec)) {
+            if (typeof v === 'string' && v.trim().length > 0) loginFields[k] = v;
+          }
+        }
+        if (formUser && !loginFields.username) loginFields.username = formUser;
+        if (formPass && !loginFields.password) loginFields.password = formPass;
+        if (otpCode && !loginFields.otpCode) loginFields.otpCode = otpCode;
+        const loginRes = await authBridge.executeHeadlessFormLogin({
+          url: portalUrl,
+          fields: loginFields,
+          ...(otpCode ? { otpCode } : {})
+        });
+        if (!loginRes.ok) {
+          return sendJson(
+            res,
+            {
+              ok: false,
+              requiresVisibleBrowser: loginRes.requiresVisibleBrowser !== false,
+              reason: loginRes.reason,
+              error: {
+                code: loginRes.requiresVisibleBrowser ? 'requires-visible-browser' : 'login-failed',
+                message: loginRes.reason
+              }
+            },
+            422
+          );
+        }
+        const result = await deps.handleOperatorCommand('set-cookie', {
+          subject,
+          sourceInstanceId,
+          cookieHeader: loginRes.cookieHeader,
+          expiresAt: loginRes.expiresAt
+        });
+        if (result.ok) finalizeConnected(deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true }));
+        return sendJson(res, { ...result, authChannel: 'headless-form', finalUrl: loginRes.finalUrl }, result.ok ? 200 : 400);
+      }
       if ((method === 'qr' || inst?.authMode === 'browser-session') && cookieVal) {
         const result = await deps.handleOperatorCommand('set-cookie', {
           subject,
@@ -1321,6 +1488,14 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
             approved: ev.approved,
             ...(ev.decision ? { decision: ev.decision } : {})
           });
+        } else if (ev.kind === 'publish-gate') stream.write('publish-gate', ev.proposal);
+        else if (ev.kind === 'publish-gate-resolved') {
+          stream.write('publish-gate-resolved', {
+            proposalId: ev.proposalId,
+            approved: ev.approved,
+            cancelled: ev.cancelled,
+            subject: ev.subject
+          });
         } else if (ev.kind === 'seen') stream.write('seen', { subject: ev.subject, receipt: ev.receipt });
         else stream.write(ev.kind, { subject: ev.subject });
       };
@@ -1337,9 +1512,11 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       });
       deps.bridgeListeners.add(unsub);
       for (const p of deps.pendingCredentialPrompts.values()) {
+        if (p.subject !== subject) continue;
         if (!stream.write('credential-request', p.prompt)) return;
       }
       for (const a of deps.pendingApprovalRequests.values()) {
+        if (a.subject !== subject) continue;
         if (!stream.write('approval-request', a.request)) return;
       }
     }
@@ -1411,6 +1588,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     if (!outcome.ok) {
       return sendJson(res, { ok: false, error: outcome.error }, outcome.status ?? 400);
     }
+    emitBridgeEvent(Object.freeze({ kind: 'publish-gate', subject, proposal: outcome.proposal }));
     sendJson(res, { ok: true, proposal: outcome.proposal }, 200);
   });
 
@@ -1440,6 +1618,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
           return sendJson(res, { ok: false, error: cancelled.error }, cancelled.status ?? 400);
         }
       }
+      emitBridgeEvent(Object.freeze({ kind: 'publish-gate-resolved', subject, proposalId, approved: false, cancelled: true }));
       return sendJson(res, { ok: true, cancelled: true, proposalId }, 200);
     }
     // Strictly bind confirmedByHuman from authenticated local owner `subject`;
@@ -1465,6 +1644,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     if (!outcome.ok) {
       return sendJson(res, { ok: false, error: outcome.error }, outcome.status ?? 400);
     }
+    emitBridgeEvent(Object.freeze({ kind: 'publish-gate-resolved', subject, proposalId, approved: true, cancelled: false }));
     sendJson(res, outcome, 200);
   });
 
@@ -1530,6 +1710,60 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       const otpCode = asNonEmptyString(body.otp) ?? asNonEmptyString(body.otpCode) ?? asNonEmptyString(body.code) ?? asNonEmptyString(fieldsRec?.otpCode);
       const cookieVal = asNonEmptyString(body.cookieHeader) ?? asNonEmptyString(body.cookie) ?? asNonEmptyString(body.qrToken);
       const inst = sourceInstanceId ? deps.topologyBySource.get(sourceInstanceId) : undefined;
+      const { portalUrl, isBrowserSessionTarget } = resolvePortalCredentialContext(body, subject, requestId, sourceInstanceId);
+      const authBridge = deps.getWorkshopAuthBridge?.();
+      if ((mode === 'form' || mode === 'otp') && (isBrowserSessionTarget || (mode === 'otp' && Boolean(portalUrl)))) {
+        if (!authBridge?.executeHeadlessFormLogin || !portalUrl) {
+          return sendJson(
+            res,
+            {
+              ok: false,
+              requiresVisibleBrowser: true,
+              error: {
+                code: 'requires-visible-browser',
+                message: '当前未启用无头表单登录桥接或缺少登录页地址，请点击 [WorkNerve Agent] 受控浏览器完成登录。'
+              }
+            },
+            422
+          );
+        }
+        const loginFields: Record<string, string> = {};
+        if (fieldsRec) {
+          for (const [k, v] of Object.entries(fieldsRec)) {
+            if (typeof v === 'string' && v.trim().length > 0) loginFields[k] = v;
+          }
+        }
+        if (formUser && !loginFields.username) loginFields.username = formUser;
+        if (formPass && !loginFields.password) loginFields.password = formPass;
+        if (otpCode && !loginFields.otpCode) loginFields.otpCode = otpCode;
+        const loginRes = await authBridge.executeHeadlessFormLogin({
+          url: portalUrl,
+          fields: loginFields,
+          ...(otpCode ? { otpCode } : {})
+        });
+        if (!loginRes.ok) {
+          return sendJson(
+            res,
+            {
+              ok: false,
+              requiresVisibleBrowser: loginRes.requiresVisibleBrowser !== false,
+              reason: loginRes.reason,
+              error: {
+                code: loginRes.requiresVisibleBrowser ? 'requires-visible-browser' : 'login-failed',
+                message: loginRes.reason
+              }
+            },
+            422
+          );
+        }
+        const result = await deps.handleOperatorCommand('set-cookie', {
+          subject,
+          sourceInstanceId,
+          cookieHeader: loginRes.cookieHeader,
+          expiresAt: loginRes.expiresAt
+        });
+        return finalizeOwnerCred({ ...result, authChannel: 'headless-form', finalUrl: loginRes.finalUrl });
+      }
       if ((mode === 'qr' || inst?.authMode === 'browser-session') && cookieVal) {
         const result = await deps.handleOperatorCommand('set-cookie', {
           subject,
@@ -1552,8 +1786,100 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Unsupported credential mode' } }, 400);
   });
 
-  registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential-cancel`, async (body, res) => {
-    deps.resolvePendingCredentialPrompt(asNonEmptyString(body.requestId), asNonEmptyString(body.sourceInstanceId) ?? '', { ok: false, cancelled: true, reason: 'user-cancelled' });
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential-refresh-qr`, async (body, res, subject) => {
+    const requestId = asNonEmptyString(body.requestId) ?? asNonEmptyString(body.promptId);
+    const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+    const originHost = asNonEmptyString(body.originHost);
+    const { portalUrl } = resolvePortalCredentialContext(body, subject, requestId, sourceInstanceId);
+
+    const authBridge = deps.getWorkshopAuthBridge?.();
+    if (!authBridge?.captureLoginQrCode) {
+      return sendJson(
+        res,
+        {
+          ok: false,
+          requiresVisibleBrowser: true,
+          message: '当前未启用工作坊无头登录桥接，请改用受控浏览器完成扫码登录。'
+        },
+        503
+      );
+    }
+    if (!portalUrl) {
+      return sendJson(
+        res,
+        {
+          ok: false,
+          requiresVisibleBrowser: true,
+          message: '缺少登录页地址，请改用受控浏览器完成登录。'
+        },
+        400
+      );
+    }
+    const timeoutMs = typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : undefined;
+    const ttlMs = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : 120_000;
+    const sessionKey = `${subject}:${sourceInstanceId ?? requestId ?? originHost ?? 'default'}`;
+    const qrRes = await authBridge.captureLoginQrCode({
+      url: portalUrl,
+      sessionKey,
+      ttlMs,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      onAuthenticated: async (payload) => {
+        if (!deps.getActiveGrant(subject)) return;
+        if (sourceInstanceId) {
+          const stored = await deps.handleOperatorCommand('set-cookie', {
+            subject,
+            sourceInstanceId,
+            cookieHeader: payload.cookieHeader,
+            expiresAt: payload.expiresAt
+          });
+          if (stored?.ok) {
+            deps.syncRunner.clearSourceSyncBackoff(subject, sourceInstanceId);
+            const resolved = deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+            deps.syncRunner.ensureAutoBackgroundSync(subject, { runNow: false });
+            if (!resolved) deps.syncRunner.triggerQuietBackgroundSync(subject, { force: true });
+            emitBridgeEvent(Object.freeze({ kind: 'data-changed', subject }));
+          }
+        } else if (requestId) {
+          deps.resolvePendingCredentialPrompt(requestId, '', { ok: true });
+          emitBridgeEvent(Object.freeze({ kind: 'credential-resolved', subject, requestId }));
+        }
+      }
+    });
+    if (!qrRes.ok) {
+      return sendJson(
+        res,
+        {
+          ok: false,
+          requiresVisibleBrowser: qrRes.requiresVisibleBrowser !== false,
+          reason: qrRes.reason,
+          message: qrRes.message ?? qrRes.reason
+        },
+        422
+      );
+    }
+    sendJson(
+      res,
+      {
+        ok: true,
+        qrDataUrl: qrRes.qrDataUrl,
+        expiresAt: qrRes.expiresAt,
+        refreshToken: qrRes.refreshToken,
+        ...(qrRes.liveSessionKey ? { liveSessionKey: qrRes.liveSessionKey } : {}),
+        ...(qrRes.finalUrl ? { finalUrl: qrRes.finalUrl } : {})
+      },
+      200
+    );
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential-cancel`, async (body, res, subject) => {
+    const reqId = asNonEmptyString(body.requestId) ?? asNonEmptyString(body.promptId);
+    const sid = asNonEmptyString(body.sourceInstanceId) ?? '';
+    const authBridge = deps.getWorkshopAuthBridge?.();
+    if (authBridge?.cancelQrSession) {
+      if (sid) await Promise.resolve(authBridge.cancelQrSession(`${subject}:${sid}`, 'user-cancelled')).catch(() => undefined);
+      if (reqId) await Promise.resolve(authBridge.cancelQrSession(`${subject}:${reqId}`, 'user-cancelled')).catch(() => undefined);
+    }
+    deps.resolvePendingCredentialPrompt(reqId, sid, { ok: false, cancelled: true, reason: 'user-cancelled' });
     sendJson(res, { ok: true }, 200);
   });
 
