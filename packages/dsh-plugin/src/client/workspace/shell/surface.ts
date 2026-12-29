@@ -9,6 +9,13 @@ import { exploreStyles } from '../styles/exploreStyles.ts';
 import { dayIndex } from '../map/dayIndex.ts';
 import { choiceFor, type Spotlight } from '../domain/attention.ts';
 import { computeAttentionField, computeRowGeometry, DEFAULT_GRAVITY_FACTORS, type AttentionMode, type GravityFactor } from '../domain/attentionField.ts';
+import {
+  applyCanvasArrangement,
+  DEFAULT_ARRANGEMENT,
+  describeArrangement,
+  isDefaultArrangement,
+  type CanvasArrangementSpec
+} from '../domain/arrangement.ts';
 import type { createObservation } from '../session/observation.ts';
 import { createWorkspaceSessionManager, MAX_SCENES, type WorkspaceSessionManager } from '../session/workspaceSessions.ts';
 import { deriveSceneLabel } from './sceneSwitcher.ts';
@@ -158,6 +165,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
     const [overview, toggleOverview] = React.useState(false);
+    const [arrangement, setArrangement] = React.useState<CanvasArrangementSpec>(DEFAULT_ARRANGEMENT);
     const [arrival, announce] = React.useState('');
     const [attentionMode, setAttentionModeState] = React.useState<AttentionMode>('bell');
     const [gravityFactors, setGravityFactorsState] = React.useState<readonly GravityFactor[]>(DEFAULT_GRAVITY_FACTORS);
@@ -444,7 +452,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     if (native?.syncSnapshot) {
       native.syncSnapshot(v.viewer?.nativeSession ? v.snapshot : null);
     }
+    const appliedArrangement = applyCanvasArrangement(v.rows, v, arrangement, nav.today, mine, language);
+    const applyArrangement = (nextSpec: CanvasArrangementSpec) => {
+      setArrangement(nextSpec);
+      if (isDefaultArrangement(nextSpec)) {
+        const defaultSlots = v.rows.map((_, idx) => idx);
+        if (defaultSlots.length > 0) session.applySlots(defaultSlots);
+      } else {
+        const nextApplied = applyCanvasArrangement(v.rows, v, nextSpec, nav.today, mine, language);
+        if (nextApplied.slots.length > 0) session.applySlots(nextApplied.slots);
+      }
+    };
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
+      arrangement: appliedArrangement,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
         applyPreset: id => { session.applyPreset(id); },
         inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => mapVisit(target) },
@@ -591,6 +611,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       }
       if (action.kind === 'reset') {
         setWorkScope(undefined);
+        applyArrangement(DEFAULT_ARRANGEMENT);
         session.applyPreset('auto');
         session.filter('all');
         session.reset();
@@ -618,6 +639,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       focusedReq,
       language,
       native,
+      mine,
+      arrangement,
+      appliedArrangement,
+      onApplyArrangement: applyArrangement,
       searchMenuOpen: menu === 'search',
       popoverOpen: menu !== null,
       inspectorOpen: details.length > 0,
@@ -702,6 +727,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !hideEmptyMapChrome && !detail && !menu && inspectTime(ui),
         !hideEmptyMapChrome && timeline && timelineLayer(ui, overviewRows?.slots),
         !hideEmptyMapChrome && (local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons),
+        !hideEmptyMapChrome && !local && !whole && !isDefaultArrangement(arrangement) && h('div', {
+          className: 'wn-arrangement-bar', role: 'status', 'data-arrangement-bar': ''
+        },
+          h('span', { className: 'wn-arrangement-dot', 'aria-hidden': true }),
+          h('span', { className: 'wn-arrangement-label' },
+            (language === 'en' ? 'Layout · ' : '动态排布 · ') + describeArrangement(arrangement, language)
+            + (appliedArrangement.matchedCount < appliedArrangement.totalCount
+              ? (language === 'en' ? ` (${appliedArrangement.matchedCount}/${appliedArrangement.totalCount})` : `（${appliedArrangement.matchedCount}/${appliedArrangement.totalCount} 项）`)
+              : '')),
+          h('button', {
+            type: 'button', className: 'wn-arrangement-reset', 'data-arrangement-reset': '',
+            onClick: () => applyArrangement(DEFAULT_ARRANGEMENT)
+          }, language === 'en' ? 'Reset skeleton ×' : '恢复默认骨架 ×')),
         !hideEmptyMapChrome && !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar,
         !hideEmptyMapChrome && !local && !whole && traceKey(ui),
         !hideEmptyMapChrome && minimap,

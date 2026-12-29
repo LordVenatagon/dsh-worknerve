@@ -1699,10 +1699,21 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       return undefined;
     };
 
-    const hasCapturedLocalCookie = (subject: string, host: string): boolean => {
-      if (readValidCachedCookie(subject, host)) return true;
+    const getCapturedLocalCookie = (subject: string, host: string): AuthBCapturedHostCookies | undefined => {
+      const cached = readValidCachedCookie(subject, host);
+      if (cached) return cached;
       const cand = findCandidateProbeCredential(subject, host);
-      return cand?.authMode === 'browser-session';
+      if (cand?.authMode === 'browser-session' && cand.secretValue?.trim()) {
+        return Object.freeze({
+          cookieHeader: cand.secretValue.trim(),
+          expiresAt: cand.expiresAt ?? new Date(clock() + 8 * 3600 * 1000).toISOString()
+        });
+      }
+      return undefined;
+    };
+
+    const hasCapturedLocalCookie = (subject: string, host: string): boolean => {
+      return Boolean(getCapturedLocalCookie(subject, host));
     };
 
     const supersedePendingApprovals = (subject = activeSubject, reason = 'superseded'): number => {
@@ -4233,6 +4244,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       resolvePendingCredentialPrompt,
       getPublishGate: () => activeWorkshopExtension?.publishGate,
       getWorkshopAuthBridge: () => activeWorkshopExtension?.headlessAuthBridge,
+      recordCapturedLocalCookie,
       bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
     });
@@ -4568,11 +4580,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               if (!extension.cdpExplorer) throw new Error('Workshop CDP explorer is not loaded');
               return extension.cdpExplorer.summarizeWorkshopPortalProbe(input, {
                 onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { recordCapturedLocalCookie(activeSubject, host, c); },
-                hasLocalCookieForHost: (host: string) => hasCapturedLocalCookie(activeSubject, host)
+                hasLocalCookieForHost: (host: string) => hasCapturedLocalCookie(activeSubject, host),
+                getLocalCookieForHost: (host: string) => getCapturedLocalCookie(activeSubject, host)
               });
             },
             onLocalCookieCaptured: (host: string, c: AuthBCapturedHostCookies) => { recordCapturedLocalCookie(activeSubject, host, c); },
             hasLocalCookieForHost: (host: string) => hasCapturedLocalCookie(activeSubject, host),
+            getLocalCookieForHost: (host: string) => getCapturedLocalCookie(activeSubject, host),
             previewCandidateManifest: previewCandidateManifestWithSupersede,
             layerOps: {
               upsertPersonalLayer: (s: string, e: string, g: string, spec: CustomLayerSpec) => foundation.upsertPersonalLayer(s, e, g, spec),

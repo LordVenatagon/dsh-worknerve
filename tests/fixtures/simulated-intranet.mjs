@@ -661,7 +661,10 @@ export async function startSimulatedIntranet(options = {}) {
   const jenkinsSitServer = createServer((req, res) => {
     stats.jenkinsSitCalls += 1;
     if (req.headers.authorization !== expectedSitAuth) {
-      res.writeHead(401).end();
+      res.writeHead(401, {
+        'x-jenkins': '2.387.3',
+        'www-authenticate': 'Basic realm="Jenkins"'
+      }).end();
       return;
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -715,7 +718,10 @@ export async function startSimulatedIntranet(options = {}) {
   const jenkinsProdServer = createServer((req, res) => {
     stats.jenkinsProdCalls += 1;
     if (req.headers.authorization !== expectedProdAuth) {
-      res.writeHead(401).end();
+      res.writeHead(401, {
+        'x-jenkins': '2.440.1',
+        'www-authenticate': 'Basic realm="Jenkins"'
+      }).end();
       return;
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -768,7 +774,10 @@ export async function startSimulatedIntranet(options = {}) {
   const jenkinsUatServer = createServer((req, res) => {
     stats.jenkinsUatCalls += 1;
     if (req.headers.authorization !== expectedUatAuth) {
-      res.writeHead(401).end();
+      res.writeHead(401, {
+        'x-jenkins': '2.426.3',
+        'www-authenticate': 'Basic realm="Jenkins"'
+      }).end();
       return;
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');

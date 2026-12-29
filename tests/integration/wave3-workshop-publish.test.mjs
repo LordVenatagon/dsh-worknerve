@@ -444,12 +444,14 @@ test('R2-13 / T1-02 / T1-03: Zero-Cred OSS onboarding, Jenkins 401 never misclas
   assert.equal(gitlabOut.originKey, 'https://rd.corp/gitlab');
   assert.notEqual(gitlabOut.originKey, jenkinsOut.originKey);
 
-  // 3) Bare 401 on unknown portal -> NEVER guesses GitLab!
+  // 3) Bare 401 on unknown portal -> NEVER guesses GitLab and NEVER mislabels as custom-portal (RM-06)!
   const unknownOut = JSON.parse(await probeSource.execute({ url: 'https://mystery.corp/app' }));
   assert.equal(unknownOut.ok, false);
   assert.equal(unknownOut.authRequired, true);
   assert.notEqual(unknownOut.detectedPlatform, 'gitlab');
-  assert.equal(unknownOut.detectedPlatform, 'custom-portal');
+  assert.equal(unknownOut.detectedPlatform, 'unknown');
+  assert.equal(unknownOut.needsPlatformConfirmation, true);
+  assert.ok(Array.isArray(unknownOut.suggestedPlatformChoices) && unknownOut.suggestedPlatformChoices.includes('gitlab'));
 
   // 4) Self-signed CA error -> structured Chinese CA diagnostics!
   const tlsOut = JSON.parse(await probeSource.execute({ url: 'https://intranet-ca.corp/api' }));

@@ -106,6 +106,7 @@ export type CdpObservedRequest = Readonly<{
   contentType?: string;
   isQueryLike: boolean;
   sampleKeys?: readonly string[];
+  itemFieldSchema?: Readonly<Record<string, string>>;
 }>;
 
 export type CdpProbedEndpoint = Readonly<{
@@ -113,6 +114,7 @@ export type CdpProbedEndpoint = Readonly<{
   url: string;
   status: number;
   sampleKeys: readonly string[];
+  itemFieldSchema?: Readonly<Record<string, string>>;
 }>;
 
 export type CdpBlockedMutation = Readonly<{
@@ -194,6 +196,7 @@ type TrackedRequest = {
   finished: boolean;
   isQueryLike?: boolean;
   sampleKeys?: readonly string[];
+  itemFieldSchema?: Readonly<Record<string, string>>;
 };
 
 const STATIC_ASSET_RE = /\.(?:css|js|mjs|cjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|otf|mp4|webm|avif)(?:\?|$)/i;
@@ -672,6 +675,156 @@ function sanitizeUrlForLog(rawUrl: string): string {
   } catch {
     return rawUrl.split('?')[0] ?? rawUrl;
   }
+}
+
+const ARRAY_CONTAINER_KEYS = [
+  'items',
+  'data',
+  'records',
+  'list',
+  'rows',
+  'results',
+  'entries',
+  'nodes',
+  'content',
+  'values'
+] as const;
+
+const SAFE_ENUM_HINT_KEY_RE =
+  /(?:status|state|code|type|kind|level|priority|stage|phase|category|flag)/i;
+const SAFE_ASCII_ENUM_CODE_RE = /^[A-Z][A-Z0-9_-]{1,31}$/;
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function findPrimaryObjectArray(value: unknown): readonly Readonly<Record<string, unknown>>[] | undefined {
+  const extractObjectItems = (arr: unknown): readonly Readonly<Record<string, unknown>>[] | undefined => {
+    if (!Array.isArray(arr) || arr.length === 0) return undefined;
+    const objects = arr.filter(isPlainRecord);
+    return objects.length > 0 ? objects : undefined;
+  };
+
+  if (Array.isArray(value)) {
+    return extractObjectItems(value);
+  }
+  if (!isPlainRecord(value)) return undefined;
+
+  // 1) Check well-known top-level array container keys first
+  for (const key of ARRAY_CONTAINER_KEYS) {
+    const direct = extractObjectItems(value[key]);
+    if (direct) return direct;
+  }
+  // 2) Check 1-level nested wrapper containers (e.g. data.items / result.records)
+  for (const wrapperKey of ['data', 'result', 'payload', 'body'] as const) {
+    const nested = value[wrapperKey];
+    if (!isPlainRecord(nested)) continue;
+    for (const key of ARRAY_CONTAINER_KEYS) {
+      const hit = extractObjectItems(nested[key]);
+      if (hit) return hit;
+    }
+  }
+  // 3) Fallback to first non-sensitive top-level array of plain objects
+  for (const [key, val] of Object.entries(value)) {
+    if (isSensitiveKeyName(key)) continue;
+    const hit = extractObjectItems(val);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function jsValueTypeTag(val: unknown): string {
+  if (val === null) return 'null';
+  if (Array.isArray(val)) return 'array';
+  return typeof val;
+}
+
+/**
+ * Extracts sanitized top-level JSON keys plus nested `itemFieldSchema` for array
+ * responses (field name -> JS type + safe small numeric/enum status hints only;
+ * NEVER raw user text, PII, or secrets).
+ */
+export function summarizeJsonStructure(
+  value: unknown,
+  limit = 32
+): Readonly<{
+  sampleKeys: readonly string[];
+  itemFieldSchema?: Readonly<Record<string, string>>;
+}> {
+  const sampleKeys = extractTopLevelJsonKeys(value, limit);
+  const items = findPrimaryObjectArray(value);
+  if (!items || items.length === 0) {
+    return Object.freeze({ sampleKeys });
+  }
+
+  const fieldOrder: string[] = [];
+  const fieldTypes = new Map<string, Set<string>>();
+  const numericSamples = new Map<string, Set<number>>();
+  const enumSamples = new Map<string, Set<string>>();
+
+  for (const item of items.slice(0, 20)) {
+    for (const [key, rawVal] of Object.entries(item)) {
+      if (!key || key.length > 80 || isSensitiveKeyName(key)) continue;
+      if (!fieldTypes.has(key)) {
+        if (fieldOrder.length >= limit) continue;
+        fieldOrder.push(key);
+        fieldTypes.set(key, new Set<string>());
+      }
+      const typeTag = jsValueTypeTag(rawVal);
+      fieldTypes.get(key)!.add(typeTag);
+
+      if (SAFE_ENUM_HINT_KEY_RE.test(key)) {
+        if (
+          typeof rawVal === 'number' &&
+          Number.isFinite(rawVal) &&
+          Number.isInteger(rawVal) &&
+          rawVal >= -9_999 &&
+          rawVal <= 99_999
+        ) {
+          let nums = numericSamples.get(key);
+          if (!nums) {
+            nums = new Set<number>();
+            numericSamples.set(key, nums);
+          }
+          if (nums.size < 6) nums.add(rawVal);
+        } else if (typeof rawVal === 'string' && SAFE_ASCII_ENUM_CODE_RE.test(rawVal)) {
+          let enums = enumSamples.get(key);
+          if (!enums) {
+            enums = new Set<string>();
+            enumSamples.set(key, enums);
+          }
+          if (enums.size < 6) enums.add(rawVal);
+        }
+      }
+    }
+  }
+
+  if (fieldOrder.length === 0) {
+    return Object.freeze({ sampleKeys });
+  }
+
+  const schema: Record<string, string> = {};
+  for (const key of fieldOrder) {
+    const types = [...(fieldTypes.get(key) ?? [])];
+    const nonNull = types.filter(t => t !== 'null');
+    const orderedTypes = types.includes('null') ? [...nonNull, 'null'] : nonNull;
+    const baseType = orderedTypes.join(' | ') || 'unknown';
+    const nums = numericSamples.get(key);
+    const enums = enumSamples.get(key);
+    if (nums && nums.size > 0) {
+      const sortedNums = [...nums].sort((a, b) => a - b);
+      schema[key] = `${baseType} (samples: ${sortedNums.join(', ')})`;
+    } else if (enums && enums.size > 0) {
+      schema[key] = `${baseType} (samples: ${[...enums].join(', ')})`;
+    } else {
+      schema[key] = baseType;
+    }
+  }
+
+  return Object.freeze({
+    sampleKeys,
+    itemFieldSchema: Object.freeze(schema)
+  });
 }
 
 function extractTopLevelJsonKeys(value: unknown, limit = 32): readonly string[] {
@@ -1794,6 +1947,7 @@ export async function exploreTargetWithCdp(
       }
 
       let sampleKeys: readonly string[] | undefined;
+      let itemFieldSchema: Readonly<Record<string, string>> | undefined;
       if (req.finished && typeof req.contentType === 'string' && req.contentType.toLowerCase().includes('json')) {
         try {
           const bodyRes = await cdp.send('Network.getResponseBody', { requestId: req.requestId }, 2_000);
@@ -1802,8 +1956,9 @@ export async function exploreTargetWithCdp(
               ? Buffer.from(bodyRes.body, 'base64').toString('utf8')
               : bodyRes.body;
             const parsed = JSON.parse(decoded);
-            const keys = extractTopLevelJsonKeys(parsed);
-            if (keys.length > 0) sampleKeys = keys;
+            const struct = summarizeJsonStructure(parsed);
+            if (struct.sampleKeys.length > 0) sampleKeys = struct.sampleKeys;
+            if (struct.itemFieldSchema) itemFieldSchema = struct.itemFieldSchema;
           }
         } catch {
           /* body may be evicted or non-JSON */
@@ -1816,7 +1971,8 @@ export async function exploreTargetWithCdp(
         ...(req.status !== undefined ? { status: req.status } : {}),
         ...(req.contentType ? { contentType: req.contentType } : {}),
         isQueryLike: queryLike,
-        ...(sampleKeys ? { sampleKeys } : {})
+        ...(sampleKeys ? { sampleKeys } : {}),
+        ...(itemFieldSchema ? { itemFieldSchema } : {})
       }));
     }
 
@@ -1845,16 +2001,8 @@ export async function exploreTargetWithCdp(
             };
             const res = await fetch(url, init);
             const text = await res.text();
-            let keys = [];
-            try {
-              const json = JSON.parse(text);
-              if (Array.isArray(json) && json.length > 0 && json[0] && typeof json[0] === 'object') {
-                keys = Object.keys(json[0]);
-              } else if (json && typeof json === 'object' && !Array.isArray(json)) {
-                keys = Object.keys(json);
-              }
-            } catch {}
-            return JSON.stringify({ status: res.status, keys });
+            const boundedText = text.length <= 262144 ? text : '';
+            return JSON.stringify({ status: res.status, text: boundedText });
           })()`;
 
           const evalRes = await cdp.send('Runtime.evaluate', {
@@ -1865,17 +2013,26 @@ export async function exploreTargetWithCdp(
 
           const rawJson = evalRes?.result?.value;
           if (typeof rawJson === 'string') {
-            const parsed = JSON.parse(rawJson) as { status?: number; keys?: unknown };
+            const parsed = JSON.parse(rawJson) as { status?: number; text?: string };
             const status = typeof parsed.status === 'number' ? parsed.status : 0;
-            const rawKeys = Array.isArray(parsed.keys) ? parsed.keys : [];
-            const safeKeys = rawKeys
-              .filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 80 && !isSensitiveKeyName(k))
-              .slice(0, 32);
+            let safeKeys: readonly string[] = Object.freeze([]);
+            let itemFieldSchema: Readonly<Record<string, string>> | undefined;
+            if (typeof parsed.text === 'string' && parsed.text.length > 0) {
+              try {
+                const bodyJson = JSON.parse(parsed.text);
+                const struct = summarizeJsonStructure(bodyJson);
+                safeKeys = struct.sampleKeys;
+                itemFieldSchema = struct.itemFieldSchema;
+              } catch {
+                /* non-JSON L1 body */
+              }
+            }
             l1ProbedEndpoints.push(Object.freeze({
               method: parsedSpec.method,
               url: sanitizeUrlForLog(parsedSpec.url),
               status,
-              sampleKeys: Object.freeze(safeKeys)
+              sampleKeys: safeKeys,
+              ...(itemFieldSchema ? { itemFieldSchema } : {})
             }));
           }
         } catch {
@@ -2321,13 +2478,15 @@ export async function summarizeWorkshopPortalProbe(
     status?: number;
     readOnly: true;
     responseFieldKeys: string[];
+    itemFieldSchema?: Record<string, string>;
   }>();
 
   const registerCandidate = (
     method: string,
     rawUrl: string,
     status: number | undefined,
-    sampleKeys: readonly string[] | undefined
+    sampleKeys: readonly string[] | undefined,
+    itemFieldSchema?: Readonly<Record<string, string>>
   ) => {
     if (status !== undefined && (status < 200 || status >= 400)) return;
     let pathname = rawUrl;
@@ -2348,6 +2507,9 @@ export async function summarizeWorkshopPortalProbe(
         if (existing.responseFieldKeys.length >= 16) break;
         if (!existing.responseFieldKeys.includes(k)) existing.responseFieldKeys.push(k);
       }
+      if (itemFieldSchema) {
+        existing.itemFieldSchema = { ...(existing.itemFieldSchema ?? {}), ...itemFieldSchema };
+      }
       if (existing.status === undefined && status !== undefined) {
         existing.status = status;
       }
@@ -2359,22 +2521,24 @@ export async function summarizeWorkshopPortalProbe(
       path: pathname,
       ...(status !== undefined ? { status } : {}),
       readOnly: true,
-      responseFieldKeys: incomingKeys.slice(0, 12)
+      responseFieldKeys: incomingKeys.slice(0, 12),
+      ...(itemFieldSchema ? { itemFieldSchema: { ...itemFieldSchema } } : {})
     });
   };
 
   for (const req of cdpRes.l0ObservedRequests) {
     if (!req.isQueryLike) continue;
-    registerCandidate(req.method, req.url, req.status, req.sampleKeys);
+    registerCandidate(req.method, req.url, req.status, req.sampleKeys, req.itemFieldSchema);
   }
   for (const ep of cdpRes.l1ProbedEndpoints) {
-    registerCandidate(ep.method, ep.url, ep.status, ep.sampleKeys);
+    registerCandidate(ep.method, ep.url, ep.status, ep.sampleKeys, ep.itemFieldSchema);
   }
 
   const candidateOps = [...candidateByMethodPath.values()].map(op =>
     Object.freeze({
       ...op,
-      responseFieldKeys: Object.freeze([...op.responseFieldKeys])
+      responseFieldKeys: Object.freeze([...op.responseFieldKeys]),
+      ...(op.itemFieldSchema ? { itemFieldSchema: Object.freeze({ ...op.itemFieldSchema }) } : {})
     })
   );
 
@@ -2387,13 +2551,16 @@ export async function summarizeWorkshopPortalProbe(
   const redirectLocation = cdpRes.redirectLocation;
   const redirectedToLogin = Boolean(redirectLocation && isLoginPageUrl(redirectLocation));
   const redirectedFromPortalToLogin = !isLoginPageUrl(input.url) && isLoginPageUrl(resolvedFinalUrl);
+  const hasAuthenticatedCookie =
+    cookieCaptured ||
+    Boolean((cdpRes.injectedCookiesCount ?? 0) > 0 && hooks?.hasLocalCookieForHost?.(parsed.host));
 
   const recommendedPortalPlugin =
     candidateOps.length > 0
       ? Object.freeze({
           pluginId: `enterprise.${derivePortalPluginSlug(input.label, parsed.hostname)}.portal`,
           pluginVersion: '1.0.0',
-          authMode: cookieCaptured ? 'browser-session' : 'public',
+          authMode: hasAuthenticatedCookie ? 'browser-session' : 'public',
           allowedOperations: Object.freeze([...new Set(candidateOps.map(op => op.key))]),
           observedEndpoints: Object.freeze(
             candidateOps.map(op =>
@@ -2401,7 +2568,8 @@ export async function summarizeWorkshopPortalProbe(
                 operation: op.key,
                 method: op.method,
                 path: op.path,
-                responseFieldKeys: op.responseFieldKeys
+                responseFieldKeys: op.responseFieldKeys,
+                ...(op.itemFieldSchema ? { itemFieldSchema: op.itemFieldSchema } : {})
               })
             )
           )

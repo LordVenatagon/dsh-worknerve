@@ -17,6 +17,7 @@ import type {
   NativeAddress,
   NativeLink,
   NativeOutcome,
+  NextGenEvent,
   NextGenWorkspaceSnapshot,
   VerifiedSession
 } from '@worknerve/contracts/nextgen';
@@ -41,6 +42,7 @@ import {
   type AskMapRequest,
   type AskMapResponse,
   type AskMapSuggestedWorkspace,
+  type SessionTargetSuggestion,
   type StoredSessionLink,
   type SubmitBusinessFeedbackInput
 } from '@worknerve/core/structure';
@@ -118,6 +120,74 @@ export type BranchDriftInfo = Readonly<{
   completedTurns: number;
 }>;
 
+export type BriefEpistemicState = 'clean' | 'unknown' | 'drifted';
+
+export type BriefDeliverySignal = Readonly<{
+  kind: 'build' | 'mr' | 'event';
+  label: string;
+  tone: 'ok' | 'fail' | 'warn' | 'info';
+  at?: string;
+}>;
+
+export type BriefPainAlert = Readonly<{
+  kind: 'build-failure' | 'reschedule' | 'source-stale' | 'source-quarantined' | 'epistemic-drifted';
+  severity: 'error' | 'warn';
+  message: string;
+  source?: string;
+  at?: string;
+}>;
+
+export type TargetLinkedSessionSummary = Readonly<{
+  sessionId: string;
+  workspaceId: string;
+  workspaceTitle?: string;
+  title: string;
+  gitBranch?: string;
+  completedTurns: number;
+  antiRebindLocked: boolean;
+  primary: boolean;
+  recentActivity: NativeActivity | null;
+}>;
+
+export type TargetSuggestedSessionSummary = Readonly<{
+  sessionId: string;
+  workspaceId: string;
+  workspaceTitle?: string;
+  sessionTitle?: string;
+  gitBranch?: string;
+  confidence: 'high' | 'medium';
+  reasons: readonly string[];
+  suggestedTarget: Readonly<{
+    kind: 'requirement' | 'task';
+    id: string;
+    requirementId: string;
+    title: string;
+  }>;
+}>;
+
+export type TargetActiveSessionSummary = Readonly<{
+  sessionId: string;
+  workspaceId: string;
+  workspaceTitle?: string;
+  title: string;
+  gitBranch?: string;
+  completedTurns: number;
+  antiRebindLocked: boolean;
+  status: 'unbound' | 'bound-here' | 'bound-other' | 'locked-other';
+  boundTarget?: Readonly<{
+    kind: BusinessTarget['kind'];
+    id: string;
+    requirementId: string;
+    title?: string;
+  }>;
+}>;
+
+export type TargetSessionsPanorama = Readonly<{
+  linked: readonly TargetLinkedSessionSummary[];
+  suggested: readonly TargetSuggestedSessionSummary[];
+  activeSession: TargetActiveSessionSummary | null;
+}>;
+
 type PendingBindEntry = {
   target: BusinessTarget;
   extraTargets: readonly BusinessTarget[];
@@ -138,6 +208,73 @@ const SIMPLE_FILTER_ONLY_RE =
   /^(?:重置|复位|清除筛选|恢复默认|全部|全图|所有需求|已完成|已完结|进行中|reset|clear\s+filter|show\s+all|all|active|completed)$/i;
 const PR_URL_RE = /https?:\/\/[^\s)"'<>]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/gi;
 const GH_PR_CREATE_RE = /\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b([^\r\n]{0,160})/gi;
+const SIGNAL_FAIL_RE = /(?:\b(?:fail(?:ed|ure)?|error|broken|aborted|unstable|rejected|closed)\b|失败|异常|告警|未通过|阻塞)/i;
+const SIGNAL_OK_RE = /(?:\b(?:success|passed|merged|deployed|ok|green|done)\b|成功|已合入|已合并|通过|已发布)/i;
+const SIGNAL_WARN_RE = /(?:\b(?:warn(?:ing)?|pending|running|in[\s_-]?progress|queued|stale|conflict|draft|open)\b|进行中|待审核|待复测|改期|冲突|警告)/i;
+
+function extractUserTextFromEventData(data: any): string[] {
+  if (!data || typeof data !== 'object') return [];
+  const sourceKind = data.source?.kind;
+  if (typeof sourceKind === 'string' && sourceKind !== 'user') return [];
+  const out: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val === 'string') {
+      const cleaned = scrubSecretText(val).trim();
+      if (cleaned) out.push(cleaned);
+    }
+  };
+  push(data.text);
+  if (typeof data.content === 'string') {
+    push(data.content);
+  } else if (Array.isArray(data.content)) {
+    for (const block of data.content) {
+      if (typeof block === 'string') push(block);
+      else if (block && typeof block === 'object') {
+        if (block.type === 'text' || block.type === undefined) push(block.text);
+      }
+    }
+  }
+  return out;
+}
+
+function classifyDeliverySignal(ev: NextGenEvent): BriefDeliverySignal {
+  const typeLower = (ev.type ?? '').toLowerCase();
+  const sourceLower = (ev.source ?? '').toLowerCase();
+  const rawLabel = (ev.label ?? '').trim();
+  const kind: BriefDeliverySignal['kind'] =
+    typeLower === 'delivery-build' ||
+    /build|deploy|jenkins|ci|pipeline/.test(typeLower) ||
+    /jenkins|ci-cd/.test(sourceLower)
+      ? 'build'
+      : typeLower === 'code-activity' ||
+          /\b(?:mr|pr|pull|merge)\b|!\d+/i.test(rawLabel) ||
+          /gitlab|github/.test(sourceLower)
+        ? 'mr'
+        : 'event';
+  const tone: BriefDeliverySignal['tone'] = SIGNAL_FAIL_RE.test(rawLabel)
+    ? 'fail'
+    : SIGNAL_OK_RE.test(rawLabel)
+      ? 'ok'
+      : SIGNAL_WARN_RE.test(rawLabel)
+        ? 'warn'
+        : 'info';
+  let label = rawLabel.replace(/^\[([^\]]+)\]\s*/, '$1 · ');
+  if (kind === 'build' && ev.environment && !label.toLowerCase().includes(ev.environment.toLowerCase())) {
+    label = `${ev.environment} · ${label}`;
+  }
+  if (label.length > 56) label = label.slice(0, 55) + '…';
+  return Object.freeze({
+    kind,
+    label: label || ev.id,
+    tone,
+    ...(ev.at ? { at: ev.at } : {})
+  });
+}
+
+function suggestionFingerprint(s: SessionTargetSuggestion | undefined): string {
+  if (!s) return '';
+  return `${s.kind}:${s.id}:${s.confidence}:${s.reasons.join('|')}`;
+}
 
 const exact = (body: ObjectBody, keys: string[]) =>
   Object.keys(body).length === keys.length && keys.every(k => Object.hasOwn(body, k));
@@ -297,6 +434,9 @@ export function createLiveEnterpriseBindings(
     { turn: number; start: number; at: string; end: (outcome: Exclude<NativeOutcome, 'running'>, observation?: 'observed' | 'unknown') => void }
   >();
   const bindingsBySubject = new Map<string, Map<string, SessionRecord>>();
+  const liveRecentUserTextBySession = new Map<string, string[]>();
+  const liveTitleBySession = new Map<string, string>();
+  const lastTopSuggestionKeyBySession = new Map<string, string>();
   let bindingRevision = 1;
   let stopped = false;
   let observationWorkspaceIdCache: string | undefined;
@@ -882,6 +1022,7 @@ export function createLiveEnterpriseBindings(
     if (!transitioned.replayed) {
       bindingRevision = transitioned.revision;
       persistSessionRecord(rec, subject);
+      lastTopSuggestionKeyBySession.delete(verified.sessionId);
     }
     return Object.freeze({ ok: true as const, replayed: transitioned.replayed, revision: bindingRevision });
   }
@@ -958,6 +1099,7 @@ export function createLiveEnterpriseBindings(
     map.set(key, rec);
     bindingRevision += 1;
     persistSessionRecord(rec, subject);
+    lastTopSuggestionKeyBySession.delete(sessionId);
     changed();
     return Object.freeze({
       ok: true as const,
@@ -1122,13 +1264,56 @@ export function createLiveEnterpriseBindings(
     ctx.inject(['systemPrompt'], (spCtx: any) => { registerSystemPromptContext(spCtx.systemPrompt); });
   }
 
+  function recheckUnboundSessionRecognition(sessionId: string): boolean {
+    if (stopped || !enterprise.isAuthorized()) return false;
+    const verified = resolveLiveVerified(sessionId);
+    const subjectBindings = getSubjectBindings();
+    const rec = verified
+      ? subjectBindings.get(sessionKey(verified.workspaceId, verified.sessionId))
+      : findSessionRecordBySessionId(subjectBindings, sessionId);
+    if (rec && rec.links.length > 0) {
+      lastTopSuggestionKeyBySession.delete(sessionId);
+      return false;
+    }
+    const snapshot = currentSnapshot();
+    if (!snapshot) return false;
+    const ctxText = extractSessionSearchText(sessionId);
+    const git = ctxText.workspaceCwd ? enterprise.inspectWorkspaceGit(ctxText.workspaceCwd) : { isGitRepo: false };
+    const suggestions = scoreSessionAgainstSnapshot(snapshot, ctxText, git, enterprise.getTopologyHints());
+    const nextFp = suggestionFingerprint(suggestions[0]);
+    const prevFp = lastTopSuggestionKeyBySession.get(sessionId) ?? '';
+    if (nextFp !== prevFp) {
+      lastTopSuggestionKeyBySession.set(sessionId, nextFp);
+      changed();
+      return true;
+    }
+    return false;
+  }
+
   if (typeof ctx.on === 'function') {
     const offSessionEvent = ctx.on('session/event', (session: any, event: any) => {
       if (stopped || !session || typeof session.id !== 'string' || !event) return;
       const sessionId = session.id;
       try {
         if (pendingAutoBinds.size > 0) void tryAutoBindSession(sessionId);
-        if (event.type === 'turn/start') {
+        if (event.type === 'user/message') {
+          const chunks = extractUserTextFromEventData(event.data);
+          if (chunks.length > 0) {
+            const existing = liveRecentUserTextBySession.get(sessionId) ?? [];
+            const next = [...existing];
+            for (const c of chunks) {
+              if (next[next.length - 1] !== c) next.push(c);
+            }
+            liveRecentUserTextBySession.set(sessionId, next.slice(-12));
+          }
+          recheckUnboundSessionRecognition(sessionId);
+        } else if (event.type === 'session/title' || event.type === 'session/rename') {
+          const rawTitle = event.data?.title ?? event.data?.name;
+          if (typeof rawTitle === 'string' && rawTitle.trim()) {
+            liveTitleBySession.set(sessionId, scrubSecretText(rawTitle.trim()));
+          }
+          recheckUnboundSessionRecognition(sessionId);
+        } else if (event.type === 'turn/start') {
           const prev = activeTurnBySession.get(sessionId);
           if (prev) { activeTurnBySession.delete(sessionId); try { prev.end('unknown', 'unknown'); } catch { /* ignore */ } }
           const verified = resolveLiveVerified(sessionId);
@@ -1523,6 +1708,9 @@ export function createLiveEnterpriseBindings(
     pendingAutoBinds.clear();
     pendingProposals.clear();
     bindingsBySubject.clear();
+    liveRecentUserTextBySession.clear();
+    liveTitleBySession.clear();
+    lastTopSuggestionKeyBySession.clear();
     for (const [sid, active] of activeTurnBySession) {
       activeTurnBySession.delete(sid);
       try { active.end('unknown', 'unknown'); } catch { /* ignore */ }
@@ -1664,9 +1852,21 @@ export function createLiveEnterpriseBindings(
           const t = ev?.data?.title ?? ev?.data?.name;
           if (typeof t === 'string' && t.trim()) title = t.trim();
         }
-        if (ev?.type === 'user/message' && ev?.data?.source?.kind === 'user' && Array.isArray(ev.data.content)) {
-          for (const block of ev.data.content) {
-            if (block?.type === 'text' && typeof block.text === 'string') userChunks.push(block.text);
+        if (ev?.type === 'user/message') {
+          for (const chunk of extractUserTextFromEventData(ev.data)) {
+            userChunks.push(chunk);
+          }
+        }
+      }
+      const liveTitle = liveTitleBySession.get(sessionId);
+      if (liveTitle) title = liveTitle;
+      const buffered = liveRecentUserTextBySession.get(sessionId);
+      if (buffered && buffered.length > 0) {
+        const seen = new Set(userChunks);
+        for (const chunk of buffered) {
+          if (!seen.has(chunk)) {
+            seen.add(chunk);
+            userChunks.push(chunk);
           }
         }
       }
@@ -1752,10 +1952,130 @@ export function createLiveEnterpriseBindings(
         : standalone
           ? [{ id: standalone.id, title: standalone.title, state: standalone.state, phaseTitle: standalone.taskType ?? '独立任务', plannedDate: standalone.plannedDate ?? null, owners: standalone.ownerIds.map(id => peopleById.get(id) ?? id) }]
           : [];
-      const recentEvents = snapshot.events
-        .filter(ev => ev.requirementId === primary.requirementId || ev.objectId === primary.id)
-        .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')).slice(0, 6)
+      const targetScopeIds = new Set<string>([primary.id, primary.requirementId]);
+      if (req) {
+        for (const ph of req.phases) {
+          targetScopeIds.add(ph.id);
+          for (const tk of ph.tasks) targetScopeIds.add(tk.id);
+        }
+      }
+      const correlatedEvents = snapshot.events
+        .filter(ev =>
+          ev.requirementId === primary.requirementId ||
+          (ev.objectId ? targetScopeIds.has(ev.objectId) : false)
+        )
+        .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+      const recentEvents = correlatedEvents.slice(0, 6)
         .map(ev => ({ id: ev.id, type: ev.type, label: ev.label, at: ev.at ?? null, source: ev.source ?? null, environment: ev.environment ?? null }));
+      const classifiedEvents = correlatedEvents.map(ev => ({ ev, signal: classifyDeliverySignal(ev) }));
+      const primaryDeliverySignals = classifiedEvents.filter(x => x.signal.kind === 'build' || x.signal.kind === 'mr').map(x => x.signal);
+      const fallbackDeliverySignals = classifiedEvents.filter(x => x.signal.kind === 'event').map(x => x.signal);
+      const deliverySignals: readonly BriefDeliverySignal[] = Object.freeze(
+        [...primaryDeliverySignals, ...fallbackDeliverySignals].slice(0, 3)
+      );
+
+      const targetSources = new Set<string>();
+      const provConflicts: string[] = [];
+      if (snapshot.provenance) {
+        for (const [pk, entry] of Object.entries(snapshot.provenance)) {
+          if (!entry) continue;
+          const matchesTarget =
+            targetScopeIds.has(pk) ||
+            pk.startsWith(`${primary.id}.`) ||
+            pk.startsWith(`${primary.requirementId}.`);
+          if (!matchesTarget) continue;
+          if (entry.source) targetSources.add(entry.source);
+          if (entry.conflict) provConflicts.push(entry.conflict);
+        }
+      }
+      if (req) {
+        for (const ph of req.phases) {
+          for (const tk of ph.tasks) {
+            if (tk.reference?.source) targetSources.add(tk.reference.source);
+          }
+        }
+      }
+      if (standalone) {
+        if (standalone.sourceInstanceId) targetSources.add(standalone.sourceInstanceId);
+        if (standalone.reference?.source) targetSources.add(standalone.reference.source);
+      }
+      for (const ev of correlatedEvents) {
+        if (ev.source) targetSources.add(ev.source);
+      }
+
+      const rec = getSubjectBindings().get(sessionKey(verified.workspaceId, verified.sessionId));
+      const dq = snapshot.dataQuality;
+      const quarantinedGroups = dq?.quarantinedGroups ?? [];
+      const staleSources = dq?.staleSources ?? [];
+      const matchedStale = targetSources.size > 0
+        ? staleSources.filter(s => targetSources.has(s.source))
+        : staleSources;
+      const spaceId = rec?.spaceId ?? dq?.spaceId ?? 's_root';
+      const spaceEpistemic = dq?.perSpaceStates?.find(s => s.spaceId === spaceId)?.epistemicState;
+      const epistemicState: BriefEpistemicState =
+        dq?.epistemicState === 'drifted' ||
+        spaceEpistemic === 'drifted' ||
+        quarantinedGroups.length > 0 ||
+        provConflicts.length > 0
+          ? 'drifted'
+          : dq?.epistemicState === 'unknown' ||
+              dq?.epistemicState === 'blind' ||
+              spaceEpistemic === 'unknown' ||
+              spaceEpistemic === 'blind' ||
+              staleSources.length > 0
+            ? 'unknown'
+            : 'clean';
+
+      const painAlerts: BriefPainAlert[] = [];
+      const seenBuildEnv = new Set<string>();
+      for (const { ev, signal } of classifiedEvents) {
+        if (signal.kind !== 'build') continue;
+        const envKey = (ev.environment ?? ev.source ?? '_default').toLowerCase();
+        if (seenBuildEnv.has(envKey)) continue;
+        seenBuildEnv.add(envKey);
+        if (signal.tone === 'fail') {
+          painAlerts.push(Object.freeze({
+            kind: 'build-failure' as const,
+            severity: 'error' as const,
+            message: `构建失败：${signal.label}`,
+            ...(ev.source ? { source: ev.source } : {}),
+            ...(signal.at ? { at: signal.at } : {})
+          }));
+        }
+      }
+      if (req && req.changes.length > 0) {
+        painAlerts.push(Object.freeze({
+          kind: 'reschedule' as const,
+          severity: 'warn' as const,
+          message: `需求已改期 ${req.changes.length} 次（原 ${req.originalPlan} → 现 ${req.currentPlan}）`
+        }));
+      }
+      for (const q of quarantinedGroups.slice(0, 2)) {
+        painAlerts.push(Object.freeze({
+          kind: 'source-quarantined' as const,
+          severity: 'error' as const,
+          message: `规则组「${q.groupKey}」已隔离：${q.reason}`,
+          source: q.groupKey,
+          ...(q.quarantinedAt ? { at: q.quarantinedAt } : {})
+        }));
+      }
+      for (const s of (matchedStale.length > 0 ? matchedStale : staleSources).slice(0, 2)) {
+        painAlerts.push(Object.freeze({
+          kind: 'source-stale' as const,
+          severity: 'warn' as const,
+          message: `数据源「${s.source}」数据过旧：${s.reason}`,
+          source: s.source,
+          ...(s.lastObservedAt ? { at: s.lastObservedAt } : {})
+        }));
+      }
+      if (epistemicState === 'drifted' && quarantinedGroups.length === 0) {
+        painAlerts.push(Object.freeze({
+          kind: 'epistemic-drifted' as const,
+          severity: 'error' as const,
+          message: provConflicts[0] || '当前目标观测状态存在偏差（Drifted），请核对权威数据源。'
+        }));
+      }
+
       const documents = snapshot.documents
         .filter(d => d.links.includes(primary.requirementId) || d.links.includes(primary.id)).slice(0, 5)
         .map(d => ({ id: d.id, title: d.title, kind: d.kind, version: d.version }));
@@ -1765,13 +2085,15 @@ export function createLiveEnterpriseBindings(
         ...(snapshot.hostArtifacts ?? []).filter(a => !reqArts.some(r => r.id === a.id) && (a.targetId === primary.id || a.sessionId === sessionId))
       ];
       const built = buildBoundContextForSession(sessionId);
-      const rec = getSubjectBindings().get(sessionKey(verified.workspaceId, verified.sessionId));
       const completedTurns = countCompletedTurns(rec, sessionId);
       const branchDrift = computeBranchDrift(rec, sessionId);
       return Object.freeze({
         bound: true as const, workspaceId: verified.workspaceId, sessionId: verified.sessionId,
         completedTurns,
         antiRebindLocked: completedTurns >= 1,
+        epistemicState,
+        deliverySignals,
+        painAlerts: Object.freeze(painAlerts),
         ...(rec?.boundGitBranch ? { boundGitBranch: rec.boundGitBranch } : {}),
         ...(branchDrift ? { branchDrift } : {}),
         primary: { kind: primary.kind, id: primary.id, requirementId: primary.requirementId, title: primary.title },
@@ -1784,10 +2106,152 @@ export function createLiveEnterpriseBindings(
     const ctxText = extractSessionSearchText(sessionId);
     const git = ctxText.workspaceCwd ? enterprise.inspectWorkspaceGit(ctxText.workspaceCwd) : { isGitRepo: false };
     const suggestions = scoreSessionAgainstSnapshot(snapshot, ctxText, git, enterprise.getTopologyHints());
+    lastTopSuggestionKeyBySession.set(sessionId, suggestionFingerprint(suggestions[0]));
     return Object.freeze({
       bound: false as const, workspaceId: verified.workspaceId, sessionId: verified.sessionId,
       ...(git.branch ? { gitBranch: git.branch } : {}),
       dataQuality: snapshot.dataQuality ?? null, suggestions: suggestions.slice(0, 5)
+    });
+  }
+
+  function getTargetSessions(input: Readonly<{
+    target: BusinessTarget;
+    activeSessionId?: string;
+  }>): TargetSessionsPanorama {
+    if (stopped || !enterprise.isAuthorized()) {
+      return Object.freeze({ linked: Object.freeze([]), suggested: Object.freeze([]), activeSession: null });
+    }
+    const snapshot = currentSnapshot();
+    const wsList = (ctx.workspaceRegistry?.list?.() ?? []) as any[];
+    const wsById = new Map<string, any>();
+    for (const w of wsList) if (w?.id) wsById.set(String(w.id), w);
+    const archived = new Set<string>(
+      Array.isArray(ctx.workspaceRegistry?.archivedSessionIds) ? ctx.workspaceRegistry.archivedSessionIds : []
+    );
+    const subjectBindings = getSubjectBindings();
+    const target = input.target;
+
+    const linked: TargetLinkedSessionSummary[] = [];
+    const linkedIds = new Set<string>();
+    for (const rec of subjectBindings.values()) {
+      if (archived.has(rec.sessionId)) continue;
+      const hit = rec.links.find(l => sameBusinessTarget(l, target));
+      if (!hit) continue;
+      const ws = wsById.get(rec.workspaceId);
+      const wsCwd = String(ws?.cwd ?? ws?.path ?? '');
+      const wsTitle = ws?.title ? String(ws.title) : undefined;
+      const extracted = extractSessionSearchText(rec.sessionId);
+      const gitBranch = rec.boundGitBranch || (wsCwd ? enterprise.inspectWorkspaceGit(wsCwd).branch : undefined);
+      const completedTurns = countCompletedTurns(rec, rec.sessionId);
+      linkedIds.add(rec.sessionId);
+      linked.push(Object.freeze({
+        sessionId: rec.sessionId,
+        workspaceId: rec.workspaceId,
+        ...(wsTitle ? { workspaceTitle: wsTitle } : {}),
+        title: extracted.title || rec.sessionId.replace(/^session-/, '').slice(0, 8),
+        ...(gitBranch ? { gitBranch } : {}),
+        completedTurns,
+        antiRebindLocked: completedTurns >= 1,
+        primary: Boolean(hit.primary),
+        recentActivity: rec.activities.at(-1) ?? null
+      }));
+    }
+
+    const recognized = scanSessionRecognitions().items;
+    const suggested: TargetSuggestedSessionSummary[] = [];
+    for (const item of recognized) {
+      if (item.alreadyBound || linkedIds.has(item.sessionId)) continue;
+      const matchesTarget =
+        sameBusinessTarget(item.suggestedTarget, target) ||
+        (target.kind === 'requirement' && item.suggestedTarget.requirementId === target.id);
+      if (!matchesTarget) continue;
+      const ws = wsById.get(item.workspaceId);
+      const wsTitle = ws?.title ? String(ws.title) : undefined;
+      suggested.push(Object.freeze({
+        sessionId: item.sessionId,
+        workspaceId: item.workspaceId,
+        ...(wsTitle ? { workspaceTitle: wsTitle } : {}),
+        ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+        ...(item.gitBranch ? { gitBranch: item.gitBranch } : {}),
+        confidence: item.confidence,
+        reasons: item.reasons,
+        suggestedTarget: item.suggestedTarget
+      }));
+    }
+
+    let resolvedActiveSid: string | undefined =
+      input.activeSessionId && validId(input.activeSessionId) && !archived.has(input.activeSessionId)
+        ? input.activeSessionId
+        : undefined;
+    if (!resolvedActiveSid && typeof ctx.sessions?.activeSessionId === 'string' && !archived.has(ctx.sessions.activeSessionId)) {
+      resolvedActiveSid = ctx.sessions.activeSessionId;
+    }
+    if (!resolvedActiveSid && typeof ctx.uiWorkspace?.activeSessionId === 'string' && !archived.has(ctx.uiWorkspace.activeSessionId)) {
+      resolvedActiveSid = ctx.uiWorkspace.activeSessionId;
+    }
+    if (!resolvedActiveSid) {
+      for (const w of wsList) {
+        for (const sid of (Array.isArray(w?.sessionIds) ? w.sessionIds : [])) {
+          if (typeof sid !== 'string' || archived.has(sid)) continue;
+          const live = ctx.sessions?.get?.(sid);
+          if (live && ((live.retainedBy?.mainView ?? 0) > 0 || live.active === true)) {
+            resolvedActiveSid = sid;
+            break;
+          }
+        }
+        if (resolvedActiveSid) break;
+      }
+    }
+
+    let activeSession: TargetActiveSessionSummary | null = null;
+    if (resolvedActiveSid) {
+      const ws = wsList.find((w: any) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(resolvedActiveSid));
+      const existingRec = findSessionRecordBySessionId(subjectBindings, resolvedActiveSid, ws?.id ? String(ws.id) : undefined);
+      const wsId = String(ws?.id ?? existingRec?.workspaceId ?? '');
+      if (wsId) {
+        const wsCwd = String(ws?.cwd ?? ws?.path ?? '');
+        const wsTitle = ws?.title ? String(ws.title) : undefined;
+        const extracted = extractSessionSearchText(resolvedActiveSid);
+        const gitBranch = existingRec?.boundGitBranch || (wsCwd ? enterprise.inspectWorkspaceGit(wsCwd).branch : undefined);
+        const completedTurns = countCompletedTurns(existingRec, resolvedActiveSid);
+        const antiRebindLocked = completedTurns >= 1;
+        const boundHere = Boolean(existingRec?.links.some(l => sameBusinessTarget(l, target)));
+        const primaryOther = !boundHere ? (existingRec?.links.find(l => l.primary) ?? existingRec?.links[0]) : undefined;
+        const status: TargetActiveSessionSummary['status'] = boundHere
+          ? 'bound-here'
+          : primaryOther
+            ? (antiRebindLocked ? 'locked-other' : 'bound-other')
+            : antiRebindLocked
+              ? 'locked-other'
+              : 'unbound';
+        const boundTargetLabel = primaryOther && snapshot ? resolveTargetLabelFromSnapshot(snapshot, primaryOther) : undefined;
+        activeSession = Object.freeze({
+          sessionId: resolvedActiveSid,
+          workspaceId: wsId,
+          ...(wsTitle ? { workspaceTitle: wsTitle } : {}),
+          title: extracted.title || resolvedActiveSid.replace(/^session-/, '').slice(0, 8),
+          ...(gitBranch ? { gitBranch } : {}),
+          completedTurns,
+          antiRebindLocked,
+          status,
+          ...(primaryOther
+            ? {
+                boundTarget: Object.freeze({
+                  kind: primaryOther.kind,
+                  id: primaryOther.id,
+                  requirementId: primaryOther.requirementId,
+                  ...(boundTargetLabel?.title ? { title: boundTargetLabel.title } : {})
+                })
+              }
+            : {})
+        });
+      }
+    }
+
+    return Object.freeze({
+      linked: Object.freeze(linked),
+      suggested: Object.freeze(suggested),
+      activeSession
     });
   }
 
@@ -2107,6 +2571,7 @@ export function createLiveEnterpriseBindings(
     previewContextForSession: buildBoundContextForSession,
     listBindableTargets,
     getSessionBrief,
+    getTargetSessions,
     suggestWorkspace,
     askMap,
     scanSessionRecognitions,

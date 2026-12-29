@@ -695,6 +695,31 @@ export async function installWorkbenchWithEnterprise(
     return send(response, { status: 'ok', brief });
   });
 
+  // Complete session panorama around a business target (linked + suggested + activeSession)
+  register(nextBase + '/target-sessions', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const targetKind = url.searchParams.get('targetKind') ?? '';
+    const targetId = (url.searchParams.get('targetId') ?? '').trim();
+    const requirementId = (url.searchParams.get('requirementId') ?? targetId).trim();
+    const activeSessionId = (url.searchParams.get('activeSessionId') ?? '').trim() || undefined;
+    if (
+      (targetKind !== 'requirement' && targetKind !== 'phase' && targetKind !== 'task') ||
+      !targetId ||
+      !requirementId
+    ) {
+      return send(response, { status: 'unavailable', reason: 'invalid-target' }, 400);
+    }
+    const target = { kind: targetKind, id: targetId, requirementId } as const;
+    const panorama = native
+      ? native.getTargetSessions({ target, ...(activeSessionId ? { activeSessionId } : {}) })
+      : { linked: [], suggested: [], activeSession: null };
+    return send(response, { status: 'ok', target, ...panorama });
+  });
+
   // Global 4D Existing DSH Session Recognition (NEVER silently auto-binds!)
   register(nextBase + '/session-recognition', (request: any, response: any) => {
     const allowed = admit(request);

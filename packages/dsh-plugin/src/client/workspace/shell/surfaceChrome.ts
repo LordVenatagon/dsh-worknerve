@@ -363,10 +363,42 @@ export function renderAxes(p: {
   h: AtlasH; local: Local; whole: Whole; zoomAxis: ZoomAxis; setZoomAxis: (axis: ZoomAxis) => void;
 }) {
   const { h, local, whole, zoomAxis, setZoomAxis } = p;
-  return !local && !whole && h('select', { className: 'wn-axis', 'aria-label': msg('缩放方式'), value: zoomAxis,
-    onChange: (e: Event) => setZoomAxis((e.target as HTMLSelectElement).value as ZoomAxis) },
-    h('option', { value: 'both' }, msg('联动缩放')), h('option', { value: 'time' }, msg('时间精度')),
-    h('option', { value: 'density' }, msg('行密度')));
+  if (local || whole) return null;
+  const options: ReadonlyArray<readonly [ZoomAxis, string]> = [
+    ['both', msg('联动缩放')],
+    ['time', msg('时间精度')],
+    ['density', msg('行密度')]
+  ];
+  return h('div', {
+    className: 'wn-axis',
+    role: 'radiogroup',
+    'aria-label': msg('缩放方式'),
+    'data-zoom-axis': zoomAxis,
+    onKeyDown: (e: KeyboardEvent) => {
+      const idx = options.findIndex(([id]) => id === zoomAxis);
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % options.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + options.length) % options.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = options.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setZoomAxis(options[nextIdx][0]);
+      const host = e.currentTarget as HTMLElement | null;
+      const buttons = host?.querySelectorAll<HTMLButtonElement>('[data-axis-option]');
+      buttons?.[nextIdx]?.focus({ preventScroll: true });
+    }
+  }, options.map(([value, label]) =>
+    h('button', {
+      key: value,
+      type: 'button',
+      role: 'radio',
+      className: 'wn-axis-pill',
+      'aria-checked': zoomAxis === value,
+      'data-axis-option': value,
+      onClick: () => setZoomAxis(value)
+    }, label)));
 }
 
 export function renderZoomControls(p: {

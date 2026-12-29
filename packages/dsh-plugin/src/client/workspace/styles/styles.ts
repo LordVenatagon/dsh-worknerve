@@ -9,7 +9,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   --accent: #0b7a6b; --on-accent: #ffffff; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
   --warning: #a14807; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
   --blue: #3b6399; --purple: #6b5b9e; --route: var(--accent);
-  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 22;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --float-radius: 12px; --float-z: 22;
   --shadow: 0 12px 32px rgba(15,23,42,.10), 0 2px 6px rgba(15,23,42,.05);
   --shadow-sm: 0 1px 2px rgba(15,23,42,.05);
   --shadow-md: 0 2px 8px rgba(15,23,42,.08);
@@ -24,8 +24,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-language-options {
     display: grid; grid-template-columns: minmax(0,1fr); gap: 2px;
     position: absolute; right: -6px; top: calc(100% + 9px); width: 216px; padding: 7px;
-    border-radius: 11px; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow);
-    color: var(--body); font-size: 14px; text-align: left; white-space: nowrap;
+    border-radius: 12px; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow);
+    color: var(--body); font-size: 13.5px; text-align: left; white-space: nowrap;
   }
   & .wn-status .wn-language-options { right: 50%; transform: translateX(50%) }
   & .wn-language-options strong { display: block; padding: 6px 10px 9px; margin-bottom: 4px; font-size: 12px;
@@ -90,8 +90,9 @@ export const stylesForMotion = (reducedMotion: string) => `
     display: flex; align-items: center; padding: 0 22px; flex-shrink: 0; gap: 10px;
     border-bottom: 1px solid var(--line); user-select: none; font-size: 13px; white-space: nowrap;
   }
-  & .wn-head { height: 48px; gap: 10px; box-shadow: none; border-bottom: 1px solid var(--line) }
-  & .wn-head :is(.wn-mode, .wn-updated, .wn-search, .wn-scene-new) svg { opacity: .78; transition: opacity 120ms ease }
+  & .wn-head { height: 46px; gap: 7px; padding: 0 18px; box-shadow: none; border-bottom: 1px solid var(--fine); background: var(--paper) }
+  & .wn-head .wn-ctl { width: 30px; height: 30px; border-radius: 8px }
+  & .wn-head :is(.wn-mode, .wn-updated, .wn-search, .wn-scene-new) svg { opacity: .76; transition: opacity 120ms ease }
   & .wn-head :is(.wn-mode, .wn-updated, .wn-search, .wn-scene-new):is(:hover, :focus-visible, [aria-pressed=true], [aria-expanded=true], .wn-scope-active) svg { opacity: 1 }
   &[data-theme=dark] .wn-preview-foot .wn-primary, &[data-theme=dark] .wn-preview-action { background: var(--active, #1f7a6a); color: #fff }
   & .wn-scene-bar {
@@ -255,14 +256,17 @@ export const stylesForMotion = (reducedMotion: string) => `
     background: color-mix(in srgb,var(--paper) 92%,transparent); backdrop-filter: blur(8px); border-radius: 11px; padding: 4px;
     border: 1px solid var(--line); box-shadow: 0 3px 14px #153e5012, 0 1px 3px #183b500c; cursor: default; z-index: 8 }
   & .wn-map-tools { top: 16px; left: 19px; white-space: nowrap; gap: 4px; font-size: 13px; max-width: calc(100% - 38px) }
-  & .wn-mode, & .wn-path button { height: 32px; padding: 0 10px; font-size: 13px; color: var(--body); font-weight: 500 }
+  & .wn-mode, & .wn-path button { height: 30px; padding: 0 9px; font-size: 12.5px; color: var(--muted); font-weight: 500; border-radius: 8px }
+  & .wn-head .wn-mode:hover { color: var(--text) }
   & .wn-head .wn-mode[aria-expanded=true], & .wn-mode.tracing, & .wn-scope-active { color: var(--accent); background: var(--accent-bg) }
   & .wn-head .wn-scope-active { flex: none; height: 28px; padding: 0 9px; border-radius: 99px; font-weight: 600;
     border: 1px solid var(--accent-line); gap: 5px }
   & .wn-head:has(.wn-scope-active,.tracing) .wn-mine-demo { display: none }
   & .wn-phone-title.wn-scope-active { font-size: 13px; padding: 0 8px; border-radius: 8px; gap: 4px; max-width: 150px; overflow: hidden }
   & .wn-phone-title.wn-scope-active span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  & .wn-head .wn-breadcrumb + .wn-mode { margin-left: 8px; border-left: 1px solid var(--line); padding-left: 20px; border-radius: 0 }
+  & .wn-head .wn-breadcrumb + .wn-mode { position: relative; margin-left: 10px }
+  & .wn-head .wn-breadcrumb + .wn-mode::before { content: ''; position: absolute; left: -6px; top: 50%; transform: translateY(-50%);
+    width: 1px; height: 14px; background: var(--line); pointer-events: none }
   & .wn-path { display: flex; align-items: center; border-left: 1px solid var(--line); padding-left: 7px; gap: 1px }
   & .wn-path button.wn-crumb { font-weight: 600; padding-inline: 5px }
   & .wn-path .wn-crumb + .wn-crumb:before { content: '›'; color: var(--subtle); margin-right: 4px }
@@ -298,9 +302,10 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-location span { font-weight: 500; color: var(--muted); margin-right: 3px }
   & .wn-location em { font-weight: 600; font-size: 12px; line-height: 17px; font-style: normal }
   & .wn-location em.wn-mine-tag { color: var(--accent); background: var(--accent-bg) }
-  & .wn-head .wn-mine-open { color: var(--accent); gap: 5px }
+  & .wn-head .wn-mine-open { color: var(--body); gap: 5px }
+  & .wn-head .wn-mine-open:hover, & .wn-head .wn-mine-open[aria-expanded=true] { color: var(--accent) }
   & .wn-head .wn-mine-open b { min-width: 18px; padding: 0 5px; line-height: 18px; border-radius: 9px; text-align: center;
-    background: var(--accent-bg); color: var(--accent); font-size: 12px }
+    background: var(--accent-bg); color: var(--accent); font-size: 11.5px; font-weight: 650 }
   & .wn-head .wn-mine-demo { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 4px; border-radius: 4px;
     color: var(--accent); background: transparent; border: 1px solid var(--accent-line) }
   & .wn-index.compact .wn-entry { flex-wrap: wrap; padding-bottom: 7px }
@@ -366,9 +371,35 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-match > span :is(b,svg) { color: var(--accent) }
   & .wn-leaf.obj-document svg { color: var(--purple) }
   & .wn-leaf.obj-activity svg { color: var(--blue) }
-  & .wn-axis { border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px;
-    background: var(--paper); color: var(--body); cursor: pointer }
-  & .wn-phone-menu .wn-axis { padding: 9px 12px; width: 100%; font-size: 14px }
+  & .wn-axis { display: inline-flex; align-items: center; flex: none; gap: 2px; padding: 2px; border-radius: 9px;
+    background: var(--wash); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent); white-space: nowrap }
+  & .wn-axis-pill { flex: none; height: 22px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; font-weight: 500;
+    color: var(--muted); background: transparent; white-space: nowrap; transition: background-color 115ms, color 115ms, box-shadow 115ms }
+  & .wn-axis-pill:hover { color: var(--text); background: color-mix(in srgb, var(--paper) 65%, transparent) }
+  & .wn-axis-pill[aria-checked=true] { background: var(--paper); color: var(--accent); font-weight: 620;
+    box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--accent-line) }
+  & .wn-phone-menu .wn-axis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; padding: 3px; border-radius: 9px }
+  & .wn-phone-menu .wn-axis-pill { min-height: 36px; height: auto; padding: 0 6px; font-size: 13px; justify-content: center }
+  & .wn-select-wrap { position: relative; flex: 1 1 160px; min-width: 0 }
+  & .wn-stageb-identity .wn-select-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+    width: 100%; min-height: 30px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--text); font-size: 12.5px; font-weight: 520; text-align: left }
+  & .wn-stageb-identity .wn-select-trigger:hover:not(:disabled) { border-color: var(--accent-line); background: var(--paper) }
+  & .wn-stageb-identity .wn-select-trigger[aria-expanded=true] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent) }
+  & .wn-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-select-caret { flex: none; color: var(--muted); transition: transform 140ms ease }
+  & .wn-select-trigger[aria-expanded=true] .wn-select-caret { transform: rotate(180deg); color: var(--accent) }
+  & .wn-select-menu { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 30;
+    display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; overscroll-behavior: contain;
+    padding: 5px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow) }
+  & .wn-select-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    padding: 7px 9px; border-radius: 8px; font-size: 12.5px; color: var(--body); text-align: left }
+  & .wn-select-option:hover { background: var(--wash); color: var(--text) }
+  & .wn-select-option[aria-selected=true] { background: var(--accent-bg); color: var(--accent) }
+  & .wn-select-option-main { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden }
+  & .wn-select-option-main b { font-weight: 600; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-select-option-main small { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-select-option[aria-selected=true] .wn-select-option-main small { color: var(--accent); opacity: .85 }
   & .wn-legend output { font-weight: 600; width: 54px; text-align: right; color: var(--body) }
   & .wn-legend { height: 34px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px; background: var(--rail) }
   & .wn-legend div, & .wn-legend span { display: flex; align-items: center; gap: 5px }
@@ -378,15 +409,16 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-legend .current { border: 2px solid var(--accent); outline: 3px solid var(--accent-bg); margin-inline: 3px }
   & .wn-legend .next { width: 8px; height: 8px; background: var(--muted); border: 0; border-radius: 2px; transform: rotate(45deg); margin-right: 2px }
 
-  & .wn-menu { padding: 7px 12px 15px }
-  & .wn-menu button { display: flex; width: 100%; padding: 9px 10px; gap: 9px; justify-content: flex-start; border-radius: 8px }
-  & .wn-menu button[aria-pressed=true] { background: var(--accent-bg); color: var(--accent) }
+  & .wn-menu { padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 2px }
+  & .wn-menu button { display: flex; width: 100%; padding: 8px 10px; gap: 9px; justify-content: flex-start; border-radius: 8px; font-size: 13.5px; color: var(--body) }
+  & .wn-menu button[aria-pressed=true] { background: var(--accent-bg); color: var(--accent); font-weight: 600;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent) }
   & .wn-menu button b, & .wn-menu button > svg:last-child { margin-left: auto }
-  & .wn-menu h3 { font-size: 13px; color: var(--muted); padding: 10px 8px }
+  & .wn-menu h3 { font-size: 11.5px; font-weight: 650; letter-spacing: .02em; color: var(--muted); padding: 10px 10px 4px }
   & .wn-menu small { display: block }
-  & .wn-inspector, & .wn-pop { position: absolute; right: 12px; top: 55px; z-index: 26;
-    width: min(410px, calc(100% - 24px)); max-height: calc(100% - 72px); background: var(--paper);
-    border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain;
+  & .wn-inspector, & .wn-pop { position: absolute; right: 12px; top: 53px; z-index: 26;
+    width: min(410px, calc(100% - 24px)); max-height: calc(100% - 70px); background: var(--paper);
+    border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain;
     will-change: transform, opacity;
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
     animation: wn-pop-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both }
@@ -394,8 +426,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     display: flex; flex-direction: column; overflow: hidden; border-radius: 0; border: 0; border-left: 1px solid var(--line);
     animation: wn-drawer-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both }
   &[data-task-sources] .wn-inspector:not(.wn-reader) { top: 52px }
-  & .wn-pop-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px;
-    border-bottom: 1px solid var(--line); color: var(--body) }
+  & .wn-pop-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 16px;
+    border-bottom: 1px solid var(--fine); color: var(--text); font-size: 13.5px }
   & .wn-reading { overflow-y: auto; overscroll-behavior: contain; padding: 22px 24px; display: flex; flex-direction: column;
     align-items: stretch; gap: 16px; overflow-wrap: anywhere; line-height: 1.55 }
   & .wn-reading > * { flex-shrink: 0 }
@@ -477,7 +509,7 @@ export const stylesForMotion = (reducedMotion: string) => `
     display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden }
   & .wn-result-snippet mark { padding: 0 2px; border-radius: 2px; background: var(--accent-bg); color: var(--text); font-weight: 600 }
   & .wn-item svg, & .wn-results svg { color: var(--accent) }
-  & .wn-info { padding: 16px; font-size: 14px; color: var(--body); line-height: 1.75 }
+  & .wn-info { padding: 14px 16px 16px; font-size: 13.5px; color: var(--body); line-height: 1.65 }
   & .wn-info p + p { margin-top: 10px }
   & .wn-connection strong { color: var(--text); font-size: 15px }
   & .wn-connection time { display: block; color: var(--muted); font-size: 13px; margin-bottom: 10px }
@@ -509,11 +541,19 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-mine-who-main em[data-mine-binding] { align-self: flex-start; font-style: normal; font-size: 11px; font-weight: 600;
     color: var(--accent); background: var(--accent-bg); border-radius: 4px; padding: 1px 6px; margin-top: 3px }
   & .wn-mine-return { margin-top: 0; padding: 7px 11px; font-size: 12.5px; gap: 5px }
-  & .wn-work-scope-select { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--fine); font-size: 12.5px; color: var(--muted); min-width: 0 }
-  & .wn-work-scope-select span { flex: none; font-weight: 600 }
-  & .wn-work-scope-select select { flex: 1; min-width: 0; max-width: 100%; height: 32px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--text); font: inherit; font-weight: 500 }
-  & .wn-work-scope-select select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
-& .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
+  & .wn-work-scope-select { display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 10px 16px 11px;
+    border-bottom: 1px solid var(--fine); background: color-mix(in srgb, var(--canvas) 70%, var(--paper)); min-width: 0 }
+  & .wn-work-scope-label { font-size: 11.5px; font-weight: 650; letter-spacing: .02em; color: var(--muted) }
+  & .wn-scope-pills { display: flex; flex-wrap: wrap; gap: 5px }
+  & .wn-scope-pill { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border-radius: 99px;
+    font-size: 12px; font-weight: 540; color: var(--body); background: var(--paper); border: 1px solid var(--line);
+    transition: background-color 115ms, border-color 115ms, color 115ms }
+  & .wn-scope-pill:hover { background: var(--wash); border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); color: var(--text) }
+  & .wn-scope-pill[aria-checked=true] { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); font-weight: 640 }
+  & .wn-scope-pill b { font-size: 11px; font-weight: 650; line-height: 16px; min-width: 16px; padding: 0 5px; border-radius: 99px;
+    text-align: center; background: var(--wash); color: var(--muted) }
+  & .wn-scope-pill[aria-checked=true] b { background: color-mix(in srgb, var(--accent) 16%, var(--paper)); color: var(--accent) }
+  & .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
   & .wn-mine-heading b { color: var(--text); font-size: 13px }
   & .wn-mine-heading:has(time) { flex-wrap: wrap }
   & .wn-mine-heading time { white-space: nowrap; font-weight: 500 }
@@ -532,7 +572,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-mine-row:is(.tone-overdue,.tone-blocked) { box-shadow: inset 3px 0 0 var(--mine-tone) }
   & .wn-mine-row:is(.tone-overdue,.tone-blocked):hover { box-shadow: inset 3px 0 0 var(--mine-tone), 0 1px 3px rgba(15,23,42,.06) }
   & .wn-mine-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px }
-  & .wn-mine-row-main strong { font-size: 15px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
+  & .wn-mine-row-main strong { font-size: 14px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
   & .wn-mine-row-main small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
   & .wn-mine-row-main [data-mine-input] { color: var(--body); font-size: 13px; line-height: 1.45; margin-top: 2px }
   & .wn-mine-row-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right }
@@ -693,7 +733,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) { font-size: 0; min-width: 34px; gap: 1px; padding: 0 6px; justify-content: center; overflow: hidden }
   .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) b, .wn .wn-head .wn-mode:not(.wn-scope-active) svg:not(:first-child) { display: none }
   .wn .wn-head .wn-mode.wn-scope-active { max-width: 120px; font-size: 12px; gap: 4px; padding: 0 7px; overflow: hidden }
-  .wn .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; border-left: none }
+  .wn .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0 }
+  .wn .wn-head .wn-breadcrumb + .wn-mode::before { display: none }
   .wn .wn-head .wn-mine-name, .wn .wn-head .wn-mine-demo { display: none }
 }
 @container (max-width: 970px) {
@@ -701,8 +742,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-head { padding-inline: 13px; gap: 7px }
     & .wn-search { width: 34px; padding: 0; background: none; border: none }
     & .wn-search span, & .wn-search kbd { display: none }
-    & .wn-legend div { gap: 11px }
-    & .wn-legend div span:nth-child(4) { display: none }
+    & .wn-legend > div:not(.wn-zoom):not(.wn-axis) { gap: 11px }
+    & .wn-legend > div:not(.wn-zoom):not(.wn-axis) span:nth-child(4) { display: none }
   }
 }
 @container (max-width: 970px) { .wn .wn-head .wn-scene-new { width: 30px; height: 30px } }
@@ -727,7 +768,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-map-tools:has(.wn-path) .wn-mode, & .wn-path .wn-crumb:nth-of-type(3) { display: none }
     & .wn-head .wn-mode:not(.wn-scope-active) { overflow: hidden; font-size: 0; padding: 0 5px; height: 32px; min-width: 28px }
     & .wn-head .wn-mode:not(.wn-scope-active) b, & .wn-head .wn-mode:not(.wn-scope-active) svg:not(:first-child) { display: none }
-    & .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; padding-left: 10px }
+    & .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; padding-left: 5px }
+    & .wn-head .wn-breadcrumb + .wn-mode::before { display: none }
     & :is(.pop-layers,.pop-traces) { left: 11px }
     & .wn-mode, & .wn-path button { gap: 3px; font-size: 12px; padding: 0 6px }
     & .wn-path { border-left: 0; padding: 0 }
@@ -755,6 +797,8 @@ export const stylesForMotion = (reducedMotion: string) => `
 .wn .wn-mobile-legend { flex: none; height: 45px; display: flex; align-items: center; justify-content: space-between;
   font-size: 12px; background: var(--paper); padding: 0 9px }
 .wn .wn-legend .wn-zoom { display: flex; flex: none; gap: 1px }
+.wn .wn-legend .wn-axis { display: inline-flex; align-items: center; flex: none; gap: 2px }
+.wn .wn-legend .wn-axis-pill { white-space: nowrap }
 @container (max-width: 1259px) {
   .wn .wn-legend .wn-gestures span { display: none }
   .wn .wn-legend .wn-gestures { width: 30px; height: 32px }
@@ -766,7 +810,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head { padding-inline: 6px }
   .wn .wn-head .wn-breadcrumb { display: none }
   .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) { flex: none; min-width: 28px; padding: 0 2px; justify-content: center }
-  .wn .wn-head .wn-breadcrumb + .wn-mode { margin: 0; padding: 0 2px; border-left: none }
+  .wn .wn-head .wn-breadcrumb + .wn-mode { margin: 0; padding: 0 2px }
+  .wn .wn-head .wn-breadcrumb + .wn-mode::before { display: none }
   .wn .wn-head .wn-updated { font-size: 0; gap: 3px; min-width: 31px; height: 32px }
   .wn .wn-head .wn-updated svg { display: block; width: 14px }
   .wn .wn-head .wn-updated b { font-size: 12px }

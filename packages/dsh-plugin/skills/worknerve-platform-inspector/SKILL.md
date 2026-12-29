@@ -39,8 +39,11 @@ Inspect target platforms backward from approved consumption goals and hand off v
 
 ## Staged Workflow
 
-1. **Goal-to-Capability Checklist**: List minimum provable semantics and mark missing data as partial/`unknown` (never fabricate).
-2. **Auth Channel Detection, Zero-Cred OSS Fast Path (`R2-13`) & Demand-Driven Discovery**:
+1. **Step 1 — Identify / Confirm Platform Type FIRST (`RM-06`)**: Follow strictly `URL -> 自动指纹命中 OR 第一步请用户 1 键确认平台类型 -> 再决定零凭据直连或精确认证卡片`:
+   - Run `worknerve_workshop_probe_source` first. If it returns `detectedPlatform: 'unknown'` and `needsPlatformConfirmation: true` (bare `401`/`404` without platform headers or login-form clues), **STOP immediately and ask the user to confirm the platform type with numbered choices** (`1. GitLab / 2. Jenkins / 3. 自建网页门户 / 4. iCalendar 日历 / 5. 其他`).
+   - **STRICTLY FORBIDDEN** before platform confirmation: labeling an unconfirmed target as generic `"业务平台（IP:端口）"` or `"custom-portal"`, popping a blind generic Token card before platform confirmation, or brute-force probing all 7 platforms on `404`.
+2. **Goal-to-Capability Checklist**: List minimum provable semantics and mark missing data as partial/`unknown` (never fabricate).
+3. **Auth Channel Detection, Zero-Cred OSS Fast Path (`R2-13`) & Demand-Driven Discovery**:
    - **Zero-Cred OSS Stage A**: Standard known OSS platforms (`gitlab`, `jenkins`, `github`, `jira`, `confluence`, `ical`) detected via HTTP protocol fingerprints (`X-Jenkins`, `X-GitLab-*`, `X-Atlassian-*`, `text/calendar`, etc., preserving subpaths like `/gitlab` vs `/jenkins`) support **address-only Stage A assembly (`skipStageACredential: true`)** — NEVER force builders to provide tokens/passwords at Stage A unless they explicitly request live sampling!
    - `Auth-A` (`token` / in-place Dock `form` / `otp` / `qr`): Personal PAT/API token or plain username+password/OTP/QR login collected via native Zero-Echo Dock (`worknerve_workshop_request_probe_credential`), local `gh` CLI, or private token URL.
    - `Auth-B` (`browser-session`): Local browser SSO cookie for self-built business portals or CAPTCHA/WebAuthn login gates. When `inspectLoginFormStructure` reports `requiresVisibleBrowser: true` (CAPTCHA, WebAuthn, or corporate SSO redirect), NEVER bypass CAPTCHA—tell the user first and wait for confirmation before headed `[WorkNerve Agent]` login.

@@ -8,6 +8,7 @@ import { renderIcon } from '../icons/index.ts';
 import { type CameraDriver } from '../camera/camera.ts';
 import { type Target, type View } from '../domain/data.ts';
 import type { AttentionField, AttentionMode, GravityFactor, RowBand } from '../domain/attentionField.ts';
+import type { AppliedCanvasArrangement } from '../domain/arrangement.ts';
 import type { MineItem, PersonalWork, WorkList, WorkScope } from '../domain/personal.ts';
 
 export function icon(h: AtlasH, name: string, size = 16) {
@@ -74,6 +75,7 @@ export type UI = {
   toggleFocusPin?: (reqId: string) => void;
   dockedReader?: boolean;
   toggleDockedReader?: () => void;
+  arrangement?: AppliedCanvasArrangement;
 };
 // Use the same scoped, observed time for the action and the final pin.
 export function timeButton(ui: UI, target: LocatedTarget, label: string, text: 'full' | 'short' | 'stamp' = 'full') {

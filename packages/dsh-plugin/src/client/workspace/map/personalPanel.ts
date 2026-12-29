@@ -101,12 +101,54 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
       h('button', { type: 'button', className: 'wn-primary wn-mine-return', 'data-mine-return': '',
         'aria-label': msg(workScope ? '查看地图中的工作' : '回到地图，定位我的工作'), onClick: reset },
         icon(h, workScope ? 'map' : 'today', 15), msg(workScope ? '查看地图中的工作' : '回到地图'))),
-    h('label', { className: 'wn-work-scope-select' }, h('span', null, msg('工作视角')),
-      h('select', { value: workScope ?? '', 'data-work-scope-select': '',
-        onChange: (event: Event) => ui.setWorkScope?.(((event.target as HTMLSelectElement).value || undefined) as WorkScope | undefined) },
-        h('option', { value: '' }, msg('全图')),
-        workScopes.map(scope => h('option', { value: scope, key: scope },
-          term(workScopeLabel[scope]) + ' · ' + mine.all.filter(item => hasWorkScope(item, scope)).length)))),
+    h('div', {
+      className: 'wn-work-scope-select',
+      role: 'group',
+      'aria-label': msg('工作视角'),
+      'data-work-scope-select': workScope ?? ''
+    },
+      h('span', { className: 'wn-work-scope-label' }, msg('工作视角')),
+      h('div', {
+        className: 'wn-scope-pills',
+        role: 'radiogroup',
+        'aria-label': msg('工作视角'),
+        onKeyDown: (event: KeyboardEvent) => {
+          const allOptions: ReadonlyArray<WorkScope | undefined> = [undefined, ...workScopes];
+          const currentIdx = allOptions.indexOf(workScope);
+          let nextIdx = -1;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIdx = (currentIdx + 1) % allOptions.length;
+          else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIdx = (currentIdx - 1 + allOptions.length) % allOptions.length;
+          else if (event.key === 'Home') nextIdx = 0;
+          else if (event.key === 'End') nextIdx = allOptions.length - 1;
+          if (nextIdx < 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          ui.setWorkScope?.(allOptions[nextIdx]);
+          const host = event.currentTarget as HTMLElement | null;
+          const buttons = host?.querySelectorAll<HTMLButtonElement>('[data-work-scope-option]');
+          buttons?.[nextIdx]?.focus({ preventScroll: true });
+        }
+      },
+        h('button', {
+          type: 'button',
+          role: 'radio',
+          className: 'wn-scope-pill',
+          'aria-checked': !workScope,
+          'data-work-scope-option': '',
+          onClick: () => ui.setWorkScope?.(undefined)
+        }, msg('全图')),
+        workScopes.map(scope => {
+          const count = mine.all.filter(item => hasWorkScope(item, scope)).length;
+          return h('button', {
+            type: 'button',
+            role: 'radio',
+            key: scope,
+            className: 'wn-scope-pill',
+            'aria-checked': workScope === scope,
+            'data-work-scope-option': scope,
+            onClick: () => ui.setWorkScope?.(scope)
+          }, term(workScopeLabel[scope]), h('b', null, count));
+        }))),
     !workScope && lead && h('button', { type: 'button', className: 'wn-mine-updates', 'data-personal-pending': pending.length,
       onClick: () => ui.summary({ kind: 'activity', personal: true }) },
       h('span', null, h('strong', null, msg('与我相关 · '), pending.length, msg(' 条未查看')),

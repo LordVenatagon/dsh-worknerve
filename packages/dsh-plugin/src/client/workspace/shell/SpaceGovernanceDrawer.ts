@@ -111,6 +111,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const panelRef = React.useRef<HTMLElement | null>(null);
     const closeBtnRef = React.useRef<HTMLButtonElement | null>(null);
     const pullSourceInputRef = React.useRef<HTMLInputElement | null>(null);
+    const techDetailsRef = React.useRef<HTMLDetailsElement | null>(null);
     const restoreFocusRef = React.useRef<HTMLElement | null>(null);
     const skipFocusRestoreOnUnmountRef = React.useRef(false);
     const autoFocusedPullRef = React.useRef(false);
@@ -658,36 +659,59 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
               className: 'wn-sd-identity-unmatched',
               'data-viewer-identity-unmatched': ''
             }, msg('未自动匹配，请选择本人以启用「我的工作」')),
-            h('div', { className: 'wn-ap-cred-row' },
-              h('select', {
-                value: effectivePersonId,
-                disabled: state.busy || state.confirmingIdentity,
+            h('div', { style: { display: 'grid', gap: '8px' } },
+              h('div', {
+                className: 'wn-ap-chips',
+                role: 'radiogroup',
                 'aria-label': msg('我的业务身份'),
                 'data-viewer-identity-select': '',
-                onChange: (e: any) => setSelectedPersonId(String(e.target.value ?? ''))
-              }, vi.candidates.map(c =>
-                h('option', { key: c.id, value: c.id }, c.role ? `${c.name} · ${c.role}` : c.name))),
-              h('button', {
-                type: 'button',
-                className: !vi.matched || effectivePersonId !== (vi.currentPersonId ?? '') ? 'wn-ap-btn tonal' : 'wn-ap-btn',
-                disabled: state.busy
-                  || state.confirmingIdentity
-                  || !effectivePersonId
-                  || (vi.confirmed && effectivePersonId === vi.currentPersonId),
-                'data-confirm-viewer-identity': '',
-                onClick: () => void state.confirmViewerIdentity(effectivePersonId)
-              }, msg('确认身份')))),
+                'data-selected-value': effectivePersonId
+              }, vi.candidates.map(c => {
+                const isSelected = c.id === effectivePersonId;
+                return h('button', {
+                  key: c.id,
+                  type: 'button',
+                  className: isSelected ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                  disabled: state.busy || state.confirmingIdentity,
+                  'aria-pressed': isSelected,
+                  'data-viewer-identity-option': c.id,
+                  onClick: () => setSelectedPersonId(c.id)
+                }, c.role ? `${c.name} · ${c.role}` : c.name);
+              })),
+              h('div', { className: 'wn-ap-row' },
+                h('button', {
+                  type: 'button',
+                  className: !vi.matched || effectivePersonId !== (vi.currentPersonId ?? '') ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                  disabled: state.busy
+                    || state.confirmingIdentity
+                    || !effectivePersonId
+                    || (vi.confirmed && effectivePersonId === vi.currentPersonId),
+                  'data-confirm-viewer-identity': '',
+                  onClick: () => void state.confirmViewerIdentity(effectivePersonId)
+                }, msg('确认身份'))))),
 
           h('div', { className: 'wn-sd-account wn-sd-account-compact' },
             h('div', { className: 'wn-sd-account-top' },
-              h('label', { className: 'wn-sd-account-row' },
+              h('div', { className: 'wn-sd-account-row', style: { flexWrap: 'wrap' } },
                 h('span', null, msg('当前成员')),
-                h('select', {
-                  value: state.currentSubject,
+                h('div', {
+                  className: 'wn-ap-chips',
+                  role: 'radiogroup',
+                  'aria-label': msg('当前成员'),
                   'data-subject-select': '',
-                  disabled: state.busy,
-                  onChange: (e: any) => void handleSwitchSubject(e.target.value)
-                }, state.availableSubjects.map(s => h('option', { key: s, value: s }, s))))),
+                  'data-selected-value': state.currentSubject
+                }, state.availableSubjects.map(s => {
+                  const activeSubj = s === state.currentSubject;
+                  return h('button', {
+                    key: s,
+                    type: 'button',
+                    className: activeSubj ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                    disabled: state.busy,
+                    'aria-pressed': activeSubj,
+                    'data-subject-option': s,
+                    onClick: () => void handleSwitchSubject(s)
+                  }, s);
+                })))),
             h('details', { className: 'wn-sd-registry-details' },
               h('summary', null, msg('切换其他成员')),
               h('div', { className: 'wn-ap-cred-row wn-sd-registry-row' },
@@ -962,6 +986,85 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
           h('div', { className: 'wn-sd-sec-head' },
             h('h3', null, msg('维护与高级操作'))),
 
+          // RM-05: Clear Post-Build Adapter Maintenance Loop (4 direct actions)
+          state.isInstalled && h('div', {
+            className: 'wn-sd-cap-block',
+            'data-adapter-maintenance-section': ''
+          },
+            h('div', { className: 'wn-ap-row between' },
+              h('h4', { className: 'wn-sd-block-title' }, tr('维护当前 Adapter', 'Maintain current Adapter')),
+              state.installedPkg && h('span', { className: 'wn-sd-badge ok' }, `v${state.installedPkg.packageVersion}`)),
+            h('div', {
+              style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }
+            },
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'sources',
+                onClick: () => {
+                  skipFocusRestoreOnUnmountRef.current = true;
+                  const prompt = '请帮我维护当前企业 Adapter：新增或调整接入的数据源（补充新平台、修改地址或认证方式），并重新试跑预览与验证。';
+                  if (onStartWorkshopChat) {
+                    onStartWorkshopChat({
+                      ...(primaryWorkshopWs ? { cwd: primaryWorkshopWs.cwd, workspaceId: primaryWorkshopWs.workspaceId } : {}),
+                      prompt
+                    });
+                  } else {
+                    startChatAction?.();
+                  }
+                }
+              }, tr('新增 / 调整数据源', 'Add / adjust sources')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'semantics',
+                onClick: () => {
+                  skipFocusRestoreOnUnmountRef.current = true;
+                  const prompt = '请帮我维护当前企业 Adapter：检查并修正字段映射、状态口径、时间字段或跨平台关联规则，并运行试跑预览确认效果。';
+                  if (onStartWorkshopChat) {
+                    onStartWorkshopChat({
+                      ...(primaryWorkshopWs ? { cwd: primaryWorkshopWs.cwd, workspaceId: primaryWorkshopWs.workspaceId } : {}),
+                      prompt
+                    });
+                  } else {
+                    startChatAction?.();
+                  }
+                }
+              }, tr('修正字段与状态口径', 'Fix fields & statuses')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'publish',
+                onClick: () => {
+                  skipFocusRestoreOnUnmountRef.current = true;
+                  const prompt = '请帮我把当前企业 Adapter 的最新更新发布到团队仓库（完成零密钥与 Holdout 核验后发起受控发布审批）。';
+                  if (onStartWorkshopChat) {
+                    onStartWorkshopChat({
+                      ...(primaryWorkshopWs ? { cwd: primaryWorkshopWs.cwd, workspaceId: primaryWorkshopWs.workspaceId } : {}),
+                      prompt
+                    });
+                  } else {
+                    startChatAction?.();
+                  }
+                }
+              }, tr('发布更新到团队仓库', 'Publish update to repo')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy,
+                'data-maint-action': 'versions',
+                onClick: () => {
+                  const el = techDetailsRef.current;
+                  if (el) {
+                    el.open = true;
+                    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                  }
+                }
+              }, tr('版本与回滚', 'Versions & rollback')))),
+
           // 1) Deduplicated single Workshop Workspace card (clean folder basename + tooltip)
           state.workshopPluginActive === false
             ? h('p', {
@@ -1117,15 +1220,26 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
 
               feedbackCategory === 'personal-preference'
                 ? [
-                    h('label', { key: 'kind-row', className: 'wn-sd-account-row' },
-                      h('span', null, msg('规则类型')),
-                      h('select', {
-                        value: perKind,
+                    h('div', { key: 'kind-row', style: { display: 'grid', gap: '6px' } },
+                      h('span', { className: 'wn-ap-kv-head' }, msg('规则类型')),
+                      h('div', {
+                        className: 'wn-ap-chips',
+                        role: 'radiogroup',
+                        'aria-label': msg('规则类型'),
                         'data-per002-kind': '',
-                        disabled: state.busy,
-                        onChange: (e: any) => setPerKind(e.target.value as PerceptionRuleKind)
-                      }, PER_002_KINDS.map(k =>
-                        h('option', { key: k, value: k }, humanizePerceptionRuleKind(k))))),
+                        'data-selected-value': perKind
+                      }, PER_002_KINDS.map(k => {
+                        const isActive = k === perKind;
+                        return h('button', {
+                          key: k,
+                          type: 'button',
+                          className: isActive ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                          disabled: state.busy,
+                          'aria-pressed': isActive,
+                          'data-per002-kind-option': k,
+                          onClick: () => setPerKind(k)
+                        }, humanizePerceptionRuleKind(k));
+                      }))),
                     h('input', {
                       key: 'target',
                       type: 'text',
@@ -1187,17 +1301,36 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                               }, msg('删除')))))
                   ]
                 : [
-                    h('label', { key: 'group-row', className: 'wn-sd-account-row' },
-                      h('span', null, msg('受影响分组')),
-                      h('select', {
-                        value: feedbackGroupKey,
+                    h('div', { key: 'group-row', style: { display: 'grid', gap: '6px' } },
+                      h('span', { className: 'wn-ap-kv-head' }, msg('受影响分组')),
+                      h('div', {
+                        className: 'wn-ap-chips',
+                        role: 'radiogroup',
+                        'aria-label': msg('受影响分组'),
                         'data-adapter-feedback-group': '',
-                        disabled: state.busy,
-                        onChange: (e: any) => setFeedbackGroupKey(e.target.value)
+                        'data-selected-value': feedbackGroupKey
                       },
-                        h('option', { value: '' }, msg('不指定分组（仅记录问题，不触发隔离）')),
-                        state.availableGroupKeys.map(gk =>
-                          h('option', { key: gk, value: gk }, gk)))),
+                        h('button', {
+                          key: '__none__',
+                          type: 'button',
+                          className: feedbackGroupKey === '' ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                          disabled: state.busy,
+                          'aria-pressed': feedbackGroupKey === '',
+                          'data-feedback-group-option': '',
+                          onClick: () => setFeedbackGroupKey('')
+                        }, msg('不指定分组（仅记录问题，不触发隔离）')),
+                        state.availableGroupKeys.map(gk => {
+                          const isActive = feedbackGroupKey === gk;
+                          return h('button', {
+                            key: gk,
+                            type: 'button',
+                            className: isActive ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                            disabled: state.busy,
+                            'aria-pressed': isActive,
+                            'data-feedback-group-option': gk,
+                            onClick: () => setFeedbackGroupKey(gk)
+                          }, gk);
+                        }))),
                     h('input', {
                       key: 'summary',
                       type: 'text',
@@ -1239,7 +1372,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
 
           // 4) Collapsible Technical Verification & Rollback (`details.wn-sd-tech.wn-drawer-advanced`)
           (state.isInstalled || Boolean(state.installedPluginName) || Boolean(state.digest) || Boolean(state.validationReport) || state.customModules.length > 0) &&
-            h('details', { className: 'wn-sd-tech wn-drawer-advanced' },
+            h('details', { ref: techDetailsRef, className: 'wn-sd-tech wn-drawer-advanced' },
               h('summary', null, msg('技术与校验信息')),
               h('div', { className: 'wn-sd-tech-body' },
                 state.installedPluginName && h('div', { className: 'wn-ap-kv' },

@@ -273,8 +273,8 @@ export class CameraMotion {
     const result = new Promise<Outcome>(resolve => { this.settle = resolve; });
     const end = anchor && scaleAt(c, ctx.d, anchor, goal.z, goal.time);
     const start = host.now();
-    let lastChromeSync = start;
     let lastNotified = c;
+    const isScaleFlight = Math.abs(goal.z - c.z) > 1e-5 || Math.abs(goal.time - c.time) > 1e-5;
     const step = (now: number) => {
       // A late frame of a superseded flight must not touch the camera.
       if (this.destination !== goal) return;
@@ -330,10 +330,15 @@ export class CameraMotion {
             || next.workScope !== lastNotified.workScope
             || next.trace !== lastNotified.trace
             || next.event !== lastNotified.event;
-          const needsThrottledChrome = !!focus || Math.abs(next.z - lastNotified.z) > 1e-4
+          // In detail/explore/lifecycle views (`local`/`whole`/entering/leaving) or whenever
+          // zoom/time-axis scale changes move DOM ticks/tracks, keep DOM and <canvas> in
+          // 100% 0px-drift frame lock every rAF tick instead of throttling chrome updates.
+          // Reserve the decoupled emitFrame() fast path strictly for pure overview 2D pans.
+          const inDetail = !!focus || !!entering || !!leaving || !!next.key || !!c.key || !!ctx.local;
+          const scaleChanged = isScaleFlight
+            || Math.abs(next.z - lastNotified.z) > 1e-4
             || Math.abs(next.time - lastNotified.time) > 1e-4;
-          if (semanticChanged || (needsThrottledChrome && now - lastChromeSync >= 64)) {
-            lastChromeSync = now;
+          if (semanticChanged || inDetail || scaleChanged) {
             lastNotified = next;
             ctx.notify();
           }

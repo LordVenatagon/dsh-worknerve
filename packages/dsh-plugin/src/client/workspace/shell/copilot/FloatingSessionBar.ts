@@ -1,12 +1,24 @@
-// Persistent Translucent Bottom Native Session Bar + Resizable Split Copilot Stream (Wave 1).
+// Lively Translucent Bottom AI Command Capsule + Lightweight Floating Insight Card (Wave 4 / RM-02 & RM-03).
 // ZERO custom keyboard shortcuts! Never intercepts Ctrl+K / Cmd+K / Ctrl+J / '/'.
-// Zero mode guessing: typing shows lightweight local map-jump matches; Enter/Send ALWAYS streams
-// via POST /__worknerve_next/copilot/stream (404-only fallback to /__worknerve_next/ask-map).
+// Map-First paradigm: NO bulky multi-turn chat history drawer — shows ONE crisp, dismissible
+// Floating Insight Card directly above the capsule that highlights entities, applies reversible
+// flexible canvas arrangements, surfaces Adapter maintenance actions, and hands off seamlessly
+// to the real DSH native session ("在 DSH 会话中继续 ↗") when multi-turn dialogue is needed.
 import type { CustomLayerSpec, ProposalEnvelope } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../../atlas/WorkbenchApp.ts';
 import { msg, term, tr } from '../../i18n/locale.ts';
 import { kinds, keyOf, taskState, type Filter, type Place, type Target, type View } from '../../domain/data.ts';
+import {
+  DEFAULT_ARRANGEMENT,
+  describeArrangement,
+  isDefaultArrangement,
+  isPureArrangementCommand,
+  parseArrangementIntent,
+  type AppliedCanvasArrangement,
+  type CanvasArrangementSpec
+} from '../../domain/arrangement.ts';
+import type { PersonalWork } from '../../domain/personal.ts';
 import { icon } from '../ui.ts';
 import { createSetupTargetCard, type ApplyCandidateResult } from '../SetupTargetCard.ts';
 import { humanizeLayerPresentation, notifyEnterpriseLayersChanged } from '../useConnectionCapabilities.ts';
@@ -34,12 +46,18 @@ type ChatTurn = Readonly<{
   highlights?: readonly OmniHighlight[]; mapAction?: OmniMapAction; setupCard?: AskMapSetupCard; layerCard?: AskMapLayerCard;
   proposal?: ProposalEnvelope; proposalState?: ProposalState; proposalError?: string; dataQualityNote?: string;
   suggestedWorkspace?: RoutingSuggestion | null; carryOverTurns?: readonly CarryOverTurn[];
+  appliedArrangement?: CanvasArrangementSpec; maintenanceSuggested?: boolean;
 }>;
 type LocalMatch = { kind: 'place'; key: string; place: Place } | { kind: 'standalone'; key: string; task: NextGenStandaloneTask };
 const MAP_DEFAULT_SESSION_KEY = '__map_default__';
+const ADAPTER_MAINT_RE = /(?:维护|调整|修改|新增|添加|删除|更新|演化|发布|回滚).*(?:adapter|适配器|数据源|平台|映射|状态口径|规则)|(?:adapter|适配器).*(?:维护|怎么改|如何改|更新|升级|发布|回滚)/i;
 
 export interface FloatingSessionBarProps {
   v: View; search: (query: string) => Place[]; focusedReq?: string; language: string; native?: NativeUI;
+  mine?: PersonalWork;
+  arrangement?: CanvasArrangementSpec;
+  appliedArrangement?: AppliedCanvasArrangement;
+  onApplyArrangement?: (spec: CanvasArrangementSpec) => void;
   popoverOpen?: boolean; inspectorOpen?: boolean; compactViewport?: boolean; hidden?: boolean;
   externalPromptSignal?: ExternalPromptSignal;
   onVisit: (target: Target & { snippet?: string }) => void; onOpenStandalone: (taskId?: string) => void;
@@ -77,6 +95,39 @@ function parseProposal(raw: unknown): ProposalEnvelope | undefined {
   return typeof p.proposalId === 'string' && p.proposalId && typeof p.kind === 'string' ? (p as ProposalEnvelope) : undefined;
 }
 
+function parseLayoutEventSpec(raw: unknown, v: View, mine?: PersonalWork): CanvasArrangementSpec | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, any>;
+  if (obj.reset === true) return DEFAULT_ARRANGEMENT;
+  if (typeof obj.prompt === 'string' && obj.prompt.trim()) {
+    const parsed = parseArrangementIntent(obj.prompt, v, mine);
+    if (parsed) return parsed.spec;
+  }
+  const sort = ['default', 'risk-first', 'due-soon', 'recent-activity', 'owner'].includes(obj.sort)
+    ? (obj.sort as CanvasArrangementSpec['sort']) : 'default';
+  const groupBy = ['none', 'risk', 'owner', 'system', 'window'].includes(obj.groupBy)
+    ? (obj.groupBy as CanvasArrangementSpec['groupBy']) : 'none';
+  const density = ['auto', 'compact', 'expanded'].includes(obj.density)
+    ? (obj.density as CanvasArrangementSpec['density']) : 'auto';
+  const f = obj.focus && typeof obj.focus === 'object' ? obj.focus : undefined;
+  const spec: CanvasArrangementSpec = Object.freeze({
+    sort,
+    groupBy,
+    density,
+    ...(f ? {
+      focus: Object.freeze({
+        ...(typeof f.label === 'string' ? { label: f.label } : {}),
+        ...(f.onlyRisk === true ? { onlyRisk: true } : {}),
+        ...(f.onlyMine === true ? { onlyMine: true } : {}),
+        ...(f.onlyThisWeek === true ? { onlyThisWeek: true } : {}),
+        ...(typeof f.query === 'string' ? { query: f.query } : {}),
+        ...(typeof f.dimOthers === 'boolean' ? { dimOthers: f.dimOthers } : {})
+      })
+    } : {})
+  });
+  return isDefaultArrangement(spec) ? null : spec;
+}
+
 async function consumeSseStream(res: Response, onEvent: (ev: string, data: any) => void): Promise<void> {
   const reader = res.body?.getReader();
   if (!reader) return;
@@ -111,24 +162,24 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
     h('line', { x1: 12, y1: 19, x2: 12, y2: 5 }), h('polyline', { points: '6 11 12 5 18 11' }));
 
   return function useFloatingSessionBar({
-    v, search, focusedReq, language, native, popoverOpen = false, inspectorOpen = false,
-    compactViewport = false, hidden = false, externalPromptSignal, onVisit, onOpenStandalone,
-    onMapAction, onSetupApplied, onPersonalLayerChanged, onOpenWorkshop, onEscalateWorkshop, onExpandSplit
+    v, search, focusedReq, language, native, mine, arrangement = DEFAULT_ARRANGEMENT, appliedArrangement,
+    onApplyArrangement, popoverOpen = false, inspectorOpen = false, compactViewport = false, hidden = false,
+    externalPromptSignal, onVisit, onOpenStandalone, onMapAction, onSetupApplied, onPersonalLayerChanged,
+    onOpenWorkshop, onEscalateWorkshop
   }: FloatingSessionBarProps): FloatingSessionBarParts {
     const inputRef = React.useRef<HTMLInputElement | null>(null);
     const barRef = React.useRef<HTMLDivElement | null>(null);
-    const panelRef = React.useRef<HTMLElement | null>(null);
-    const feedRef = React.useRef<HTMLDivElement | null>(null);
+    const insightRef = React.useRef<HTMLElement | null>(null);
     const abortRef = React.useRef<AbortController | null>(null);
-    const resizeCleanupRef = React.useRef<(() => void) | null>(null);
     const lastExtIdRef = React.useRef(0);
     const msgSeqRef = React.useRef(0);
 
     const [query, setQuery] = React.useState('');
+    const [focused, setFocused] = React.useState(false);
     const [matchesOpen, setMatchesOpen] = React.useState(false);
     const [activeMatchIdx, setActiveMatchIdx] = React.useState(-1);
-    const [expanded, setExpanded] = React.useState(false);
-    const [splitHeight, setSplitHeight] = React.useState<number | null>(null);
+    const [insightOpen, setInsightOpen] = React.useState(false);
+    const [insightExpandedText, setInsightExpandedText] = React.useState(false);
     const [turnsBySession, setTurnsBySession] = React.useState<Record<string, readonly ChatTurn[]>>({});
     const [modeBySession, setModeBySession] = React.useState<Record<string, CopilotSessionMode>>({});
     const [transcriptError, setTranscriptError] = React.useState<string | null>(null);
@@ -142,6 +193,7 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
 
     const activeSessionKey = selectedSessionId || MAP_DEFAULT_SESSION_KEY;
     const messages: readonly ChatTurn[] = turnsBySession[activeSessionKey] ?? [];
+    const latestInsight: ChatTurn | undefined = [...messages].reverse().find(m => m.role === 'assistant');
     const activeMode: CopilotSessionMode = selectedSessionId
       ? (modeBySession[selectedSessionId] ?? 'map-llm-bridge')
       : 'map-llm-bridge';
@@ -172,7 +224,7 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
         });
         if (signal?.aborted) return;
         if (res.status === 401 || res.status === 403) {
-          setTranscriptError(tr('访问授权已撤销或会话已失效，请重新授权后再读取会话记录。', 'Authorization revoked or expired; please re-authorize to load session transcript.'));
+          setTranscriptError(tr('访问授权已撤销或会话已失效，请重新授权后再继续。', 'Authorization revoked or expired; please re-authorize.'));
           return;
         }
         if (!res.ok) return;
@@ -204,12 +256,10 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
       } catch { /* non-fatal on abort or offline */ }
     }
 
-    // Compact viewport mutual exclusion with Inspector — NEVER destroys chat history!
-    React.useEffect(() => { if (compactViewport && inspectorOpen && expanded) { setExpanded(false); setSessionMenuOpen(false); } }, [compactViewport, inspectorOpen, expanded]);
-    React.useEffect(() => () => { abortRef.current?.abort(); resizeCleanupRef.current?.(); }, []);
-    React.useEffect(() => { if (expanded && feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight; }, [expanded, messages]);
+    React.useEffect(() => { if (compactViewport && inspectorOpen && insightOpen) { setInsightOpen(false); setSessionMenuOpen(false); } }, [compactViewport, inspectorOpen, insightOpen]);
+    React.useEffect(() => () => { abortRef.current?.abort(); }, []);
 
-    // Fetch real DSH native transcript whenever selectedSessionId changes, and refresh live on session-transcript SSE!
+    // Keep real DSH native session context synced under the hood via session-transcript SSE
     React.useEffect(() => {
       if (!selectedSessionId) {
         setTranscriptError(null);
@@ -224,9 +274,7 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
           es.addEventListener('session-transcript', (ev: any) => {
             try {
               const payload = JSON.parse(ev.data);
-              if (payload?.sessionId === selectedSessionId) {
-                void loadDshTranscript(selectedSessionId, ac.signal);
-              }
+              if (payload?.sessionId === selectedSessionId) void loadDshTranscript(selectedSessionId, ac.signal);
             } catch { /* ignore malformed payload */ }
           });
           es.addEventListener('closed', () => {
@@ -235,10 +283,7 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
           });
         } catch { /* non-fatal if EventSource unavailable */ }
       }
-      return () => {
-        ac.abort();
-        es?.close();
-      };
+      return () => { ac.abort(); es?.close(); };
     }, [selectedSessionId]);
 
     React.useEffect(() => {
@@ -251,14 +296,16 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
     }, [externalPromptSignal, hidden]);
 
     React.useEffect(() => {
-      if (!matchesOpen && !sessionMenuOpen) return;
+      if (!matchesOpen && !sessionMenuOpen && !focused) return;
       const onDown = (e: PointerEvent) => {
-        if (!(e.target instanceof Node) || barRef.current?.contains(e.target) || panelRef.current?.contains(e.target)) return;
-        setMatchesOpen(false); setSessionMenuOpen(false);
+        if (!(e.target instanceof Node) || barRef.current?.contains(e.target) || insightRef.current?.contains(e.target)) return;
+        setMatchesOpen(false);
+        setSessionMenuOpen(false);
+        setFocused(false);
       };
       document.addEventListener('pointerdown', onDown, true);
       return () => document.removeEventListener('pointerdown', onDown, true);
-    }, [matchesOpen, sessionMenuOpen]);
+    }, [matchesOpen, sessionMenuOpen, focused]);
 
     const trimmed = query.trim();
     const localMatches: readonly LocalMatch[] = (() => {
@@ -286,34 +333,74 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
       setMatchesOpen(false);
       setActiveMatchIdx(-1);
       setQuery('');
+      setFocused(false);
       if (m.kind === 'standalone') onOpenStandalone(m.task.id);
       else onVisit(m.place);
     }
 
-    function expandPanel() {
-      if (compactViewport) onExpandSplit?.();
-      setExpanded(true); setMatchesOpen(false); setActiveMatchIdx(-1);
-      requestAnimationFrame(() => inputRef.current?.focus());
+    function applyArrangementInstant(spec: CanvasArrangementSpec, labelOverride?: string) {
+      onApplyArrangement?.(spec);
+      const targetKey = selectedSessionId || MAP_DEFAULT_SESSION_KEY;
+      const botId = `a-${++msgSeqRef.current}`;
+      const desc = labelOverride ?? describeArrangement(spec, language);
+      const isReset = isDefaultArrangement(spec);
+      const text = isReset
+        ? tr('已恢复默认业务地图骨架。', 'Restored default business map skeleton.')
+        : tr(`已按「${desc}」重排主画布（保留共享时间轴与真实事实，随时可一键还原）。`, `Arranged map: ${desc} (shared calendar & facts preserved; 1-click reset).`);
+      setInsightExpandedText(false);
+      setInsightOpen(true);
+      updateSessionTurns(targetKey, prev => [...prev, { id: botId, role: 'assistant', text, appliedArrangement: spec }]);
     }
 
     async function sendPrompt(rawPrompt: string) {
       const prompt = rawPrompt.trim();
       if (!prompt) return;
+      const targetSessionId = selectedSessionId;
+      const targetSessionKey = targetSessionId || MAP_DEFAULT_SESSION_KEY;
+      setQuery('');
+      setMatchesOpen(false);
+      setActiveMatchIdx(-1);
+      setSessionMenuOpen(false);
+      setTranscriptError(null);
+      setInsightExpandedText(false);
+
+      // Instant (<30ms) deterministic conversational arrangement check (RM-03)
+      const parsedLayout = parseArrangementIntent(prompt, v, mine);
+      const maintenanceHit = ADAPTER_MAINT_RE.test(prompt);
+      if (parsedLayout && onApplyArrangement) {
+        onApplyArrangement(parsedLayout.spec);
+        if (isPureArrangementCommand(prompt) && !maintenanceHit) {
+          const userId = `u-${++msgSeqRef.current}`, botId = `a-${++msgSeqRef.current}`;
+          const desc = describeArrangement(parsedLayout.spec, language);
+          const msgText = parsedLayout.isReset
+            ? tr('已恢复默认业务地图骨架。', 'Restored default business map skeleton.')
+            : tr(`已实时切换主画布排布：${desc}。`, `Updated map layout: ${desc}.`);
+          setInsightOpen(true);
+          updateSessionTurns(targetSessionKey, prev => [
+            ...prev,
+            { id: userId, role: 'user', text: prompt },
+            { id: botId, role: 'assistant', text: msgText, appliedArrangement: parsedLayout.spec }
+          ]);
+          return;
+        }
+      }
+
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
-      const targetSessionId = selectedSessionId;
-      const targetSessionKey = targetSessionId || MAP_DEFAULT_SESSION_KEY;
       const userId = `u-${++msgSeqRef.current}`, botId = `a-${++msgSeqRef.current}`;
       const currentTurns = turnsBySession[targetSessionKey] ?? [];
-      const history = currentTurns.filter(m => !m.error && m.text.trim()).slice(-12).map(m => ({ role: m.role, text: m.text }));
-      setQuery(''); setMatchesOpen(false); setActiveMatchIdx(-1); setSessionMenuOpen(false); setTranscriptError(null);
-      if (compactViewport) onExpandSplit?.();
-      setExpanded(true); setStreaming(true);
+      const history = currentTurns.filter(m => !m.error && m.text.trim()).slice(-10).map(m => ({ role: m.role, text: m.text }));
+      setInsightOpen(true);
+      setStreaming(true);
       updateSessionTurns(targetSessionKey, prev => [
         ...prev,
         { id: userId, role: 'user', text: prompt },
-        { id: botId, role: 'assistant', text: '', streaming: true }
+        {
+          id: botId, role: 'assistant', text: '', streaming: true,
+          ...(parsedLayout ? { appliedArrangement: parsedLayout.spec } : {}),
+          ...(maintenanceHit ? { maintenanceSuggested: true } : {})
+        }
       ]);
 
       const applyMeta = (p: any) => {
@@ -353,7 +440,7 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
         }));
       };
 
-      const authRevokedCopy = tr('访问授权已撤销或未认证（401/403），请重新授权后再继续对话。', 'Authorization revoked or unauthorized (401/403). Please re-authorize to continue.');
+      const authRevokedCopy = tr('访问授权已撤销或未认证（401/403），请重新授权后再继续。', 'Authorization revoked or unauthorized (401/403). Please re-authorize.');
 
       try {
         const res = await fetch('/__worknerve_next/copilot/stream', {
@@ -386,12 +473,17 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
           if (ac.signal.aborted) return;
           if (ev === 'delta' && typeof data?.text === 'string') updateTurnIn(targetSessionKey, botId, cur => ({ ...cur, text: cur.text + data.text }));
           else if (ev === 'meta') applyMeta(data);
+          else if (ev === 'layout' && onApplyArrangement) {
+            const nextSpec = parseLayoutEventSpec(data, v, mine);
+            if (nextSpec) {
+              onApplyArrangement(nextSpec);
+              updateTurnIn(targetSessionKey, botId, cur => ({ ...cur, appliedArrangement: nextSpec }));
+            }
+          }
           else if (ev === 'done') {
             applyMeta(data);
             updateTurnIn(targetSessionKey, botId, cur => ({ ...cur, text: cur.text || (typeof data?.answer === 'string' ? data.answer : ''), streaming: false }));
-            if (targetSessionId && data?.mode === 'dsh-native') {
-              void loadDshTranscript(targetSessionId);
-            }
+            if (targetSessionId && data?.mode === 'dsh-native') void loadDshTranscript(targetSessionId);
           }
           else if (ev === 'error') updateTurnIn(targetSessionKey, botId, cur => ({ ...cur, streaming: false, error: typeof data?.message === 'string' ? data.message : tr('流式回复中断，请重试', 'Stream interrupted') }));
           else if (ev === 'closed') {
@@ -444,8 +536,8 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
       const buildCarryPrompt = () => {
         if (effectiveCarryTurns.length === 0) return trimmed;
         const header = selectedSession
-          ? tr(`承接地图助手未保存对话（原会话：${selectedSession.title}）：`, `Carry-over from Map Copilot (session: ${selectedSession.title}):`)
-          : tr('承接地图助手对话上下文：', 'Carry-over from Map Copilot:');
+          ? tr(`承接地图洞察上下文（原会话：${selectedSession.title}）：`, `Carry-over from Map Insight (session: ${selectedSession.title}):`)
+          : tr('承接地图洞察上下文：', 'Carry-over from Map Insight:');
         const body = effectiveCarryTurns
           .map(t => `${t.role === 'user' ? tr('用户', 'User') : tr('助手', 'Assistant')}: ${t.text}`)
           .join('\n\n');
@@ -461,48 +553,26 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
       if (selectedSessionId) {
         if (unsavedTurns.length > 0 && activeMode !== 'dsh-native') {
           const carryPrompt = buildCarryPrompt();
-          if (native?.startSession) {
-            await native.startSession(activeWorkspaceId, carryPrompt, target, carryOver);
-            return;
-          }
+          if (native?.startSession) { await native.startSession(activeWorkspaceId, carryPrompt, target, carryOver); return; }
           try { await navigator.clipboard?.writeText?.(carryPrompt); } catch { /* best-effort */ }
         }
-        if (native?.openSession) {
-          native.openSession(selectedSessionId);
-          return;
-        }
+        if (native?.openSession) { native.openSession(selectedSessionId); return; }
       }
       if (!native?.startSession) return;
       await native.startSession(activeWorkspaceId, buildCarryPrompt() || trimmed, target, carryOver);
     }
 
-    function startResize(e: PointerEvent) {
-      e.preventDefault();
-      resizeCleanupRef.current?.();
-      const startY = e.clientY, panelEl = (e.currentTarget as HTMLElement).parentElement, rootEl = panelEl?.closest('.wn') as HTMLElement | null;
-      const startH = panelEl?.getBoundingClientRect().height ?? 280, maxH = Math.max(220, (rootEl?.getBoundingClientRect().height ?? 720) - 320);
-      const onMove = (ev: PointerEvent) => setSplitHeight(Math.max(180, Math.min(maxH, Math.round(startH + (startY - ev.clientY)))));
-      const cleanup = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', cleanup);
-        window.removeEventListener('pointercancel', cleanup);
-        if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
-      };
-      resizeCleanupRef.current = cleanup;
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', cleanup);
-      window.addEventListener('pointercancel', cleanup);
-    }
-
     const showLocalPopup = matchesOpen && localMatches.length > 0 && !popoverOpen;
+    const showQuickChips = focused && !trimmed && !showLocalPopup && !popoverOpen && !insightOpen;
+    const hasCustomArrangement = !isDefaultArrangement(arrangement);
 
     const onInputKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault(); e.stopPropagation();
         if (matchesOpen) { setMatchesOpen(false); setActiveMatchIdx(-1); }
         else if (sessionMenuOpen) setSessionMenuOpen(false);
-        else if (expanded) setExpanded(false);
-        else inputRef.current?.blur();
+        else if (insightOpen) setInsightOpen(false);
+        else { setFocused(false); inputRef.current?.blur(); }
       } else if (e.key === 'ArrowDown' && showLocalPopup) {
         e.preventDefault(); e.stopPropagation();
         setActiveMatchIdx(prev => (prev + 1) % localMatches.length);
@@ -519,73 +589,170 @@ export function createFloatingSessionBar(React: WorkbenchReact) {
       }
     };
 
-    if (hidden) return { bar: null, panel: null, expanded: false, collapse: () => setExpanded(false) };
+    if (hidden) return { bar: null, panel: null, expanded: false, collapse: () => setInsightOpen(false) };
 
     const sessionPillLabel = selectedSession ? selectedSession.title : (lastRoute?.workspaceTitle ?? tr('DSH 会话', 'DSH Session'));
     const modePillLabel = activeMode === 'dsh-native'
-      ? tr('DSH 原生会话', 'DSH Native Session')
-      : tr('地图流式助手 · 已同步会话上下文', 'Map Copilot · Session Context Synced');
+      ? tr('DSH 原生会话', 'DSH Native')
+      : tr('地图流式助手', 'Map Insight');
 
-    const renderSessionControls = (compact: boolean) => h('div', { className: 'wn-fb-meta' + (compact ? ' is-compact' : '') },
-      h('button', { type: 'button', className: 'wn-fb-session-pill', 'data-omni-route-pill': '', 'aria-expanded': sessionMenuOpen, title: `${sessionPillLabel} · ${modePillLabel}`, onClick: () => setSessionMenuOpen(o => !o) },
-        h('span', { className: 'wn-fb-session-dot', 'aria-hidden': true }), h('span', { className: 'wn-fb-session-name' }, sessionPillLabel),
-        modelBadge && h('em', { className: 'wn-fb-model' }, modelBadge), icon(h, 'chevron-down', 11)),
-      !compact && h('span', { className: 'wn-fb-model wn-fb-mode-pill', 'data-copilot-mode': activeMode }, modePillLabel),
+    const quickChips: readonly Readonly<{ id: string; label: string; spec: CanvasArrangementSpec }>[] = [
+      { id: 'risk-first', label: tr('按风险置顶', 'Risks first'), spec: Object.freeze({ sort: 'risk-first', groupBy: 'none', density: 'auto' }) },
+      { id: 'by-owner', label: tr('按负责人分组', 'Group by owner'), spec: Object.freeze({ sort: 'owner', groupBy: 'owner', density: 'auto' }) },
+      { id: 'this-week', label: tr('只看本周', 'This week'), spec: Object.freeze({ sort: 'due-soon', groupBy: 'none', density: 'auto', focus: Object.freeze({ onlyThisWeek: true, dimOthers: true }) }) },
+      ...(hasCustomArrangement ? [{ id: 'reset', label: tr('恢复默认', 'Reset layout'), spec: DEFAULT_ARRANGEMENT }] : [])
+    ];
+
+    const renderSessionControls = () => h('div', { className: 'wn-fb-meta is-compact' },
+      h('button', {
+        type: 'button', className: 'wn-fb-session-pill', 'data-omni-route-pill': '', 'aria-expanded': sessionMenuOpen,
+        title: `${sessionPillLabel} · ${modePillLabel}`,
+        onClick: () => setSessionMenuOpen(o => !o)
+      },
+        h('span', { className: 'wn-fb-session-dot' + (streaming ? ' is-live' : ''), 'aria-hidden': true }),
+        h('span', { className: 'wn-fb-session-name' }, sessionPillLabel),
+        icon(h, 'chevron-down', 11)),
       sessionMenuOpen && h('div', { className: 'wn-fb-session-menu', role: 'menu', 'data-omni-workspace-menu': '' },
-        h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': !selectedSessionId, className: 'wn-fb-session-opt' + (!selectedSessionId ? ' active' : ''), onClick: () => { setSelectedSessionId(''); setSessionMenuOpen(false); } }, tr('新建 / 自动路由会话', 'New / auto-routed session')),
-        dshSessions.slice(0, 8).map(s => h('button', { key: s.sessionId, type: 'button', role: 'menuitemradio', 'aria-checked': selectedSessionId === s.sessionId, className: 'wn-fb-session-opt' + (selectedSessionId === s.sessionId ? ' active' : ''), onClick: () => { setSelectedSessionId(s.sessionId); setSessionMenuOpen(false); } },
-          h('span', null, s.title), s.workspaceTitle && h('small', null, s.workspaceTitle)))),
-      (native?.openSession || native?.startSession) && h('button', { type: 'button', className: 'wn-fb-open-dsh', 'data-omni-launch': '', title: tr('在 DSH 对话中打开', 'Open in DSH Chat'), onClick: () => void openInDshChat() }, compact ? '↗' : tr('在 DSH 对话中打开 ↗', 'Open in DSH ↗')));
+        h('button', {
+          type: 'button', role: 'menuitemradio', 'aria-checked': !selectedSessionId,
+          className: 'wn-fb-session-opt' + (!selectedSessionId ? ' active' : ''),
+          onClick: () => { setSelectedSessionId(''); setSessionMenuOpen(false); }
+        }, tr('新建 / 自动路由会话', 'New / auto-routed session')),
+        dshSessions.slice(0, 8).map(s => h('button', {
+          key: s.sessionId, type: 'button', role: 'menuitemradio', 'aria-checked': selectedSessionId === s.sessionId,
+          className: 'wn-fb-session-opt' + (selectedSessionId === s.sessionId ? ' active' : ''),
+          onClick: () => { setSelectedSessionId(s.sessionId); setSessionMenuOpen(false); }
+        }, h('span', null, s.title), s.workspaceTitle && h('small', null, s.workspaceTitle)))));
 
-    const renderComposer = (inSplit: boolean) => h('div', { ref: barRef, className: inSplit ? 'wn-fb-composer is-split' : 'wn-floating-bar', 'data-omni-bar': '', 'data-ask-capsule': '', 'data-native': '' },
+    const longInsight = Boolean(latestInsight?.text && (latestInsight.text.length > 180 || latestInsight.text.split('\n').length > 4));
+    const showInsight = insightOpen && !popoverOpen && Boolean(latestInsight || transcriptError);
+
+    const insightCard = showInsight && h('aside', {
+      ref: insightRef,
+      className: 'wn-fb-insight' + (streaming ? ' is-streaming' : ''),
+      role: 'region',
+      'aria-label': tr('地图轻量洞察', 'Map Insight'),
+      'data-fb-insight': '',
+      'data-omni-reply': ''
+    },
+      h('header', { className: 'wn-fb-insight-head' },
+        h('div', { className: 'wn-fb-insight-badges' },
+          h('span', { className: 'wn-fb-mode-pill', 'data-copilot-mode': activeMode }, modePillLabel),
+          modelBadge && h('em', { className: 'wn-fb-model' }, modelBadge),
+          focusedReq && h('span', { className: 'wn-copilot-focus' }, focusedReq)),
+        h('div', { className: 'wn-fb-insight-head-acts' },
+          (native?.openSession || native?.startSession) && h('button', {
+            type: 'button', className: 'wn-fb-open-dsh', 'data-omni-launch': '',
+            onClick: () => void openInDshChat()
+          }, tr('在 DSH 会话中继续 ↗', 'Continue in DSH ↗')),
+          h('button', {
+            type: 'button', className: 'wn-copilot-collapse', 'aria-label': msg('关闭'), 'data-omni-reply-close': '',
+            onClick: () => { setInsightOpen(false); setSessionMenuOpen(false); }
+          }, icon(h, 'close', 13)))),
+      transcriptError && h('div', { className: 'wn-copilot-err', role: 'alert' }, transcriptError),
+      latestInsight && h('div', { className: 'wn-fb-insight-body' },
+        latestInsight.text && h('p', {
+          className: 'wn-fb-insight-text' + (longInsight && !insightExpandedText ? ' is-clamped' : ''),
+          'data-omni-answer': ''
+        }, latestInsight.text),
+        longInsight && h('button', {
+          type: 'button', className: 'wn-fb-insight-more',
+          onClick: () => setInsightExpandedText(v => !v)
+        }, insightExpandedText ? tr('收起', 'Less') : tr('展开全文', 'More')),
+        latestInsight.streaming && !latestInsight.text && h('span', { className: 'wn-copilot-streaming' }, tr('正在洞察当前地图…', 'Analyzing map…')),
+        latestInsight.error && h('div', { className: 'wn-copilot-err', role: 'alert' }, latestInsight.error),
+        latestInsight.dataQualityNote && h('small', { className: 'wn-copilot-quality' }, latestInsight.dataQualityNote),
+        ((latestInsight.highlights && latestInsight.highlights.length > 0) || hasCustomArrangement || latestInsight.maintenanceSuggested) && h('div', { className: 'wn-omni-chips' },
+          (latestInsight.highlights ?? []).map(item => h('button', {
+            key: `${item.kind}:${item.id}`, type: 'button', className: 'wn-omni-chip', 'data-omni-highlight': item.id,
+            onClick: () => item.kind === 'standalone-task'
+              ? onOpenStandalone(item.id)
+              : onVisit({ kind: item.kind, id: item.id, ...(item.requirementId ? { req: item.requirementId } : {}) })
+          }, h('span', null, item.title), item.badge && h('small', null, item.badge))),
+          latestInsight.maintenanceSuggested && onOpenWorkshop && h('button', {
+            type: 'button', className: 'wn-omni-chip is-action', 'data-insight-maintain-adapter': '',
+            onClick: () => { setInsightOpen(false); onOpenWorkshop(); }
+          }, tr('维护当前 Adapter →', 'Maintain Adapter →')),
+          hasCustomArrangement && onApplyArrangement && h('button', {
+            type: 'button', className: 'wn-omni-chip is-reset', 'data-insight-reset-arrangement': '',
+            onClick: () => applyArrangementInstant(DEFAULT_ARRANGEMENT)
+          }, tr('恢复默认骨架', 'Reset layout'))),
+        latestInsight.setupCard && h(SetupTargetCard, {
+          setupCard: latestInsight.setupCard, compact: true,
+          onApplied: (r: ApplyCandidateResult) => onSetupApplied?.(r),
+          onOpenConnections: onOpenWorkshop, onEscalate: onEscalateWorkshop
+        }),
+        latestInsight.layerCard && (() => {
+          const card = latestInsight.layerCard, st = layerStates[`${latestInsight.id}:${card.action}`], isCreate = card.action === 'create';
+          const id = isCreate ? card.spec.layerId : card.layerId, title = isCreate ? card.spec.title : card.title;
+          return h('div', { className: 'wn-omni-layer-card', 'data-omni-layer-card': card.action, 'data-omni-layer-id': id },
+            h('div', { className: 'wn-omni-layer-head' }, h('strong', { className: 'wn-omni-layer-title' }, title), isCreate && h('span', { className: 'wn-omni-layer-badge' }, humanizeLayerPresentation(card.spec.presentation))),
+            isCreate && h('span', { className: 'wn-omni-layer-hits', 'data-omni-layer-hits': String(card.hitCount) }, `${msg('当前命中 ')}${card.hitCount}${msg(' 条')}`),
+            st === 'saved' ? h('span', { className: 'wn-omni-layer-done ok', 'data-omni-layer-saved': '' }, tr('已保存并点亮个人图层', 'Saved & enabled'))
+              : st === 'deleted' ? h('span', { className: 'wn-omni-layer-done', 'data-omni-layer-deleted': '' }, msg('已从本机移除该个人图层'))
+              : h('button', { type: 'button', className: isCreate ? 'wn-ap-btn primary' : 'wn-ap-btn danger-solid', disabled: st === 'busy', ...(isCreate ? { 'data-save-personal-layer': id } : { 'data-delete-personal-layer': id }), onClick: () => void handleLayerMutation(latestInsight.id, card) }, isCreate ? msg('保存并点亮图层') : msg('确认删除图层')));
+        })(),
+        latestInsight.proposal && h('div', { className: 'wn-proposal-card', 'data-proposal-card': latestInsight.proposal.proposalId, 'data-proposal-kind': latestInsight.proposal.kind },
+          h('div', { className: 'wn-proposal-head' }, h('span', { className: 'wn-proposal-tag' }, tr('待人工确认', 'Confirmation required')), h('strong', null, latestInsight.proposal.summary)),
+          latestInsight.proposalError && h('small', { className: 'wn-copilot-err' }, latestInsight.proposalError),
+          latestInsight.proposalState === 'confirmed' ? h('span', { className: 'wn-proposal-done ok', 'data-proposal-confirmed': latestInsight.proposal.proposalId }, tr('✓ 已确认提交', '✓ Confirmed'))
+            : latestInsight.proposalState === 'dismissed' ? h('span', { className: 'wn-proposal-done', 'data-proposal-dismissed': latestInsight.proposal.proposalId }, tr('已取消', 'Dismissed'))
+            : h('div', { className: 'wn-proposal-actions' },
+                h('button', { type: 'button', className: 'wn-ap-btn primary', disabled: latestInsight.proposalState === 'confirming', 'data-proposal-confirm': latestInsight.proposal.proposalId, onClick: () => void handleProposal(latestInsight.id, latestInsight.proposal!.proposalId, 'confirm') }, tr('确认提交', 'Confirm')),
+                h('button', { type: 'button', className: 'wn-ap-btn', disabled: latestInsight.proposalState === 'confirming', 'data-proposal-dismiss': latestInsight.proposal.proposalId, onClick: () => void handleProposal(latestInsight.id, latestInsight.proposal!.proposalId, 'dismiss') }, msg('取消'))))));
+
+    const capsuleClass = 'wn-floating-bar'
+      + (focused || Boolean(trimmed) ? ' is-focused' : '')
+      + (streaming ? ' is-streaming' : '')
+      + (showInsight ? ' has-insight' : '');
+
+    const bar = h('div', {
+      ref: barRef,
+      className: capsuleClass,
+      'data-omni-bar': '',
+      'data-ask-capsule': '',
+      'data-native': '',
+      ...(appliedArrangement && !isDefaultArrangement(appliedArrangement.spec) ? { 'data-arrangement-active': 'true' } : {})
+    },
+      insightCard,
       showLocalPopup && h('div', { className: 'wn-fb-matches', role: 'listbox', 'data-omni-dropdown': '' },
-        localMatches.map((m, idx) => h('button', { key: m.key, id: `wn-fb-match-${idx}`, type: 'button', role: 'option', 'aria-selected': idx === activeMatchIdx, className: 'wn-fb-match' + (idx === activeMatchIdx ? ' is-active' : ''), 'data-omni-item': m.kind === 'place' ? m.place.id : m.task.id, onMouseEnter: () => setActiveMatchIdx(idx), onClick: () => selectLocalMatch(m) },
+        localMatches.map((m, idx) => h('button', {
+          key: m.key, id: `wn-fb-match-${idx}`, type: 'button', role: 'option', 'aria-selected': idx === activeMatchIdx,
+          className: 'wn-fb-match' + (idx === activeMatchIdx ? ' is-active' : ''),
+          'data-omni-item': m.kind === 'place' ? m.place.id : m.task.id,
+          onMouseEnter: () => setActiveMatchIdx(idx),
+          onClick: () => selectLocalMatch(m)
+        },
           icon(h, m.kind === 'place' ? m.place.kind : 'task', 14),
           h('span', { className: 'wn-fb-match-title' }, m.kind === 'place' ? m.place.title : `${m.task.id} · ${m.task.title}`),
           h('em', { className: 'wn-fb-match-kind' }, m.kind === 'place' ? term(kinds[m.place.kind]) : msg('独立待办'))))),
-      !inSplit && renderSessionControls(true),
-      h('input', { ref: inputRef, type: 'text', className: 'wn-fb-input', 'data-omni-input': '', 'data-ask-input': '', value: query, placeholder: tr('提问业务进展或风险，输入可快速定位…', 'Ask progress or risks, or type to locate…'), 'aria-label': tr('向业务地图提问或定位对象', 'Ask business map or locate object'), 'aria-activedescendant': showLocalPopup && activeMatchIdx >= 0 ? `wn-fb-match-${activeMatchIdx}` : undefined, onFocus: () => { if (trimmed) setMatchesOpen(true); }, onChange: (e: { target: HTMLInputElement }) => { setQuery(e.target.value); setMatchesOpen(Boolean(e.target.value.trim())); setActiveMatchIdx(-1); }, onKeyDown: onInputKeyDown }),
-      !inSplit && h('button', { type: 'button', className: 'wn-fb-expand', 'data-copilot-expand': '', 'aria-label': tr('展开对话面板', 'Expand session panel'), onClick: expandPanel }, messages.length > 0 ? tr(`对话 (${Math.ceil(messages.length / 2)})`, `Chat (${Math.ceil(messages.length / 2)})`) : tr('展开', 'Expand')),
-      h('button', { type: 'button', className: 'wn-fb-send', disabled: streaming || !trimmed, 'aria-label': msg('发送提问'), 'data-omni-send': '', onClick: () => void sendPrompt(trimmed) }, sendSvg()));
+      showQuickChips && onApplyArrangement && h('div', { className: 'wn-fb-quick-chips', 'data-fb-quick-chips': '' },
+        quickChips.map(chip => h('button', {
+          key: chip.id, type: 'button', className: 'wn-fb-quick-chip', 'data-quick-arrange': chip.id,
+          onClick: () => { setFocused(false); applyArrangementInstant(chip.spec, chip.label); }
+        }, chip.label))),
+      renderSessionControls(),
+      h('input', {
+        ref: inputRef, type: 'text', className: 'wn-fb-input', 'data-omni-input': '', 'data-ask-input': '',
+        value: query,
+        placeholder: tr('提问、定位，或说“按风险置顶 / 按负责人分组”…', 'Ask, locate, or say "risks first / group by owner"…'),
+        'aria-label': tr('向业务地图提问、定位或重排视图', 'Ask, locate, or arrange business map'),
+        'aria-activedescendant': showLocalPopup && activeMatchIdx >= 0 ? `wn-fb-match-${activeMatchIdx}` : undefined,
+        onFocus: () => { setFocused(true); if (trimmed) setMatchesOpen(true); },
+        onChange: (e: { target: HTMLInputElement }) => { setQuery(e.target.value); setMatchesOpen(Boolean(e.target.value.trim())); setActiveMatchIdx(-1); },
+        onKeyDown: onInputKeyDown
+      }),
+      latestInsight && !insightOpen && h('button', {
+        type: 'button', className: 'wn-fb-expand', 'data-copilot-expand': '',
+        'aria-label': tr('显示上次洞察提示', 'Show last insight'),
+        onClick: () => setInsightOpen(true)
+      }, tr('提示', 'Insight')),
+      h('button', {
+        type: 'button', className: 'wn-fb-send', disabled: streaming || !trimmed,
+        'aria-label': msg('发送提问'), 'data-omni-send': '',
+        onClick: () => void sendPrompt(trimmed)
+      }, sendSvg()));
 
-    const panel = expanded && h('section', { ref: panelRef, className: 'wn-copilot-split', role: 'region', 'aria-label': tr('WorkNerve 对话面板', 'WorkNerve Copilot Panel'), 'data-omni-reply': '', 'data-copilot-split': '', style: splitHeight ? { height: `${splitHeight}px` } : undefined },
-      h('div', { className: 'wn-copilot-handle', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': tr('拖拽调整对话面板高度', 'Resize copilot panel'), onPointerDown: startResize }, h('i', { 'aria-hidden': true })),
-      h('header', { className: 'wn-copilot-head' },
-        h('div', { className: 'wn-copilot-head-left' }, icon(h, 'agent', 14), h('strong', null, tr('WorkNerve 对话', 'WorkNerve Copilot')), focusedReq && h('span', { className: 'wn-copilot-focus' }, focusedReq)),
-        renderSessionControls(false),
-        h('button', { type: 'button', className: 'wn-copilot-collapse', 'aria-label': msg('关闭'), 'data-omni-reply-close': '', onClick: () => { setExpanded(false); setSessionMenuOpen(false); } }, icon(h, 'close', 14))),
-      h('div', { ref: feedRef, className: 'wn-copilot-feed' },
-        transcriptError && h('div', { className: 'wn-copilot-err', role: 'alert' }, transcriptError),
-        messages.length === 0
-          ? h('div', { className: 'wn-copilot-empty' }, tr('输入业务问题，实时结合当前地图与已授权事实分析；所有写操作均需人工确认。', 'Ask anything about current business facts; all write actions require confirmation.'))
-          : messages.map(turn => h('article', { key: turn.id, className: 'wn-copilot-msg is-' + turn.role, 'data-copilot-role': turn.role, ...(turn.fromDsh ? { 'data-from-dsh': '1' } : {}) },
-              turn.text && h('p', { className: 'wn-copilot-text', ...(turn.role === 'assistant' ? { 'data-omni-answer': '' } : {}) }, turn.text),
-              turn.streaming && !turn.text && h('span', { className: 'wn-copilot-streaming' }, tr('正在思考…', 'Thinking…')),
-              turn.error && h('div', { className: 'wn-copilot-err', role: 'alert' }, turn.error),
-              turn.dataQualityNote && h('small', { className: 'wn-copilot-quality' }, turn.dataQualityNote),
-              turn.highlights && turn.highlights.length > 0 && h('div', { className: 'wn-omni-chips' },
-                turn.highlights.map(item => h('button', { key: `${item.kind}:${item.id}`, type: 'button', className: 'wn-omni-chip', 'data-omni-highlight': item.id, onClick: () => item.kind === 'standalone-task' ? onOpenStandalone(item.id) : onVisit({ kind: item.kind, id: item.id, ...(item.requirementId ? { req: item.requirementId } : {}) }) }, h('span', null, item.title), item.badge && h('small', null, item.badge)))),
-              turn.setupCard && h(SetupTargetCard, { setupCard: turn.setupCard, compact: true, onApplied: (r: ApplyCandidateResult) => onSetupApplied?.(r), onOpenConnections: onOpenWorkshop, onEscalate: onEscalateWorkshop }),
-              turn.layerCard && (() => {
-                const card = turn.layerCard, st = layerStates[`${turn.id}:${card.action}`], isCreate = card.action === 'create';
-                const id = isCreate ? card.spec.layerId : card.layerId, title = isCreate ? card.spec.title : card.title;
-                return h('div', { className: 'wn-omni-layer-card', 'data-omni-layer-card': card.action, 'data-omni-layer-id': id },
-                  h('div', { className: 'wn-omni-layer-head' }, h('strong', { className: 'wn-omni-layer-title' }, title), isCreate && h('span', { className: 'wn-omni-layer-badge' }, humanizeLayerPresentation(card.spec.presentation))),
-                  isCreate && h('span', { className: 'wn-omni-layer-hits', 'data-omni-layer-hits': String(card.hitCount) }, `${msg('当前命中 ')}${card.hitCount}${msg(' 条')}`),
-                  st === 'saved' ? h('span', { className: 'wn-omni-layer-done ok', 'data-omni-layer-saved': '' }, tr('已保存并点亮个人图层', 'Saved & enabled'))
-                    : st === 'deleted' ? h('span', { className: 'wn-omni-layer-done', 'data-omni-layer-deleted': '' }, msg('已从本机移除该个人图层'))
-                    : h('button', { type: 'button', className: isCreate ? 'wn-ap-btn primary' : 'wn-ap-btn danger-solid', disabled: st === 'busy', ...(isCreate ? { 'data-save-personal-layer': id } : { 'data-delete-personal-layer': id }), onClick: () => void handleLayerMutation(turn.id, card) }, isCreate ? msg('保存并点亮图层') : msg('确认删除图层')));
-              })(),
-              turn.proposal && h('div', { className: 'wn-proposal-card', 'data-proposal-card': turn.proposal.proposalId, 'data-proposal-kind': turn.proposal.kind },
-                h('div', { className: 'wn-proposal-head' }, h('span', { className: 'wn-proposal-tag' }, tr('待人工确认', 'Confirmation required')), h('strong', null, turn.proposal.summary)),
-                turn.proposalError && h('small', { className: 'wn-copilot-err' }, turn.proposalError),
-                turn.proposalState === 'confirmed' ? h('span', { className: 'wn-proposal-done ok', 'data-proposal-confirmed': turn.proposal.proposalId }, tr('✓ 已确认提交', '✓ Confirmed'))
-                  : turn.proposalState === 'dismissed' ? h('span', { className: 'wn-proposal-done', 'data-proposal-dismissed': turn.proposal.proposalId }, tr('已取消', 'Dismissed'))
-                  : h('div', { className: 'wn-proposal-actions' },
-                      h('button', { type: 'button', className: 'wn-ap-btn primary', disabled: turn.proposalState === 'confirming', 'data-proposal-confirm': turn.proposal.proposalId, onClick: () => void handleProposal(turn.id, turn.proposal!.proposalId, 'confirm') }, tr('确认提交', 'Confirm')),
-                      h('button', { type: 'button', className: 'wn-ap-btn', disabled: turn.proposalState === 'confirming', 'data-proposal-dismiss': turn.proposal.proposalId, onClick: () => void handleProposal(turn.id, turn.proposal!.proposalId, 'dismiss') }, msg('取消'))))))),
-      h('div', { className: 'wn-copilot-foot' }, renderComposer(true)));
-
-    return { bar: !expanded ? renderComposer(false) : null, panel, expanded, collapse: () => setExpanded(false) };
+    return { bar, panel: null, expanded: showInsight, collapse: () => setInsightOpen(false) };
   };
 }

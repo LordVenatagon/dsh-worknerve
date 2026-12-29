@@ -2062,13 +2062,116 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
     void openWorkshopWorkspace(opts);
   }
 
-  function NewSessionLauncher({ target }: { target: BusinessTarget }) {
+  type TargetSessionPanorama = {
+    linked: Array<{
+      sessionId: string;
+      workspaceId: string;
+      workspaceTitle?: string;
+      title: string;
+      gitBranch?: string;
+      completedTurns: number;
+      antiRebindLocked: boolean;
+      primary: boolean;
+      recentActivity: NativeActivity | null;
+    }>;
+    suggested: Array<{
+      sessionId: string;
+      workspaceId: string;
+      workspaceTitle?: string;
+      sessionTitle?: string;
+      gitBranch?: string;
+      confidence: 'high' | 'medium';
+      reasons: readonly string[];
+      suggestedTarget: { kind: 'requirement' | 'task'; id: string; requirementId: string; title: string };
+    }>;
+    activeSession: {
+      sessionId: string;
+      workspaceId: string;
+      workspaceTitle?: string;
+      title: string;
+      gitBranch?: string;
+      completedTurns: number;
+      antiRebindLocked: boolean;
+      status: 'unbound' | 'bound-here' | 'bound-other' | 'locked-other';
+      boundTarget?: { kind: BusinessTarget['kind']; id: string; requirementId: string; title?: string };
+    } | null;
+  };
+
+  function formatSuggestedSessionReason(reasons: readonly string[], targetId: string, gitBranch?: string): string {
+    const first = reasons[0] ?? '';
+    const branchMatch = /git分支「([^」]+)」/i.exec(first);
+    if (branchMatch?.[1]) return tr(`命中分支 ${branchMatch[1]}`, `Branch ${branchMatch[1]}`);
+    if (/git|分支|branch/i.test(first)) return tr(`命中分支 ${gitBranch || targetId}`, `Branch ${gitBranch || targetId}`);
+    if (/会话消息提及|对话|主题/i.test(first)) return tr(`对话提及 ${targetId}`, `Chat mentioned ${targetId}`);
+    if (/会话标题/i.test(first)) return tr(`标题提及 ${targetId}`, `Title matched ${targetId}`);
+    if (/工作区|远程仓|仓库/i.test(first)) return tr('匹配工作区', 'Matched workspace');
+    return first || tr(`相关会话 · ${targetId}`, `Related · ${targetId}`);
+  }
+
+  function UnifiedTargetSessions({ target }: { target: BusinessTarget }) {
     useLanguage(React);
+    const activeChoiceKey = React.useSyncExternalStore(subscribe, current);
+    const activeChoice = choice();
+    const [panorama, setPanorama] = React.useState<TargetSessionPanorama | null>(null);
+    const [legacyFallback, setLegacyFallback] = React.useState(false);
+    const [legacyExpanded, setLegacyExpanded] = React.useState(false);
     const [candidates, setCandidates] = React.useState<Array<{ workspaceId: string; title: string; cwd: string; score: number; reasons: string[] }>>([]);
     const [selectedWs, setSelectedWs] = React.useState('');
     const [promptText, setPromptText] = React.useState('');
-    const [launching, setLaunching] = React.useState(false);
-    const [ready, setReady] = React.useState(false);
+    const [busyAction, setBusyAction] = React.useState<string | null>(null);
+    const [actionError, setActionError] = React.useState<string | null>(null);
+    const [tick, bump] = React.useState(0);
+
+    React.useEffect(() => {
+      let alive = true;
+      const controller = new AbortController();
+      const loadPanorama = async () => {
+        try {
+          const qs = new URLSearchParams({
+            targetKind: target.kind,
+            targetId: target.id,
+            requirementId: target.requirementId || target.id
+          });
+          if (activeChoice?.sessionId) qs.set('activeSessionId', activeChoice.sessionId);
+          const res = await fetch(`${base}/target-sessions?${qs.toString()}`, {
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          if (!alive) return;
+          if (res.status === 404 || res.status === 405) {
+            setLegacyFallback(true);
+            setPanorama(null);
+            return;
+          }
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (alive && data?.status === 'ok') {
+              setLegacyFallback(false);
+              setPanorama({
+                linked: Array.isArray(data.linked) ? data.linked : [],
+                suggested: Array.isArray(data.suggested) ? data.suggested : [],
+                activeSession: data.activeSession ?? null
+              });
+            }
+          }
+        } catch { /* ignore aborted or transient errors */ }
+      };
+
+      void loadPanorama();
+      if (typeof EventSource === 'undefined') {
+        return () => { alive = false; controller.abort(); };
+      }
+      const es = new EventSource(base + '/events?bindings=1');
+      const onChanged = () => { if (alive) void loadPanorama(); };
+      const onClosed = () => { es.close(); };
+      es.addEventListener('changed', onChanged);
+      es.addEventListener('closed', onClosed);
+      return () => {
+        alive = false;
+        controller.abort();
+        es.close();
+      };
+    }, [target.kind, target.id, target.requirementId, activeChoiceKey, tick]);
 
     React.useEffect(() => {
       const wsList = listDshWorkspaces();
@@ -2085,69 +2188,260 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           workspaces: wsList
         })
       })
-        .then(r => r.ok ? r.json() : undefined)
+        .then(r => (r.ok ? r.json() : undefined))
         .then(r => {
           if (r?.status === 'ok' && Array.isArray(r.candidates) && r.candidates.length > 0) {
             setCandidates(r.candidates);
-            setSelectedWs(r.matchedWorkspaceId || r.candidates[0].workspaceId);
-            setReady(true);
+            setSelectedWs(prev =>
+              prev && r.candidates.some((c: any) => c.workspaceId === prev)
+                ? prev
+                : (r.matchedWorkspaceId || r.candidates[0].workspaceId)
+            );
           }
         })
         .catch(() => {});
       return () => controller.abort();
     }, [target.kind, target.id, target.requirementId]);
 
-    if (!ready || candidates.length === 0) return null;
-    const chosen = candidates.find(c => c.workspaceId === selectedWs) ?? candidates[0];
+    const chosenWs = candidates.find(c => c.workspaceId === selectedWs) ?? candidates[0];
 
-    async function go() {
-      if (!chosen || launching) return;
-      setLaunching(true);
+    async function handleQuickBind(workspaceId: string, sessionId: string) {
+      if (busyAction) return;
+      setBusyAction(`bind:${sessionId}`);
+      setActionError(null);
       try {
-        await launchBoundSession(target, chosen.workspaceId, promptText);
+        const res = await fetch(base + '/quick-bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({
+            workspaceId,
+            sessionId,
+            target: plain(target)
+          })
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          setActionError(
+            data?.reason === 'anti-rebind-locked'
+              ? tr('该会话已锁定其他上下文，请直接开启新会话处理。', 'Session is context-locked; start a new session instead.')
+              : tr('关联失败，请重试。', 'Failed to link session. Please retry.')
+          );
+          return;
+        }
+        bump(n => n + 1);
+      } catch {
+        setActionError(tr('关联失败，请重试。', 'Failed to link session. Please retry.'));
       } finally {
-        setLaunching(false);
+        setBusyAction(null);
       }
     }
 
-    return h('div', { className: 'wn-new-sess', 'data-new-bound-session-box': target.id },
-      h('style', null, styles),
-      h('div', { className: 'wn-new-sess-head' },
-        h('strong', null, msg('在此目标下新建会话')),
-        h('small', null, chosen.reasons[0] ? term(chosen.reasons[0]) : msg('自动匹配工作区'))),
-      h('div', { className: 'wn-new-sess-row' },
-        h('select', {
-          value: selectedWs,
-          'aria-label': msg('目标工作区文件夹'),
-          'data-workspace-select': '',
-          className: 'wn-picker-input',
-          onChange: (e: any) => setSelectedWs(e.target.value)
-        }, candidates.map(c =>
-          h('option', { key: c.workspaceId, value: c.workspaceId },
-            `${term(c.title)}${c.reasons[0] ? ` · ${term(c.reasons[0])}` : ''}`)))),
-      h('div', { className: 'wn-new-sess-row' },
-        h('input', {
-          type: 'text',
-          value: promptText,
-          'aria-label': tr('新建关联会话初始问题', 'Initial prompt for new linked session'),
-          placeholder: msg('直接输入问题开启会话（可选），回车创建…'),
-          'data-new-session-prompt': '',
-          className: 'wn-picker-input',
-          onChange: (e: any) => setPromptText(e.target.value),
-          onKeyDown: (e: any) => { if (e.key === 'Enter') { e.preventDefault(); void go(); } }
-        }),
+    async function handleDirectDetach(workspaceId: string, sessionId: string) {
+      if (busyAction) return;
+      setBusyAction(`detach:${sessionId}`);
+      setActionError(null);
+      try {
+        const qs = `sessionId=${encodeURIComponent(sessionId)}&workspaceId=${encodeURIComponent(workspaceId)}`;
+        const res = await fetch(`${base}/session-binding?${qs}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({ workspaceId, sessionId, target: plain(target) })
+        });
+        if (!res.ok) {
+          setActionError(tr('解绑失败，请重试。', 'Failed to detach session.'));
+          return;
+        }
+        bump(n => n + 1);
+      } catch {
+        setActionError(tr('解绑失败，请重试。', 'Failed to detach session.'));
+      } finally {
+        setBusyAction(null);
+      }
+    }
+
+    async function handleStartProcessing() {
+      if (busyAction) return;
+      setBusyAction('start');
+      setActionError(null);
+      try {
+        if (chosenWs?.workspaceId) {
+          await launchBoundSession(target, chosenWs.workspaceId, promptText);
+        } else {
+          await startSession(undefined, promptText, target);
+        }
+      } finally {
+        setBusyAction(null);
+      }
+    }
+
+    if (legacyFallback) {
+      return h('div', { className: 'wn-ts-legacy' },
         h('button', {
           type: 'button',
-          className: 'wn-new-sess-btn',
-          disabled: launching,
-          'data-start-bound-session': target.id,
-          onClick: () => void go()
-        }, launching ? msg('创建中…') : msg('新建关联会话'))));
+          className: 'wn-locate',
+          'aria-expanded': legacyExpanded,
+          'data-associate': target.id,
+          onClick: () => setLegacyExpanded(v => !v)
+        }, inlineNativeIcon(h, 'link'), msg('关联会话'), inlineNativeIcon(h, legacyExpanded ? 'chevron-up' : 'chevron-down')),
+        legacyExpanded && h(Panel, { target }));
+    }
+
+    const linked = panorama?.linked ?? [];
+    const suggested = panorama?.suggested ?? [];
+    const active = panorama?.activeSession ?? null;
+    const activeAlreadyListed = Boolean(
+      active && (
+        linked.some(l => l.sessionId === active.sessionId) ||
+        suggested.some(s => s.sessionId === active.sessionId)
+      )
+    );
+    const showActiveSection = Boolean(active && !activeAlreadyListed && active.status !== 'bound-here');
+
+    return h('div', {
+      className: 'wn-ts-card',
+      'data-target-sessions-card': target.id,
+      'data-new-bound-session-box': target.id
+    },
+      h('div', { className: 'wn-ts-head' },
+        h('span', { className: 'wn-ts-title' },
+          inlineNativeIcon(h, 'link', 14),
+          h('strong', null, msg('关联会话'))),
+        linked.length > 0 && h('span', { className: 'wn-ts-count' }, `${linked.length}`)),
+
+      /* Section 1 — 已关联会话 */
+      h('div', { className: 'wn-ts-section', 'data-linked-sessions-section': '' },
+        linked.length > 0
+          ? linked.map(item =>
+              h('div', { key: item.sessionId, className: 'wn-ts-row', 'data-linked-session-id': item.sessionId },
+                h('div', { className: 'wn-ts-meta' },
+                  h('span', { className: 'wn-ts-name', title: item.title }, item.title),
+                  h('span', { className: 'wn-ts-sub' },
+                    [
+                      item.gitBranch ? item.gitBranch : '',
+                      item.completedTurns > 0 ? tr(`${item.completedTurns} 轮`, `${item.completedTurns} turns`) : '',
+                      item.recentActivity ? term(states[item.recentActivity.state]) : ''
+                    ].filter(Boolean).join(' · ') || short(item.sessionId))),
+                h('div', { className: 'wn-ts-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-ts-btn-open',
+                    disabled: Boolean(busyAction),
+                    'data-open-linked-session': item.sessionId,
+                    'data-related-session': '',
+                    onClick: () => openSession(item.sessionId)
+                  }, tr('打开会话 ↗', 'Open ↗')),
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-ts-btn-quiet',
+                    disabled: Boolean(busyAction),
+                    'data-detach-linked-session': item.sessionId,
+                    onClick: () => void handleDirectDetach(item.workspaceId, item.sessionId)
+                  }, tr('解绑', 'Detach')))))
+          : h('div', { className: 'wn-ts-empty' }, tr('暂无已关联会话', 'No linked sessions yet'))),
+
+      /* Section 2 — 智能识别到的相关会话 */
+      suggested.length > 0 && h('div', { className: 'wn-ts-section', 'data-suggested-sessions-section': '' },
+        h('div', { className: 'wn-ts-sec-label' }, tr('智能识别到的相关会话', 'Recognized related sessions')),
+        suggested.map(item =>
+          h('div', { key: item.sessionId, className: 'wn-ts-row is-suggested', 'data-suggested-session-id': item.sessionId },
+            h('div', { className: 'wn-ts-meta' },
+              h('span', { className: 'wn-ts-name', title: item.sessionTitle || item.sessionId },
+                item.sessionTitle || short(item.sessionId)),
+              h('span', { className: 'wn-ts-reason' },
+                formatSuggestedSessionReason(item.reasons, target.id, item.gitBranch))),
+            h('button', {
+              type: 'button',
+              className: 'wn-ts-btn-link',
+              disabled: Boolean(busyAction),
+              'data-quick-bind-suggested': item.sessionId,
+              onClick: () => void handleQuickBind(item.workspaceId, item.sessionId)
+            }, tr('关联到本需求', 'Link here'))))),
+
+      /* Section 3 — 当前活跃会话快速挂载 */
+      showActiveSection && active && h('div', { className: 'wn-ts-section', 'data-active-session-section': '' },
+        active.status === 'locked-other'
+          ? h('div', { className: 'wn-ts-lock-note', 'data-active-session-locked': active.sessionId },
+              h('span', null,
+                active.boundTarget
+                  ? tr(
+                      `当前会话「${active.title}」已锁定至 ${active.boundTarget.id}，为防串味请使用新会话处理`,
+                      `Active session "${active.title}" is locked to ${active.boundTarget.id}; start a new session to avoid context mixing`
+                    )
+                  : tr(
+                      `当前会话「${active.title}」已有完成轮次并锁定上下文，为防串味请使用新会话处理`,
+                      `Active session "${active.title}" is context-locked after completed turns; start a new session instead`
+                    )),
+              h('button', {
+                type: 'button',
+                className: 'wn-ts-btn-link',
+                disabled: Boolean(busyAction),
+                'data-start-isolated-session': target.id,
+                onClick: () => void handleStartProcessing()
+              }, tr('新会话处理', 'New session')))
+          : h('div', { className: 'wn-ts-row', 'data-active-session-mount': active.sessionId },
+              h('div', { className: 'wn-ts-meta' },
+                h('span', { className: 'wn-ts-name', title: active.title },
+                  tr(`当前活跃会话 · ${active.title}`, `Active session · ${active.title}`)),
+                active.gitBranch && h('span', { className: 'wn-ts-sub' }, active.gitBranch)),
+              h('button', {
+                type: 'button',
+                className: 'wn-ts-btn-link',
+                disabled: Boolean(busyAction),
+                'data-quick-bind-active': active.sessionId,
+                onClick: () => void handleQuickBind(active.workspaceId, active.sessionId)
+              }, tr('关联当前会话', 'Link active')))),
+
+      /* Section 4 — 一键开始处理 */
+      h('div', { className: 'wn-ts-section wn-ts-launcher', 'data-session-launcher': target.id },
+        candidates.length > 1
+          ? h('div', {
+              className: 'wn-ws-pills',
+              role: 'radiogroup',
+              'aria-label': msg('目标工作区文件夹'),
+              'data-workspace-picker': ''
+            },
+              candidates.map(c => {
+                const isSelected = chosenWs?.workspaceId === c.workspaceId;
+                return h('button', {
+                  key: c.workspaceId,
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': isSelected,
+                  className: 'wn-ws-pill' + (isSelected ? ' is-active' : ''),
+                  'data-workspace-option': c.workspaceId,
+                  title: c.reasons[0] ? `${term(c.title)} · ${term(c.reasons[0])}` : term(c.title),
+                  onClick: () => setSelectedWs(c.workspaceId)
+                }, term(c.title));
+              }))
+          : chosenWs && h('div', { className: 'wn-ts-ws-single', 'data-workspace-picker': '' },
+              h('span', { className: 'wn-ws-pill is-active', 'data-workspace-option': chosenWs.workspaceId }, term(chosenWs.title)),
+              chosenWs.reasons[0] && h('small', { className: 'wn-ts-ws-reason' }, term(chosenWs.reasons[0]))),
+        h('div', { className: 'wn-new-sess-row' },
+          h('input', {
+            type: 'text',
+            value: promptText,
+            'aria-label': tr('开始处理初始问题', 'Initial prompt to start working'),
+            placeholder: tr('输入问题或直接开始处理（可选）…', 'Ask a question or start right away (optional)…'),
+            'data-new-session-prompt': '',
+            className: 'wn-picker-input',
+            onChange: (e: any) => setPromptText(e.target.value),
+            onKeyDown: (e: any) => { if (e.key === 'Enter') { e.preventDefault(); void handleStartProcessing(); } }
+          }),
+          h('button', {
+            type: 'button',
+            className: 'wn-new-sess-btn',
+            disabled: Boolean(busyAction),
+            'data-start-bound-session': target.id,
+            onClick: () => void handleStartProcessing()
+          }, busyAction === 'start' ? tr('开启中…', 'Starting…') : tr('开始处理', 'Start')))),
+
+      actionError && h('small', { className: 'wn-anomaly-err', role: 'alert' }, actionError));
   }
 
   function Inspector({ target }: { target: BusinessTarget }) {
     useLanguage(React);
-    const [expanded, toggle] = React.useState(false);
     const [anomalyOpen, setAnomalyOpen] = React.useState(false);
     const [anomalyCategory, setAnomalyCategory] = React.useState<DataAnomalyCategory>('wrong-status');
     const [anomalySummary, setAnomalySummary] = React.useState('');
@@ -2306,12 +2600,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
       setAnomalyCopyState(ok ? 'copied' : 'failed');
     }
 
+    const anomalyCategories: ReadonlyArray<{ id: DataAnomalyCategory; label: string }> = [
+      { id: 'wrong-status', label: msg('状态映射有误') },
+      { id: 'missing-item', label: msg('漏同步关联任务') },
+      { id: 'wrong-link', label: msg('关系连线错误') },
+      { id: 'stale-data', label: msg('数据未更新') },
+      { id: 'other', label: msg('其他') }
+    ];
+
     return h('section', { className: 'wn-link-panel' },
       h('style', null, styles),
-      h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
-        onClick: () => toggle(v => !v) }, inlineNativeIcon(h, 'link'), msg('关联会话'), inlineNativeIcon(h, expanded ? 'chevron-up' : 'chevron-down')),
-      expanded && h(Panel, { target }),
-      h(NewSessionLauncher, { target }),
+      h(UnifiedTargetSessions, { target }),
       matchedArtifacts.length > 0 && h('div', {
         className: 'wn-insp-artifacts',
         'data-inspector-host-artifacts': target.id
@@ -2376,19 +2675,25 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
           }
         }, msg('反馈映射异常'), inlineNativeIcon(h, anomalyOpen ? 'chevron-up' : 'chevron-down', 14)),
         anomalyOpen && h('div', { className: 'wn-anomaly-form', 'data-anomaly-form': target.id },
-          h('select', {
-            className: 'wn-picker-input wn-anomaly-select',
-            value: anomalyCategory,
-            disabled: anomalyBusy,
+          h('div', {
+            className: 'wn-anomaly-chips',
+            role: 'radiogroup',
             'aria-label': msg('异常类别'),
-            'data-anomaly-category': '',
-            onChange: (e: any) => setAnomalyCategory(e.target.value as DataAnomalyCategory)
+            'data-anomaly-category': anomalyCategory
           },
-            h('option', { value: 'wrong-status' }, msg('状态映射有误')),
-            h('option', { value: 'missing-item' }, msg('漏同步关联任务')),
-            h('option', { value: 'wrong-link' }, msg('关系连线错误')),
-            h('option', { value: 'stale-data' }, msg('数据未更新')),
-            h('option', { value: 'other' }, msg('其他'))),
+            anomalyCategories.map(cat => {
+              const active = anomalyCategory === cat.id;
+              return h('button', {
+                key: cat.id,
+                type: 'button',
+                role: 'radio',
+                'aria-checked': active,
+                disabled: anomalyBusy,
+                className: 'wn-brief-cat' + (active ? ' active' : ''),
+                'data-anomaly-category-chip': cat.id,
+                onClick: () => setAnomalyCategory(cat.id)
+              }, cat.label);
+            })),
           h('div', { className: 'wn-anomaly-row' },
             h('input', {
               type: 'text',
@@ -3525,9 +3830,14 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
         if (active.isCandidateProbe === true) {
           const resolvedPromptId = active.promptId ?? active.requestId;
           const originHost = active.originHost ?? active.allowedHosts?.[0] ?? '';
+          const probePortalUrl =
+            typeof active.browserLoginUrl === 'string' && active.browserLoginUrl.trim()
+              ? active.browserLoginUrl.trim()
+              : undefined;
           const reqPayload = {
             ...(resolvedPromptId ? { promptId: resolvedPromptId, requestId: active.requestId ?? resolvedPromptId } : {}),
             originHost,
+            ...(probePortalUrl ? { portalUrl: probePortalUrl } : {}),
             ...(active.label ? { label: active.label } : {}),
             ...(active.platformHint ? { platformHint: active.platformHint } : {}),
             ...(wireAuthMode ? { authMode: wireAuthMode } : {}),
@@ -3570,7 +3880,40 @@ export function createNativeUI(React: WorkbenchReact, ctx: any, options?: Create
               });
             }, 20);
           } else {
-            setCredError(tr('凭据提交失败，请确认本机连接授权后重试。', 'Failed to save credential. Please check authorization and retry.'));
+            const errPayload = await res.json().catch(() => null);
+            if (errPayload?.requiresVisibleBrowser) {
+              const reasonText =
+                typeof errPayload?.reason === 'string' && errPayload.reason.trim()
+                  ? errPayload.reason.trim()
+                  : typeof errPayload?.error?.message === 'string' && errPayload.error.message.trim()
+                    ? errPayload.error.message.trim()
+                    : '';
+              setCredError(
+                reasonText
+                  ? tr(
+                      `${reasonText} 请点击下方「改用受控浏览器登录 ↗」在 [WorkNerve Agent] 窗口完成登录。`,
+                      `${reasonText} Please click "Use controlled browser login ↗" below to sign in via [WorkNerve Agent].`
+                    )
+                  : tr(
+                      '当前平台需要人机校验或浏览器 SSO，请点击下方「改用受控浏览器登录 ↗」在 [WorkNerve Agent] 窗口完成登录。',
+                      'This portal requires interactive verification or browser SSO. Click "Use controlled browser login ↗" below to sign in via [WorkNerve Agent].'
+                    )
+              );
+            } else {
+              const detail =
+                typeof errPayload?.error?.message === 'string' && errPayload.error.message.trim()
+                  ? errPayload.error.message.trim()
+                  : typeof errPayload?.reason === 'string' && errPayload.reason.trim()
+                    ? errPayload.reason.trim()
+                    : '';
+              setCredError(
+                detail ||
+                  tr(
+                    '凭据提交失败，请确认本机连接授权后重试，或点击下方在 [WorkNerve Agent] 受控浏览器中登录。',
+                    'Failed to save credential. Check authorization and retry, or sign in via [WorkNerve Agent] controlled browser below.'
+                  )
+              );
+            }
           }
           return;
         }
@@ -4743,6 +5086,33 @@ body[data-ds-dark-theme] .wn-native,body[data-ds-dark-theme] .wn-brief,[data-the
 .wn-new-sess-row { display:flex; gap:6px; align-items:center }
 .wn-new-sess-btn { flex:none; padding:5px 10px !important; border-radius:7px !important; border:0 !important; background:var(--wn-accent) !important; color:var(--wn-on-accent) !important; cursor:pointer; font-size:12px; font-weight:560 }
 .wn-new-sess-btn:disabled { opacity:.5; cursor:not-allowed }
+.wn-ts-card { padding:10px 11px; border-radius:10px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2.2%,transparent); display:grid; gap:8px; font-size:12.5px }
+.wn-ts-head { display:flex; align-items:center; justify-content:space-between; gap:6px }
+.wn-ts-title { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:inherit }
+.wn-ts-title strong { font-weight:620 }
+.wn-ts-count { padding:0 6px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
+.wn-ts-section { display:grid; gap:5px; padding-top:7px; border-top:1px solid color-mix(in srgb,currentColor 7%,transparent) }
+.wn-ts-section:first-of-type { padding-top:0; border-top:0 }
+.wn-ts-sec-label { font-size:11px; font-weight:600; opacity:.66 }
+.wn-ts-empty { font-size:11.5px; opacity:.6 }
+.wn-ts-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 7px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 8%,transparent); background:color-mix(in srgb,currentColor 2%,transparent); min-width:0 }
+.wn-ts-row.is-suggested { border-color:color-mix(in srgb,var(--wn-accent) 24%,transparent); background:color-mix(in srgb,var(--wn-accent) 5.5%,transparent) }
+.wn-ts-meta { display:grid; gap:1px; min-width:0; flex:1 1 auto }
+.wn-ts-name { font-size:12px; font-weight:560; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.wn-ts-sub { font-size:11px; opacity:.66; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.wn-ts-reason { font-size:11px; color:var(--wn-accent); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.wn-ts-actions { display:inline-flex; align-items:center; gap:4px; flex:none }
+.wn-ts-btn-open,.wn-ts-btn-link { flex:none; padding:3px 8px; border-radius:6px; border:1px solid color-mix(in srgb,var(--wn-accent) 28%,transparent); background:color-mix(in srgb,var(--wn-accent) 10%,transparent); color:var(--wn-accent); cursor:pointer; font-family:inherit; font-size:11.5px; font-weight:580; white-space:nowrap }
+.wn-ts-btn-open:hover:not(:disabled),.wn-ts-btn-link:hover:not(:disabled) { background:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-ts-btn-quiet { flex:none; padding:3px 6px; border-radius:6px; border:0; background:transparent; color:inherit; opacity:.66; cursor:pointer; font-family:inherit; font-size:11.5px; white-space:nowrap }
+.wn-ts-btn-quiet:hover:not(:disabled) { opacity:1; background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-ts-lock-note { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 8px; border-radius:7px; border:1px solid color-mix(in srgb,var(--warning,#b45309) 28%,transparent); background:color-mix(in srgb,var(--warning,#b45309) 8%,transparent); color:var(--warning,#b45309); font-size:11.5px; line-height:1.4 }
+.wn-ws-pills { display:flex; flex-wrap:wrap; gap:5px }
+.wn-ws-pill { padding:3px 8px; border-radius:999px; border:1px solid color-mix(in srgb,currentColor 13%,transparent); background:transparent; color:inherit; cursor:pointer; font-family:inherit; font-size:11.5px; font-weight:500; line-height:1.35 }
+.wn-ws-pill:hover { background:color-mix(in srgb,currentColor 6%,transparent) }
+.wn-ws-pill.is-active { border-color:color-mix(in srgb,var(--wn-accent) 42%,transparent); background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent); font-weight:600 }
+.wn-ts-ws-single { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.wn-ts-ws-reason { font-size:11px; opacity:.68 }
 
 /* Right-sidebar Business Brief — serene native DSH Environment panel cadence */
 .wn-brief { display:grid; gap:9px; font-size:12.5px; line-height:1.48; color:inherit }
@@ -4810,8 +5180,7 @@ body[data-ds-dark-theme] .wn-native,body[data-ds-dark-theme] .wn-brief,[data-the
 .wn-anomaly-toggle { display:inline-flex; align-items:center; justify-content:space-between; gap:6px; width:100%; box-sizing:border-box; padding:6px 9px; border-radius:8px; border:1px dashed color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit; opacity:.72; cursor:pointer; font-family:inherit; font-size:12px; font-weight:500; text-align:left }
 .wn-anomaly-toggle:hover { opacity:.96; background:color-mix(in srgb,currentColor 4%,transparent) }
 .wn-anomaly-form { display:grid; gap:6px; padding:9px 10px; border-radius:9px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent) }
-.wn-anomaly-select { font-family:inherit; font-size:12px }
-.wn-anomaly-select option { background:var(--panel,Canvas); color:var(--text,CanvasText) }
+.wn-anomaly-chips { display:flex; flex-wrap:wrap; gap:5px }
 .wn-anomaly-row { display:flex; gap:6px; align-items:center; min-width:0 }
 .wn-anomaly-row .wn-picker-input { flex:1 1 auto; min-width:0 }
 .wn-anomaly-submit { flex:none; padding:5px 10px; border-radius:7px; border:0; background:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)); cursor:pointer; font-family:inherit; font-size:12px; font-weight:560 }

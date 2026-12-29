@@ -252,10 +252,19 @@ export function routes(ui: UI, overviewOpen = false) {
     const rt = band ? nav.world.byId.get(reqId) : undefined;
     return band && rt ? { x: p.x, y: p.y + (stageYOf(band) - point(rt.center).y) } : p;
   };
+  const arrangement = ui.arrangement;
+  const arrDimmed = arrangement?.dimmedIds;
+  const arrFilterOut = Boolean(arrangement && arrangement.spec.focus?.dimOthers === false && (arrDimmed?.size ?? 0) > 0);
+  const arrGroupByFirst = new Map(
+    (arrangement?.groupHeaders ?? []).map(g => [g.firstReqId, g] as const)
+  );
   for (const route of nav.visible) {
     const { row, title, finish, stops } = route;
     if (selected?.phase && z > 2 && selected.req !== row.r.id) continue;
     const { r, system, hue, blocked } = row;
+    if (arrFilterOut && arrDimmed?.has(r.id)) continue;
+    const isArrDimmed = Boolean(!arrFilterOut && arrDimmed?.has(r.id));
+    const arrGroup = arrGroupByFirst.get(r.id);
     const attn = ui.attention?.rows.get(r.id);
     const isRowHot = hoveredReq === r.id;
     const name = r.title;
@@ -270,6 +279,16 @@ export function routes(ui: UI, overviewOpen = false) {
     const shiftPt = (p: Point): Point => yShift ? { x: p.x, y: p.y + yShift } : p;
     const keepMounted = selected?.req === r.id || hoveredReq === r.id || located?.req === r.id || !!pinnedReqs?.has(r.id);
     if (shouldVirtualizeRow(rowY, rowHeight / 2, height, totalRows, keepMounted)) continue;
+    if (arrGroup && !nav.backdrop && rowY > -32 && rowY < height + 32) {
+      const headerTop = Math.max(4, Math.round(rowY - rowHeight / 2 + 2));
+      const headerLeft = Math.max(12, Math.round(nav.safeInsetLeft + 14));
+      buttons.push(h('div', {
+        key: 'arr-group/' + arrGroup.key,
+        className: 'wn-arr-group-pill tone-' + arrGroup.tone,
+        'data-arrangement-group': arrGroup.key,
+        style: { top: headerTop, left: headerLeft }
+      }, h('span', null, arrGroup.label), h('b', null, arrGroup.count)));
+    }
     const focusLevel = attn?.tier === 'peak' ? 'expanded' : attn?.tier === 'periphery' ? 'context' : 'normal';
     const slice = buildRowGeometrySlice(route, rowY, rowHeight, focusLevel);
     if (rowY < -180 * z - 180 || rowY > height + 180 * z + 180) continue;
@@ -288,12 +307,13 @@ export function routes(ui: UI, overviewOpen = false) {
       slots.set(r.id, slot);
     }
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
-      if (attn && targets.length) {
-        buttons.push(h('div', { key: 'row-stages/' + r.id, className: 'wn-row-stages',
-          'data-attention-tier': attn.tier,
-          'data-attention-pop': attn.popOut ? 'true' : undefined,
+      if ((attn || isArrDimmed) && targets.length) {
+        buttons.push(h('div', { key: 'row-stages/' + r.id, className: 'wn-row-stages' + (isArrDimmed ? ' is-arr-dimmed' : ''),
+          'data-attention-tier': attn?.tier,
+          'data-attention-pop': attn?.popOut ? 'true' : undefined,
           'data-hot': isRowHot ? 'true' : undefined,
-          style: { '--attn-weight': String(attn.weight) } }, targets));
+          'data-arr-dimmed': isArrDimmed ? 'true' : undefined,
+          style: { ...(attn ? { '--attn-weight': String(attn.weight) } : {}), ...(isArrDimmed ? { opacity: 0.30 } : {}) } }, targets));
       } else {
         buttons.push(...targets);
       }
@@ -458,8 +478,8 @@ export function routes(ui: UI, overviewOpen = false) {
     if (!tiny && centered && middle.y > 60 && middle.y < height) pt.y = Math.max(width < 710 ? 45 : 36, pt.y);
     if (!nav.aligned && !(focus && selected?.phase && z > 2.35 && stops.some(s => s.id === selected.phase && s.branches.some(t => t.startX != null))) && centered && on(pt, 40) && (middle.y > -24 || chosenTitle) && (tiny || !quiet || width >= 710 || left.x < width && point(finish).x > width * .33)) labels.push({
       key: r.id, node: title, pt, hue, priority: 98 + (focus ? 22 : 0) + (reason ? 20 : 0),
-      alpha: (chosenTitle ? 1 : overview) * strength, w: titleWidth, h: tiny ? Math.min(22, slice.heightPx - 5) : describe ? 90 : 54,
-      className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : ''),
+      alpha: (chosenTitle ? 1 : overview) * strength * (isArrDimmed ? 0.30 : 1), w: titleWidth, h: tiny ? Math.min(22, slice.heightPx - 5) : describe ? 90 : 54,
+      className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : '') + (isArrDimmed ? ' is-arr-dimmed' : ''),
       offsets: tiny ? [[0, 0]]
         : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
       content: h('span', null,

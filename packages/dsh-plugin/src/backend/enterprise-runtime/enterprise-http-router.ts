@@ -258,7 +258,13 @@ export type WorkshopHeadlessAuthBridgePort = Readonly<{
     otpCode?: string;
     timeoutMs?: number;
   }>) => Promise<Readonly<
-    | { ok: true; cookieHeader: string; expiresAt: string; finalUrl: string }
+    | {
+        ok: true;
+        cookieHeader: string;
+        expiresAt: string;
+        finalUrl: string;
+        cookiesByHost?: Readonly<Record<string, Readonly<{ cookieHeader: string; expiresAt: string }>>>;
+      }
     | { ok: false; requiresVisibleBrowser: boolean; reason: string; finalUrl?: string }
   >>;
   captureLoginQrCode: (input: Readonly<{
@@ -412,6 +418,11 @@ export type EnterpriseHttpRouterDeps = Readonly<{
   publishGate?: PublishGateHttpPort;
   getPublishGate?: () => PublishGateHttpPort | undefined;
   getWorkshopAuthBridge?: () => WorkshopHeadlessAuthBridgePort | undefined;
+  recordCapturedLocalCookie?: (
+    subject: string,
+    host: string,
+    cookie: Readonly<{ cookieHeader: string; expiresAt: string }>
+  ) => void;
   bridgeListeners: Set<(event: EnterpriseBridgeEvent) => void>;
   notifyBridge: (event: EnterpriseBridgeEvent) => void;
   notifyBridgeEvent?: (event: EnterpriseBridgeEvent) => void;
@@ -1002,6 +1013,168 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
         400
       );
     }
+
+    // RM-07: In-place headless form/OTP/browser-session login for portal targets
+    // (explicitly excluding static API token/basic/bearer/custom-header sources like Jenkins/GitLab).
+    let matchedPrompt: CredentialPromptPayload | undefined;
+    if (promptId) {
+      const byId = deps.pendingCredentialPrompts.get(promptId);
+      if (byId && (!byId.subject || byId.subject === subject)) {
+        matchedPrompt = byId.prompt;
+      }
+    }
+    if (!matchedPrompt) {
+      const normOrigin = originHost.trim().toLowerCase();
+      for (const entry of deps.pendingCredentialPrompts.values()) {
+        if (entry.subject && entry.subject !== subject) continue;
+        if (entry.prompt.originHost?.trim().toLowerCase() === normOrigin) {
+          matchedPrompt = entry.prompt;
+          break;
+        }
+      }
+    }
+
+    const STATIC_API_AUTH_MODES = new Set(['token', 'basic', 'bearer', 'custom-header', 'pat', 'api-key']);
+    const STATIC_API_PLATFORMS = new Set(['gitlab', 'jenkins', 'github', 'jira', 'confluence', 'mattermost', 'ical']);
+    const PORTAL_FORM_MODES = new Set(['form', 'otp', 'browser-session', 'username-password']);
+    const explicitPortalUrl =
+      asNonEmptyString(body.portalUrl) ?? asNonEmptyString(body.loginUrl) ?? asNonEmptyString(body.url);
+    const promptPortalUrl = asNonEmptyString(matchedPrompt?.browserLoginUrl);
+    const effectiveModeForPortal = rawAuthMode ?? matchedPrompt?.authMode;
+    const effectivePlatformHint = (platformHint ?? matchedPrompt?.platformHint ?? '').trim().toLowerCase();
+    const isStaticApiSource = Boolean(
+      (rawAuthMode && STATIC_API_AUTH_MODES.has(rawAuthMode)) ||
+        (!rawAuthMode && matchedPrompt?.authMode && STATIC_API_AUTH_MODES.has(matchedPrompt.authMode)) ||
+        (!explicitPortalUrl && !promptPortalUrl && effectivePlatformHint && STATIC_API_PLATFORMS.has(effectivePlatformHint))
+    );
+    const hasFormLoginInput = Boolean(
+      (parsedFields && Object.keys(parsedFields).length > 0) || otpCode
+    );
+    const isDirectCookiePaste =
+      rawAuthMode === 'browser-session' &&
+      !hasFormLoginInput &&
+      Boolean(secretValue);
+    const authBridge = deps.getWorkshopAuthBridge?.();
+    const hasPortalTargetSignal = Boolean(
+      explicitPortalUrl ||
+        promptPortalUrl ||
+        matchedPrompt ||
+        effectivePlatformHint === 'portal' ||
+        rawAuthMode === 'browser-session' ||
+        authBridge
+    );
+
+    if (
+      !isStaticApiSource &&
+      !isDirectCookiePaste &&
+      effectiveModeForPortal &&
+      PORTAL_FORM_MODES.has(effectiveModeForPortal) &&
+      hasPortalTargetSignal
+    ) {
+      const originFallbackUrl = /^https?:\/\//i.test(originHost)
+        ? originHost
+        : /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(originHost)
+          ? `http://${originHost}`
+          : `https://${originHost}`;
+      const portalUrl = explicitPortalUrl ?? promptPortalUrl ?? originFallbackUrl;
+      if (!authBridge?.executeHeadlessFormLogin || !portalUrl) {
+        return sendJson(
+          res,
+          {
+            ok: false,
+            requiresVisibleBrowser: true,
+            error: {
+              code: 'headless-login-failed',
+              message: '当前未启用无头表单登录桥接或缺少目标门户登录地址，请改用 [WorkNerve Agent] 受控浏览器完成登录。'
+            }
+          },
+          422
+        );
+      }
+
+      const loginRes = await authBridge.executeHeadlessFormLogin({
+        url: portalUrl,
+        ...(parsedFields ? { fields: parsedFields } : {}),
+        ...(otpCode ? { otpCode } : {})
+      });
+      if (!loginRes.ok) {
+        return sendJson(
+          res,
+          {
+            ok: false,
+            requiresVisibleBrowser: loginRes.requiresVisibleBrowser ?? true,
+            reason: loginRes.reason,
+            error: {
+              code: 'headless-login-failed',
+              message: loginRes.reason || '无头表单登录未能获取有效会话，请改用 [WorkNerve Agent] 受控浏览器完成登录。'
+            }
+          },
+          422
+        );
+      }
+
+      const capturedCookie = Object.freeze({
+        cookieHeader: loginRes.cookieHeader,
+        expiresAt: loginRes.expiresAt
+      });
+      const recordedHosts = new Set<string>();
+      const recordForHost = (host: string | undefined, cookie: Readonly<{ cookieHeader: string; expiresAt: string }>) => {
+        const clean = host?.trim().toLowerCase();
+        if (!clean || recordedHosts.has(clean)) return;
+        recordedHosts.add(clean);
+        deps.recordCapturedLocalCookie?.(subject, clean, cookie);
+      };
+      recordForHost(originHost, capturedCookie);
+      try {
+        recordForHost(new URL(portalUrl).host, capturedCookie);
+      } catch (err) {
+        void err;
+      }
+      if (loginRes.finalUrl) {
+        try {
+          recordForHost(new URL(loginRes.finalUrl).host, capturedCookie);
+        } catch (err) {
+          void err;
+        }
+      }
+      if (loginRes.cookiesByHost) {
+        for (const [hostKey, hostCookie] of Object.entries(loginRes.cookiesByHost)) {
+          if (hostCookie?.cookieHeader?.trim()) {
+            recordForHost(hostKey, Object.freeze({
+              cookieHeader: hostCookie.cookieHeader,
+              expiresAt: hostCookie.expiresAt || loginRes.expiresAt
+            }));
+          }
+        }
+      }
+
+      const outcome = deps.storeCandidateProbeCredential(subject, {
+        ...(promptId ? { promptId } : {}),
+        originHost,
+        ...(label ? { label } : {}),
+        ...(platformHint ? { platformHint } : {}),
+        authMode: 'browser-session',
+        secretValue: loginRes.cookieHeader,
+        expiresAt: loginRes.expiresAt
+      });
+      if (!outcome.ok) {
+        return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+      }
+      return sendJson(
+        res,
+        {
+          ok: true,
+          authChannel: 'headless-form',
+          cookieCaptured: true,
+          originHost: outcome.originHost,
+          authMode: 'browser-session',
+          configured: true,
+          ...(loginRes.finalUrl ? { finalUrl: loginRes.finalUrl } : {})
+        },
+        200
+      );
+    }
+
     const outcome = deps.storeCandidateProbeCredential(subject, {
       ...(promptId ? { promptId } : {}),
       originHost,
@@ -1014,6 +1187,12 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     });
     if (!outcome.ok) {
       return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    if (isDirectCookiePaste && secretValue) {
+      deps.recordCapturedLocalCookie?.(subject, originHost, {
+        cookieHeader: secretValue,
+        expiresAt: expiresAt ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+      });
     }
     sendJson(
       res,

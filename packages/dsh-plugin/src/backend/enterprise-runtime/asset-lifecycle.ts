@@ -5,7 +5,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { ADAPTER_SDK_VERSION, canonicalStableJson, findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, SECRET_SCRUB_PATTERNS, STANDARD_ADAPTER_CAPABILITIES, validateAssetPackageManifest, type AdapterPlugin, type AdapterPluginManifest, type AdapterValidationCaseResult, type AdapterValidationReport, type CustomConnectorModuleSpec, type MappingInput, type MappingOutput, type ReadPort, type ReadRequest, type RunContext, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
@@ -490,17 +489,29 @@ export function buildEphemeralGitAuthContext(
   });
 }
 
+function stripLeanTsAnnotations(source: string): string {
+  // Lightweight, zero-dependency type-erasure for lean everyday member installs
+  // (full TypeScript compilation stays strictly isolated inside Workshop l2-hot-loader).
+  return source
+    .replace(/^\s*import\s+type\s+[^;\n]+;?\s*$/gm, '')
+    .replace(/^\s*export\s+(?:type|interface)\s+[A-Za-z0-9_$]+[\s\S]*?(?:\n\}|;)\s*$/gm, '')
+    .replace(/^\s*(?:type|interface)\s+[A-Za-z0-9_$]+[\s\S]*?(?:\n\}|;)\s*$/gm, '')
+    .replace(/(\b(?:const|let|var)\s+[A-Za-z0-9_$]+)\s*:\s*[^=;\n]+(?==)/g, '$1 ')
+    .replace(/([(,]\s*(?:\.\.\.)?[A-Za-z0-9_$]+)\??\s*:\s*[^=,)\n]+(?=[,)=])/g, '$1')
+    .replace(/(\))\s*:\s*[A-Za-z0-9_$<>\[\]|&.\s,?]+(?=\s*(?:=>|\{))/g, '$1')
+    .replace(/\s+as\s+(?:const|[A-Za-z0-9_$<>\[\]|&.\s]+)(?=[,;)\]\n}])/g, '');
+}
+
 /**
- * Lean non-workshop `.ts`/`.mjs` custom connector compiler (`T1-07`) using
- * Node 24/26 built-in `stripTypeScriptTypes` so members without Workshop
- * installed still emit runnable `connectors/*.mjs` cleanly.
+ * Lean non-workshop `.ts`/`.mjs` custom connector compiler (`T1-07`) so members
+ * without Workshop installed still emit runnable `connectors/*.mjs` cleanly.
  */
 export function compileLeanCustomModuleSource(
   mod: CustomConnectorModuleSpec,
   rawSource: string
 ): Readonly<{ relMjs: string; compiledCode: string; compiledSha256: string }> {
   const isTs = mod.language === 'ts' || mod.entry.toLowerCase().endsWith('.ts');
-  const compiledCode = isTs ? stripTypeScriptTypes(rawSource, { mode: 'strip' }) : rawSource;
+  const compiledCode = isTs ? stripLeanTsAnnotations(rawSource) : rawSource;
   const secHit = scanModuleSourceSecrets(compiledCode);
   if (secHit) {
     throw new Error(`Secret detected in compiled custom module ${mod.moduleId}: ${secHit}`);
@@ -2579,7 +2590,7 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
           }
           if (sha256Of(content) === mod.sha256) {
             customModulesSource[mod.entry] = content;
-            // T1-07: Pre-strip TypeScript types via Node built-in stripTypeScriptTypes
+            // T1-07: Pre-strip TypeScript annotations via lean non-workshop path
             // so lean non-workshop members get runnable connectors/*.mjs cleanly!
             try {
               const compiled = compileLeanCustomModuleSource(mod, content);

@@ -478,7 +478,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     'aria-label': route.row.r.title + ' · ' + stage.source.title,
     style: { '--gutter': nav.gutter + 'px', '--pitch': height + 'px' } },
     small && branch && taskNameplate(ui, focus, branch, links),
-    !branch && h('div', { className: 'wn-parent', style: { transform: 'translateY(' + (y - 48) + 'px)' } },
+    !branch && h('div', { className: 'wn-parent', style: Math.abs(y - 48) > .05 ? { transform: 'translate3d(0,' + (y - 48) + 'px,0)' } : undefined },
       heading(ui, focus, links, caption.extra), axis),
     !!progress && !neighbor && h('div', { className: 'wn-phase-preview wn-phase-edge', 'aria-hidden': true,
       style: { [nav.preview > 0 ? 'right' : 'left']: 0, opacity: Math.min(1, progress * 2) } },
@@ -490,8 +490,11 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
       neighbor.branches.filter(b => ui.layers.includes(b.req, 'task', b.id)).slice(0, 4).map(b => h('span', { key: b.id }, taskName(b.source, neighbor.source),
         h('small', null, term(v.result(b.source)))))),
     h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,
-      style: { opacity: clamp((reveal - .22) / .78, 0, 1), transform: 'translate(' +
-        50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined } },
+      style: reveal < 1 || Math.abs(slide) > 1e-4 ? {
+        opacity: clamp((reveal - .22) / .78, 0, 1),
+        transform: 'translate3d(' + 50 * slide + 'px,' + (1 - reveal) * -18 + 'px,0)',
+        pointerEvents: reveal < .65 ? 'none' : undefined
+      } : undefined },
       readiness && releasePanel(ui, readiness),
       !list.length && (ui.layers.enabled ? stageSummary(ui, focus)
         : h('p', { className: 'wn-no-activities' }, msg('此阶段暂无可见分项'))),

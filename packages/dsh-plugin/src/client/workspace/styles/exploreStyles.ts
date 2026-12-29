@@ -64,7 +64,7 @@ export const exploreStyles = `
   & .wn-relevant[data-tone=blocked], & .wn-life-heading .wn-relevant[data-tone=blocked] { color: var(--warning) }
   & .wn-relevant[data-tone=fail], & .wn-life-heading .wn-relevant[data-tone=fail] { color: var(--danger) }
   & .wn-parent-name button:hover, & .wn-work-name button:hover, & .wn-asset:hover { color: var(--accent); text-decoration: underline }
-  & .wn-parent-axis { position: relative; min-width: 0; overflow: hidden; background: color-mix(in srgb,var(--route) 3%,transparent) }
+  & .wn-parent-axis { position: relative; min-width: 0; overflow: hidden; contain: layout style paint; background: color-mix(in srgb,var(--route) 3%,transparent) }
   & .wn-stage-time, & .wn-parent-delivery { top: 3px; height: 26px; position: absolute; transform: translateX(-50%);
     color: var(--route); font-size: 13px; font-weight: 600; white-space: nowrap; width: max-content }
   & .wn-stage-time span { text-overflow: ellipsis; overflow: hidden }
@@ -83,8 +83,8 @@ export const exploreStyles = `
   & .wn-adjacent span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-adjacent small { font-weight: 400 }
   & .wn-adjacent:hover, & .wn-adjacent:focus-visible { color: var(--route); background-color: var(--soft) }
-  & .wn-work-scroll { position: relative; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 68px }
-  & .wn-work-row { border-bottom: 1px solid var(--fine); min-height: var(--pitch) }
+  & .wn-work-scroll { position: relative; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 68px; will-change: scroll-position }
+  & .wn-work-row { border-bottom: 1px solid var(--fine); min-height: var(--pitch); contain: layout style }
   & .wn-work-row:hover, & .wn-work-row:focus-within { background: color-mix(in srgb,var(--route) 3.5%,transparent) }
   & .wn-work-name { gap: 9px; text-align: left; position: relative }
   & .wn-work-row:hover .wn-work-name { background: color-mix(in srgb,var(--route) 4%,var(--paper)) }
@@ -98,8 +98,8 @@ export const exploreStyles = `
   & .wn-owners .wn-face { width: 21px; height: 21px }
   & .wn-owners .wn-more-info { color: var(--accent); margin-left: 8px }
   & .wn-owners .wn-self { color: var(--accent); padding: 0 4px; border-radius: 4px; background: var(--accent-bg) }
-  & .wn-track { --axis: min(50%, 100% - 2.5 * var(--hit)); min-height: 104px; position: relative; overflow: hidden; color: var(--tone) }
-  & .wn-track button { position: absolute; white-space: nowrap; font-size: 12px; font-weight: 500; gap: 4px }
+  & .wn-track { --axis: min(50%, 100% - 2.5 * var(--hit)); min-height: 104px; position: relative; overflow: hidden; contain: layout style paint; color: var(--tone) }
+  & .wn-track button { position: absolute; white-space: nowrap; font-size: 12px; font-weight: 500; gap: 4px; transition: none }
   & .wn-duration, & .wn-start-pin, & .wn-end-pin, & .wn-plan-pin, & .wn-occurrence {
     top: var(--axis); height: var(--hit); width: 22px; transform: translate(-50%,-50%); border-radius: 0 }
   & .wn-duration { transform: translateY(-50%) }
@@ -229,7 +229,7 @@ export const exploreStyles = `
     transform: translateX(-50%); transition: background-color .14s ease, border-color .14s ease }
   & .wn-life-finish:hover { background: color-mix(in srgb, var(--route) 20%, var(--paper)); border-color: var(--route) }
   & .wn-work-scroll { padding-bottom: 68px; background: color-mix(in srgb,var(--paper) 87%,transparent) }
-  & .wn-life-stage { display: grid; grid-template-columns: var(--cols); align-items: stretch; border-bottom: 1px solid var(--fine); min-height: 76px }
+  & .wn-life-stage { display: grid; grid-template-columns: var(--cols); align-items: stretch; border-bottom: 1px solid var(--fine); min-height: 76px; contain: layout style }
   & .wn-life-stage[data-state=current] { background: color-mix(in srgb,var(--route) 4%,transparent); box-shadow: inset 3px 0 var(--route) }
   & .wn-life-name { display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
     border-right: 1px solid var(--line) }
@@ -242,13 +242,13 @@ export const exploreStyles = `
   & .wn-life-caption small { padding-left: 32px; text-align: left }
   & .wn-life-stage[data-state=current] .wn-life-caption small { color: var(--route); font-weight: 550 }
   & .wn-life-branches { display: flex; flex-direction: column; justify-content: center; padding-block: 10px;
-    overflow: hidden; gap: 5px; min-width: 0; position: relative; min-height: 46px }
+    overflow: hidden; contain: layout style paint; gap: 5px; min-width: 0; position: relative; min-height: 46px }
   & .wn-stage-caption .wn-leader { width: 1px; height: 1px; position: absolute; top: 100%; left: 50%; overflow: visible;
     color: var(--route); opacity: .7; pointer-events: none }
   & .wn-life-field { position: absolute; inset-block: 0; border-radius: 0;
     background: color-mix(in srgb,var(--route) 3.5%,transparent);
     box-shadow: inset 1px 0 color-mix(in srgb,var(--route) 18%,transparent), inset -1px 0 color-mix(in srgb,var(--route) 18%,transparent);
-    transition: background-color .14s ease }
+    transition: none }
   & .wn-life-field:hover { background: color-mix(in srgb,var(--route) 9%,transparent) }
   & .wn-life-run { pointer-events: none; position: relative; display: flex; align-items: center; min-height: 32px; color: var(--tone) }
   & .wn-life-run button { pointer-events: auto }
@@ -266,7 +266,7 @@ export const exploreStyles = `
   & .wn-life-run[data-planned=true] .wn-life-duration:before { background: color-mix(in srgb,var(--tone) 10%,var(--paper)) }
   & .wn-life-work, & .wn-life-unscheduled { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; position: relative;
     padding: 3px 8px; border-radius: 7px; font-size: 13px; line-height: 1.4; color: var(--tone); min-width: 0; min-height: 28px;
-    white-space: nowrap; transition: background-color .14s ease }
+    white-space: nowrap; transition: none }
   & .wn-life-work b, & .wn-life-unscheduled b { font-weight: 580; color: var(--text); overflow: hidden; text-overflow: ellipsis }
   & .wn-life-work span, & .wn-life-unscheduled span { flex: none; padding: 1px 7px; border-radius: 99px; font-size: 11px;
     line-height: 16px; font-weight: 600; color: var(--tone);
@@ -456,7 +456,7 @@ export const exploreStyles = `
   & .wn-when { background: color-mix(in srgb, var(--canvas) 92%, transparent); border: 1px solid var(--fine);
     border-radius: var(--r-sm, 6px); padding: 1px 7px; font-size: 11.5px; font-weight: 560; line-height: 20px;
     color: var(--muted); font-variant-numeric: tabular-nums;
-    box-shadow: var(--shadow-sm); transition: border-color .14s ease, color .14s ease, background-color .14s ease }
+    box-shadow: var(--shadow-sm); transition: none }
   & .wn-when:hover { background: var(--paper); border-color: var(--accent-line); color: var(--accent); text-decoration: none }
 
   /* Duration bars share the material of the stage bar above. */
@@ -464,7 +464,7 @@ export const exploreStyles = `
     background: color-mix(in srgb, currentColor 14%, var(--paper));
     border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
     box-shadow: inset 3px 0 0 currentColor, var(--shadow-sm);
-    transition: background-color .14s ease, border-color .14s ease }
+    transition: none }
   & .wn-duration.planned i { background: color-mix(in srgb, currentColor 8%, var(--paper));
     border-style: dashed; box-shadow: inset 3px 0 0 color-mix(in srgb, currentColor 55%, transparent) }
   & .wn-duration:hover i, & .wn-duration:focus-visible i { background: color-mix(in srgb, currentColor 22%, var(--paper));
@@ -476,7 +476,7 @@ export const exploreStyles = `
     border-radius: 7px; padding: 0 8px; line-height: 24px; font-size: 12px; font-weight: 560;
     border: 1px solid color-mix(in srgb, var(--tone) 26%, var(--line));
     box-shadow: inset 2.5px 0 0 var(--tone), var(--shadow-md);
-    transition: border-color .14s ease, background-color .14s ease, color .14s ease, box-shadow .14s ease }
+    transition: none }
   & .wn-track .wn-occurrence:not(:hover,:focus-visible,[aria-current]) span,
   & .wn-track .wn-record-caption:not(:hover,:focus-visible,[aria-current]) {
     background: color-mix(in srgb, var(--paper) 94%, transparent); color: var(--text) }

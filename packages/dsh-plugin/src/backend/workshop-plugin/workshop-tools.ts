@@ -1543,14 +1543,18 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           const gitlabApiBase = `${baseUrl}/api/v4`;
           const verRes = await doGet(`${gitlabApiBase}/version`, 'gitlab');
           if (verRes.status === 401 || verRes.status === 403) {
+            // Pass original user URL (NOT synthetic /api/v4/version) so URL path heuristic cannot self-trigger!
             const verFp = fingerprintHttpPlatform({
-              url: `${gitlabApiBase}/version`,
+              url: parsed.toString(),
               status: verRes.status,
               headers: verRes.headers,
               bodySnippet: verRes.bodyText
             });
-            // Never assume GitLab on a bare 401 without GitLab headers/hint unless caller explicitly hinted gitlab!
-            if (rawHint !== 'gitlab' && rootFingerprint?.platform !== 'gitlab' && verFp.platform !== 'gitlab') {
+            const hasStrongGitLabSignal =
+              verFp.platform === 'gitlab' &&
+              verFp.evidence.some(e => e.startsWith('header:') || e.startsWith('cookie:') || e.startsWith('body:'));
+            // Never assume GitLab on a bare 401 without real GitLab headers/cookie/body unless caller explicitly hinted gitlab!
+            if (rawHint !== 'gitlab' && rootFingerprint?.platform !== 'gitlab' && !hasStrongGitLabSignal) {
               return undefined;
             }
             return returnAuthRequired('gitlab', verRes.status, verRes.usedCredential, verFp);
@@ -1739,7 +1743,21 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         if (platform === 'jenkins') {
           const apiUrl = `${origin}${basePath}/api/json?tree=jobs[name,url,color]`;
           const res = await doGet(apiUrl, 'jenkins');
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('jenkins', res.status, res.usedCredential);
+          if (res.status === 401 || res.status === 403) {
+            const fp = fingerprintHttpPlatform({
+              url: parsed.toString(),
+              status: res.status,
+              headers: res.headers,
+              bodySnippet: res.bodyText
+            });
+            const hasStrongSignal =
+              fp.platform === 'jenkins' &&
+              fp.evidence.some(e => e.startsWith('header:') || e.startsWith('body:'));
+            if (rawHint !== 'jenkins' && rootFingerprint?.platform !== 'jenkins' && !hasStrongSignal) {
+              return undefined;
+            }
+            return returnAuthRequired('jenkins', res.status, res.usedCredential, fp);
+          }
           const json = asRecord(tryParseJson(res.bodyText));
           if (res.ok && json && Array.isArray(json.jobs)) {
             let usedStoredCred = res.usedCredential;
@@ -1861,7 +1879,21 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           if (res.status === 404 && !basePath.endsWith('/wiki')) {
             res = await doGet(`${origin}/wiki/rest/api/space?limit=20`, 'confluence');
           }
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('confluence', res.status, res.usedCredential);
+          if (res.status === 401 || res.status === 403) {
+            const fp = fingerprintHttpPlatform({
+              url: parsed.toString(),
+              status: res.status,
+              headers: res.headers,
+              bodySnippet: res.bodyText
+            });
+            const hasStrongSignal =
+              fp.platform === 'confluence' &&
+              fp.evidence.some(e => e.startsWith('header:') || e.startsWith('body:'));
+            if (rawHint !== 'confluence' && rootFingerprint?.platform !== 'confluence' && !hasStrongSignal) {
+              return undefined;
+            }
+            return returnAuthRequired('confluence', res.status, res.usedCredential, fp);
+          }
           const json = asRecord(tryParseJson(res.bodyText));
           if (res.ok && json && Array.isArray(json.results)) {
             const discoveredSpaces = json.results
@@ -1892,7 +1924,21 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 
         if (platform === 'mattermost') {
           const res = await doGet(`${baseUrl}/api/v4/users/me/teams`, 'mattermost');
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('mattermost', res.status, res.usedCredential);
+          if (res.status === 401 || res.status === 403) {
+            const fp = fingerprintHttpPlatform({
+              url: parsed.toString(),
+              status: res.status,
+              headers: res.headers,
+              bodySnippet: res.bodyText
+            });
+            const hasStrongSignal =
+              fp.platform === 'mattermost' &&
+              fp.evidence.some(e => e.startsWith('header:') || e.startsWith('body:'));
+            if (rawHint !== 'mattermost' && rootFingerprint?.platform !== 'mattermost' && !hasStrongSignal) {
+              return undefined;
+            }
+            return returnAuthRequired('mattermost', res.status, res.usedCredential, fp);
+          }
           const json = tryParseJson(res.bodyText);
           if (res.ok && Array.isArray(json)) {
             const discoveredTeams = json
@@ -1925,7 +1971,21 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 
         if (platform === 'jira') {
           const res = await doGet(`${baseUrl}/rest/api/2/project`, 'jira');
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('jira', res.status, res.usedCredential, rootFingerprint);
+          if (res.status === 401 || res.status === 403) {
+            const fp = fingerprintHttpPlatform({
+              url: parsed.toString(),
+              status: res.status,
+              headers: res.headers,
+              bodySnippet: res.bodyText
+            });
+            const hasStrongSignal =
+              fp.platform === 'jira' &&
+              fp.evidence.some(e => e.startsWith('header:') || e.startsWith('body:'));
+            if (rawHint !== 'jira' && rootFingerprint?.platform !== 'jira' && !hasStrongSignal) {
+              return undefined;
+            }
+            return returnAuthRequired('jira', res.status, res.usedCredential, fp);
+          }
           const json = tryParseJson(res.bodyText);
           if (res.ok && Array.isArray(json)) {
             const discoveredProjects = json
@@ -1960,7 +2020,21 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
               ? 'https://api.github.com'
               : `${baseUrl}/api/v3`;
           const res = await doGet(`${apiBase}/user/repos?per_page=20&sort=updated`, 'github');
-          if (res.status === 401 || res.status === 403) return returnAuthRequired('github', res.status, res.usedCredential, rootFingerprint);
+          if (res.status === 401 || res.status === 403) {
+            const fp = fingerprintHttpPlatform({
+              url: parsed.toString(),
+              status: res.status,
+              headers: res.headers,
+              bodySnippet: res.bodyText
+            });
+            const hasStrongSignal =
+              fp.platform === 'github' &&
+              fp.evidence.some(e => e.startsWith('header:') || e.startsWith('host:'));
+            if (rawHint !== 'github' && rootFingerprint?.platform !== 'github' && !hasStrongSignal) {
+              return undefined;
+            }
+            return returnAuthRequired('github', res.status, res.usedCredential, fp);
+          }
           const json = tryParseJson(res.bodyText);
           if (res.ok && Array.isArray(json)) {
             const discoveredRepos = json
@@ -2001,28 +2075,73 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         if (direct) return direct;
       }
 
-      if (detected === 'auto' && rootRes.status < 400) {
-        for (const cand of ['jenkins', 'gitlab', 'confluence', 'jira', 'mattermost'] as const) {
-          const hit = await probePlatform(cand);
-          if (hit) return hit;
+      const looksLikeLogin =
+        rootRes.redirectedCrossHost === true ||
+        rootFingerprint.loginFormDetected === true ||
+        /login|signin|sso|auth/i.test(rootRes.headers.location ?? '') ||
+        /<input[^>]+type=["']?password["']?/i.test(rootRes.bodyText);
+
+      // RM-06: Do NOT skip lightweight protocol probing just because GET / returned 401 or 404!
+      // When hasStoredCred is true on auto (even if rootRes is 404/401), probe standard OSS platforms.
+      // When unauthenticated on auto without a login form, run lightweight Jenkins/GitLab header checks
+      // (strictly requiring real platform headers — NEVER guessing GitLab/Jenkins on bare 401!).
+      if (detected === 'auto') {
+        if (rootRes.status < 400 || hasStoredCred) {
+          for (const cand of ['jenkins', 'gitlab', 'confluence', 'jira', 'mattermost'] as const) {
+            const hit = await probePlatform(cand);
+            if (hit) return hit;
+          }
+        } else if ((rootRes.status === 401 || rootRes.status === 404) && !looksLikeLogin) {
+          for (const cand of ['jenkins', 'gitlab'] as const) {
+            const hit = await probePlatform(cand);
+            if (hit) return hit;
+          }
         }
       }
 
       const finalRes = rootRes;
+      // RM-06 Step 1 Platform Identification Gate: when platformHint === 'auto' CANNOT prove the platform
+      // (no OSS header/endpoint match and no login-form clue), return detectedPlatform: 'unknown' +
+      // needsPlatformConfirmation: true — NEVER mislabel as 'custom-portal'!
+      if (detected === 'auto' && !looksLikeLogin) {
+        const authRequired = finalRes.status === 401 || finalRes.status === 403;
+        upsertTargetCheckpoint(
+          {
+            label,
+            baseUrl: sanitizedUrl,
+            status: authRequired ? 'auth-required' : 'selected'
+          },
+          `Could not prove platform type for ${originKey} (HTTP ${finalRes.status}); awaiting Step 1 user platform confirmation`
+        );
+        recordMetric(workshopProbeSourceTool, startedAt, false, `unknown:${originKey} HTTP ${finalRes.status}`);
+        return JSON.stringify({
+          ok: false,
+          detectedPlatform: 'unknown',
+          needsPlatformConfirmation: true,
+          suggestedPlatformChoices: ['gitlab', 'jenkins', 'portal', 'ical', 'jira', 'confluence', 'github', 'mattermost'],
+          authRequired,
+          originHost,
+          originKey,
+          baseUrl,
+          knownOss: false,
+          skipStageACredential: false,
+          httpStatus: finalRes.status,
+          hasStoredCredential: hasStoredCred,
+          contentType: finalRes.contentType,
+          nextAction:
+            '无法仅凭响应头确认该地址属于哪个平台；请先用编号选项请用户确认平台类型（如 1. GitLab / 2. Jenkins / 3. 自建网页门户 / 4. iCalendar 日历 / 5. 其他），确认后再按该平台走零凭据直连或对应认证卡片；切勿在未知平台前弹通用凭据卡或轮询全部平台。'
+        });
+      }
+
       if (finalRes.status === 401 || finalRes.status === 403) {
         return returnAuthRequired(
-          detected === 'auto' ? (rootFingerprint.platform ?? 'custom-portal') : detected,
+          detected === 'auto' ? 'custom-portal' : detected,
           finalRes.status,
           finalRes.usedCredential,
           rootFingerprint
         );
       }
 
-      const looksLikeLogin =
-        finalRes.redirectedCrossHost === true ||
-        rootFingerprint.loginFormDetected === true ||
-        /login|signin|sso|auth/i.test(finalRes.headers.location ?? '') ||
-        /<input[^>]+type=["']?password["']?/i.test(finalRes.bodyText);
       const fallbackPlatform = detected === 'auto' ? 'custom-portal' : detected;
       upsertTargetCheckpoint(
         {

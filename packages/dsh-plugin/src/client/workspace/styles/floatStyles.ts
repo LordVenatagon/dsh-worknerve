@@ -1336,18 +1336,26 @@ export const floatStyles = `
   }
 }
 
-/* Wave 1 · Persistent Translucent Bottom Native Session Bar & Resizable Split Panel */
-.wn:has(.wn-copilot-split) .wn-content { min-height: 240px }
-.wn:has(.wn-copilot-split) .wn-plane { min-height: 240px }
+/* Wave 4 · Lively Translucent Bottom Capsule, Lightweight Floating Insight & Dynamic Arrangement */
 .wn .wn-floating-bar {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 11;
-  width: min(520px, calc(100% - 48px)); height: 44px; min-width: min(240px, calc(100% - 32px));
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 12;
+  width: min(440px, calc(100% - 48px)); height: 42px; min-width: min(240px, calc(100% - 32px));
   display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px;
-  border-radius: 13px; border: 1px solid rgba(15,23,42,.12);
-  background: rgba(255,255,255,.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 8px 28px rgba(15,23,42,.10), 0 1px 3px rgba(15,23,42,.06);
+  border-radius: 999px; border: 1px solid rgba(15,23,42,.11);
+  background: rgba(255,255,255,.76); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 26px rgba(15,23,42,.08), 0 1px 3px rgba(15,23,42,.05);
   color: var(--text); pointer-events: auto; cursor: default;
-  transition: left 140ms ease, width 140ms ease;
+  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms ease, box-shadow 200ms ease, border-color 180ms ease;
+}
+.wn .wn-floating-bar.is-focused,
+.wn .wn-floating-bar.is-streaming,
+.wn .wn-floating-bar.has-insight {
+  width: min(580px, calc(100% - 48px));
+  border-radius: 16px;
+}
+.wn .wn-floating-bar.is-streaming {
+  border-color: var(--accent-line);
+  box-shadow: 0 10px 32px color-mix(in srgb, var(--accent) 18%, rgba(15,23,42,.10)), 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 /* Clear .wn-minimap (right: 68px..234px) and right-side drawers (.wn-inspector 410px, [data-space-drawer] 460px) across 960px–1440px+ */
 .wn:has(.wn-minimap) .wn-floating-bar {
@@ -1393,8 +1401,97 @@ export const floatStyles = `
 }
 .wn .wn-floating-bar:focus-within {
   border-color: var(--accent-line);
-  box-shadow: 0 8px 28px rgba(15,23,42,.12), 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 10px 30px rgba(15,23,42,.12), 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
+.wn .wn-fb-session-dot.is-live {
+  animation: wn-fb-pulse 1.2s ease-in-out infinite;
+}
+@keyframes wn-fb-pulse {
+  0%, 100% { transform: scale(1); opacity: 1 }
+  50% { transform: scale(1.45); opacity: .55 }
+}
+.wn .wn-fb-quick-chips {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 28;
+  display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
+  pointer-events: auto;
+}
+.wn .wn-fb-quick-chip {
+  height: 26px; padding: 0 10px; border-radius: 999px; font-size: 11.5px; font-weight: 540;
+  color: var(--body); background: color-mix(in srgb, var(--paper) 92%, transparent);
+  border: 1px solid var(--line); box-shadow: 0 4px 12px rgba(15,23,42,.08);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  transition: border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.wn .wn-fb-quick-chip:hover {
+  border-color: var(--accent-line); color: var(--accent); transform: translateY(-1px);
+}
+.wn .wn-fb-insight {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 10px); z-index: 30;
+  display: grid; gap: 8px; padding: 10px 13px 11px;
+  border-radius: 14px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 95%, transparent);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 14px 36px rgba(15,23,42,.14), 0 2px 6px rgba(15,23,42,.06);
+  color: var(--text); user-select: text;
+  animation: wn-insight-rise 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.wn[data-theme=dark] .wn-fb-insight {
+  background: rgba(24,30,38,.94); border-color: rgba(255,255,255,.14);
+  box-shadow: 0 16px 40px rgba(0,0,0,.52);
+}
+@keyframes wn-insight-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.985) }
+  to { opacity: 1; transform: translateY(0) scale(1) }
+}
+.wn .wn-fb-insight-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.wn .wn-fb-insight-badges { display: inline-flex; align-items: center; gap: 6px; min-width: 0 }
+.wn .wn-fb-insight-head-acts { display: inline-flex; align-items: center; gap: 6px; flex: none }
+.wn .wn-fb-insight-body { display: grid; gap: 7px }
+.wn .wn-fb-insight-text {
+  margin: 0; font-size: 13px; line-height: 1.54; color: var(--body);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.wn .wn-fb-insight-text.is-clamped {
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+.wn .wn-fb-insight-more {
+  justify-self: start; padding: 0; font-size: 11.5px; font-weight: 560; color: var(--accent);
+}
+.wn .wn-omni-chip.is-action {
+  color: var(--accent); border-color: var(--accent-line); background: var(--accent-bg);
+}
+.wn .wn-omni-chip.is-reset {
+  color: var(--muted); border-style: dashed;
+}
+/* Dynamic Canvas Arrangement Status Pill & Group Headers (RM-03) */
+.wn .wn-arrangement-bar {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 10;
+  display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 32px);
+  height: 30px; padding: 0 8px 0 11px; border-radius: 999px;
+  border: 1px solid var(--accent-line); background: color-mix(in srgb, var(--paper) 92%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 4px 14px rgba(15,23,42,.08); font-size: 12px; color: var(--text);
+  pointer-events: auto;
+}
+.wn .wn-arrangement-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none }
+.wn .wn-arrangement-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560 }
+.wn .wn-arrangement-reset {
+  flex: none; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 560;
+  color: var(--accent); background: var(--accent-bg); white-space: nowrap;
+}
+.wn .wn-arrangement-reset:hover { background: var(--accent); color: var(--on-accent, var(--paper)) }
+.wn .wn-arr-group-pill {
+  position: absolute; z-index: 4; display: inline-flex; align-items: center; gap: 5px;
+  height: 20px; padding: 0 8px; border-radius: 999px; pointer-events: none;
+  font-size: 11px; font-weight: 600; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 92%, transparent); color: var(--body);
+}
+.wn .wn-arr-group-pill.tone-risk { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--red-bg) }
+.wn .wn-arr-group-pill.tone-warn { color: var(--wn-dsh-warn); border-color: var(--wn-dsh-warn-border); background: var(--wn-dsh-warn-soft) }
+.wn .wn-arr-group-pill.tone-accent { color: var(--accent); border-color: var(--accent-line); background: var(--accent-bg) }
+.wn .wn-arr-group-pill b { font-weight: 650; opacity: .82 }
 .wn .wn-fb-composer.is-split {
   position: relative; display: flex; align-items: center; gap: 6px;
   height: 38px; padding: 0 5px 0 10px; border-radius: 10px;

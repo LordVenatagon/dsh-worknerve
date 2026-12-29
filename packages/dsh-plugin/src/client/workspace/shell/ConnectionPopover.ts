@@ -61,6 +61,14 @@ export function createConnectionPopover(React: WorkbenchReact) {
           startChatAction();
         }
       : undefined;
+    const launchMaintenancePrompt = (prompt: string) => {
+      onClose();
+      if (onStartWorkshopChat) {
+        onStartWorkshopChat({ prompt });
+      } else {
+        onGoToChat?.();
+      }
+    };
 
     const renderInlineCredentialStrip = (item: SourceRow, renewLabel?: string) => {
       const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
@@ -268,7 +276,56 @@ export function createConnectionPopover(React: WorkbenchReact) {
                               )
                             : h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常'))),
                     showForm && renderInlineCredentialStrip(item));
-                }))),
+                })),
+
+          state.isInstalled && h('div', {
+            className: 'wn-ap-section',
+            'data-adapter-maintenance-section': ''
+          },
+            h('div', { className: 'wn-ap-row between' },
+              h('strong', { style: { fontSize: '12.5px' } }, tr('维护当前 Adapter', 'Maintain current Adapter')),
+              state.installedPkg?.packageVersion && h('span', { className: 'wn-ap-state-text' }, `v${state.installedPkg.packageVersion}`)),
+            h('div', {
+              style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }
+            },
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'sources',
+                title: state.workshopPluginActive === false ? msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）') : undefined,
+                onClick: () => launchMaintenancePrompt('请帮我维护当前企业 Adapter：新增或调整接入的数据源（补充新平台、修改地址或认证方式），并重新试跑预览与验证。')
+              }, tr('新增 / 调整数据源', 'Add / adjust sources')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'semantics',
+                title: state.workshopPluginActive === false ? msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）') : undefined,
+                onClick: () => launchMaintenancePrompt('请帮我维护当前企业 Adapter：检查并修正字段映射、状态口径、时间字段或跨平台关联规则，并运行试跑预览确认效果。')
+              }, tr('修正字段与状态口径', 'Fix fields & statuses')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || state.workshopPluginActive === false || !startChatAction,
+                'data-maint-action': 'publish',
+                title: state.workshopPluginActive === false ? msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）') : undefined,
+                onClick: () => launchMaintenancePrompt('请帮我把当前企业 Adapter 的最新更新发布到团队仓库（完成零密钥与 Holdout 核验后发起受控发布审批）。')
+              }, tr('发布更新到团队仓库', 'Publish update to repo')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.busy || (!onOpenSpaceDrawer && !startChatAction),
+                'data-maint-action': 'versions',
+                onClick: () => {
+                  onClose();
+                  if (onOpenSpaceDrawer) {
+                    onOpenSpaceDrawer();
+                  } else {
+                    startChatAction?.();
+                  }
+                }
+              }, tr('版本与回滚', 'Versions & rollback'))))),
 
         (Boolean(state.isInstalled && state.workshopPluginActive !== false && handleOpenWorkshopAction) || Boolean(onOpenSpaceDrawer)) && h('footer', { className: 'wn-ap-foot' },
           state.isInstalled && state.workshopPluginActive !== false && handleOpenWorkshopAction && h('button', {

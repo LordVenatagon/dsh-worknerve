@@ -488,6 +488,90 @@ function parseHistory(raw: unknown): readonly CopilotHistoryTurn[] {
   return Object.freeze(out);
 }
 
+export type CopilotLayoutHint = Readonly<{
+  spec: Readonly<{
+    sort: 'default' | 'risk-first' | 'due-soon' | 'recent-activity' | 'owner';
+    groupBy: 'none' | 'risk' | 'owner' | 'system' | 'window';
+    density: 'auto' | 'compact' | 'expanded';
+    focus?: Readonly<{
+      label?: string;
+      onlyRisk?: boolean;
+      onlyMine?: boolean;
+      onlyThisWeek?: boolean;
+      query?: string;
+      dimOthers?: boolean;
+    }>;
+  }>;
+  label: string;
+  isReset: boolean;
+}>;
+
+const LAYOUT_RESET_RE = /(?:恢复默认|重置排布|重置布局|恢复骨架|默认骨架|看全图|取消分组|reset\s+(?:layout|arrangement|view)|default\s+(?:layout|arrangement|skeleton))/i;
+const LAYOUT_RISK_GROUP_RE = /(?:按风险(?:等级|状态)?分组|风险分组|group\s+by\s+risk)/i;
+const LAYOUT_RISK_SORT_RE = /(?:按风险|风险置顶|高风险优先|风险优先|风险排序|sort\s+by\s+risk|risk[\s-]*first|risks?\s+(?:on\s+top|first))/i;
+const LAYOUT_OWNER_GROUP_RE = /(?:按(?:负责人|人员|人|归属人)(?:来|进行)?分组|group\s+by\s+(?:owner|assignee|person))/i;
+const LAYOUT_OWNER_SORT_RE = /(?:按(?:负责人|人员|人)(?:排|排序)|sort\s+by\s+(?:owner|assignee|person))/i;
+const LAYOUT_SYSTEM_GROUP_RE = /(?:按(?:系统|模块|服务)(?:来|进行)?分组|group\s+by\s+(?:system|module|service))/i;
+const LAYOUT_WINDOW_GROUP_RE = /(?:按(?:交付|上线|时间)?窗口(?:来|进行)?分组|group\s+by\s+(?:window|week))/i;
+const LAYOUT_DUE_SORT_RE = /(?:按(?:时间|上线|截止|交付|到期)(?:顺序)?排|即将上线|sort\s+by\s+(?:due|date|deadline)|due[\s-]*soon)/i;
+const LAYOUT_RECENT_SORT_RE = /(?:按(?:近期|最近)(?:动态|更新|异动)|recent(?:ly)?\s+(?:activity|updated))/i;
+const LAYOUT_ONLY_RISK_RE = /(?:(?:只看|仅看)(?:阻塞|风险|异常|超期)|only\s+(?:risks?|blocked|blockers?)|(?:risks?|blockers?)\s+only)/i;
+const LAYOUT_ONLY_MINE_RE = /(?:(?:只看|仅看)(?:我的|我负责)|only\s+mine|my\s+(?:items?|work)\s+only)/i;
+const LAYOUT_ONLY_WEEK_RE = /(?:(?:只看|仅看)?本周(?:上线|交付|到期)?|(?:only\s+)?(?:due\s+)?this\s+week)/i;
+const LAYOUT_COMPACT_RE = /(?:紧凑|收紧|compact(?:\s+(?:mode|layout|density))?)/i;
+const LAYOUT_EXPANDED_RE = /(?:宽松|舒展|宽松展开|expanded(?:\s+(?:mode|layout|density))?|spacious)/i;
+
+export function detectCopilotLayoutHint(prompt: string, locale: 'zh' | 'en' = 'zh'): CopilotLayoutHint | undefined {
+  const text = prompt.trim();
+  if (!text) return undefined;
+  const en = locale === 'en';
+  if (LAYOUT_RESET_RE.test(text)) {
+    return Object.freeze({
+      spec: Object.freeze({ sort: 'default' as const, groupBy: 'none' as const, density: 'auto' as const }),
+      label: en ? 'Default map skeleton' : '默认骨架',
+      isReset: true
+    });
+  }
+  let sort: CopilotLayoutHint['spec']['sort'] = 'default';
+  let groupBy: CopilotLayoutHint['spec']['groupBy'] = 'none';
+  let density: CopilotLayoutHint['spec']['density'] = 'auto';
+  let onlyRisk = false;
+  let onlyMine = false;
+  let onlyThisWeek = false;
+  const labels: string[] = [];
+
+  if (LAYOUT_RISK_GROUP_RE.test(text)) { groupBy = 'risk'; sort = 'risk-first'; labels.push(en ? 'Grouped by risk' : '按风险分组'); }
+  else if (LAYOUT_OWNER_GROUP_RE.test(text)) { groupBy = 'owner'; sort = 'owner'; labels.push(en ? 'Grouped by owner' : '按负责人分组'); }
+  else if (LAYOUT_SYSTEM_GROUP_RE.test(text)) { groupBy = 'system'; labels.push(en ? 'Grouped by system' : '按系统分组'); }
+  else if (LAYOUT_WINDOW_GROUP_RE.test(text)) { groupBy = 'window'; sort = 'due-soon'; labels.push(en ? 'Grouped by window' : '按窗口分组'); }
+
+  if (sort === 'default') {
+    if (LAYOUT_RISK_SORT_RE.test(text)) { sort = 'risk-first'; labels.push(en ? 'Risks first' : '按风险置顶'); }
+    else if (LAYOUT_OWNER_SORT_RE.test(text)) { sort = 'owner'; labels.push(en ? 'Sorted by owner' : '按负责人排'); }
+    else if (LAYOUT_DUE_SORT_RE.test(text)) { sort = 'due-soon'; labels.push(en ? 'Due soon' : '按交付时间排'); }
+    else if (LAYOUT_RECENT_SORT_RE.test(text)) { sort = 'recent-activity'; labels.push(en ? 'Recent activity' : '按近期动态排'); }
+  }
+  if (LAYOUT_ONLY_RISK_RE.test(text)) { onlyRisk = true; if (sort === 'default') sort = 'risk-first'; labels.push(en ? 'Risks only' : '只看风险阻塞'); }
+  if (LAYOUT_ONLY_MINE_RE.test(text)) { onlyMine = true; labels.push(en ? 'Mine only' : '只看我的'); }
+  if (LAYOUT_ONLY_WEEK_RE.test(text)) { onlyThisWeek = true; if (sort === 'default') sort = 'due-soon'; labels.push(en ? 'This week' : '只看本周'); }
+  if (LAYOUT_COMPACT_RE.test(text)) { density = 'compact'; labels.push(en ? 'Compact' : '紧凑模式'); }
+  else if (LAYOUT_EXPANDED_RE.test(text)) { density = 'expanded'; labels.push(en ? 'Expanded' : '宽松展开'); }
+
+  if (labels.length === 0) return undefined;
+  const focus = onlyRisk || onlyMine || onlyThisWeek
+    ? Object.freeze({
+        ...(onlyRisk ? { onlyRisk: true, dimOthers: false } : {}),
+        ...(onlyMine ? { onlyMine: true, dimOthers: true } : {}),
+        ...(onlyThisWeek ? { onlyThisWeek: true, dimOthers: true } : {})
+      })
+    : undefined;
+  return Object.freeze({
+    spec: Object.freeze({ sort, groupBy, density, ...(focus ? { focus } : {}) }),
+    label: labels.join(' · '),
+    isReset: false
+  });
+}
+
 function sendJson(response: any, data: object, status = 200): void {
   if (response.destroyed || response.writableEnded) return;
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -602,6 +686,7 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
   });
 
   try {
+    const layoutHint = detectCopilotLayoutHint(prompt, locale);
     if (!emitSse('meta', {
       mode: streamMode,
       ...(sessionId ? { sessionId } : {}),
@@ -612,6 +697,9 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
       ...(resolvedLlm ? { model: resolvedLlm.displayModel } : {}),
       liveSessions
     })) {
+      return;
+    }
+    if (layoutHint && !emitSse('layout', layoutHint)) {
       return;
     }
 
@@ -709,8 +797,11 @@ export async function handleCopilotStreamRequest(ctx: any, request: any, respons
       });
       const rawBoundCtx = sessionId ? deps.previewContextForSession?.(sessionId)?.text : undefined;
       const boundCtx = rawBoundCtx ? scrubSecretText(rawBoundCtx) : undefined;
+      const mapInsightDirective = locale === 'en'
+        ? '\n\n[Map Insight Style] Keep your answer crisp (2-4 sentences max), focused strictly on the map\'s core facts, blockers, owners, and exact entity IDs (e.g. REQ-*, TODO-*). Never invent dates or facts.'
+        : '\n\n【地图轻量洞察要求】请用 2–4 句简明扼要的中文直接回答地图核心事实、阻塞风险、责任人与关键编号（如 REQ-* / TODO-*），不展开长篇对话，严禁编造日期或事实。';
       const streamed = await streamLlmCompletion(ctx, {
-        systemPrompt: llmCtx.systemPrompt,
+        systemPrompt: `${llmCtx.systemPrompt}${mapInsightDirective}`,
         userPrompt: boundCtx ? `${boundCtx}\n\n${llmCtx.userPrompt}` : llmCtx.userPrompt,
         history: effectiveHistory,
         maxTokens: COPILOT_DEFAULT_MAX_TOKENS,

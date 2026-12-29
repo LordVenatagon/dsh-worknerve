@@ -148,10 +148,11 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       return;
     }
     cancel();
+    const inDetail = !!(nav.local || nav.whole);
     const panX = e.shiftKey || ruler ? (vertical ? dy : dx) : (index ? 0 : dx);
-    const panY = e.shiftKey || ruler ? 0 : dy;
+    const panY = e.shiftKey || ruler || (inDetail && !vertical) ? 0 : dy;
     nav.pan(panX, panY);
-    if (panX && !nav.local && !nav.whole && !nav.c.key && !nav.c.trace) {
+    if (panX && !inDetail && !nav.c.key && !nav.c.trace) {
       scheduleOverviewSettle();
     }
   }, { passive: false, signal });
@@ -258,8 +259,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     at = now;
     points.set(e.pointerId, p);
     pressed = p;
+    const inDetail = !!(nav.local || nav.whole);
     if (nav.local && !ruler && horizontalDrag) horizontal(dx, false);
-    else nav.pan(!ruler && nav.local ? 0 : dx, dy);
+    else if (inDetail && !ruler) nav.pan(horizontalDrag ? dx : 0, horizontalDrag ? 0 : dy);
+    else nav.pan(dx, dy);
   }, { signal });
   const finish = (e: PointerEvent) => {
     if (e.type === 'lostpointercapture' && e.target !== root && root.hasPointerCapture(e.pointerId)) return;
@@ -279,11 +282,22 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       return;
     }
     if (swipe.active) { release(); return; }
+    const inDetail = !!(nav.local || nav.whole);
     if (moved && isOverviewOverscrolled()) {
       nav.settleOverview();
-    } else if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
-      const gain = Math.min(125, 340 / Math.hypot(vx, vy));
-      nav.pan(nav.local && !horizontalDrag && !ruler ? 0 : gain * vx, nav.local && horizontalDrag ? 0 : gain * vy, 320);
+    } else if (moved && !nav.reduceMotion && performance.now() - at < 77) {
+      if (inDetail && !ruler) {
+        if (horizontalDrag && Math.abs(vx) > .08) {
+          const gain = Math.min(125, 340 / Math.abs(vx));
+          nav.pan(gain * vx, 0, 320);
+        } else if (!horizontalDrag && Math.abs(vy) > .08) {
+          const gain = Math.min(125, 340 / Math.abs(vy));
+          root.querySelector<HTMLElement>('[data-work-scroll]')?.scrollBy({ top: gain * vy, behavior: 'smooth' });
+        }
+      } else if (Math.hypot(vx, vy) > .08) {
+        const gain = Math.min(125, 340 / Math.hypot(vx, vy));
+        nav.pan(gain * vx, ruler ? 0 : gain * vy, 320);
+      }
     } else if (moved) {
       nav.settleOverview();
     }

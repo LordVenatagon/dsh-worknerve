@@ -168,7 +168,22 @@ export function createStageBLoginCard(React: WorkbenchReact) {
     });
     const bridge = React.useSyncExternalStore(subscribeStageBBridge, getStageBBridgeState);
     const [selectedPersonId, setSelectedPersonId] = React.useState('');
+    const [identityMenuOpen, setIdentityMenuOpen] = React.useState(false);
+    const identityWrapRef = React.useRef<HTMLDivElement | null>(null);
     const restoredDraftRef = React.useRef(false);
+
+    React.useEffect(() => {
+      if (!identityMenuOpen || typeof document === 'undefined') return;
+      const onPointerDown = (event: Event) => {
+        if (!identityWrapRef.current?.contains(event.target as Node)) {
+          setIdentityMenuOpen(false);
+        }
+      };
+      document.addEventListener('pointerdown', onPointerDown, true);
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown, true);
+      };
+    }, [identityMenuOpen]);
 
     React.useEffect(() => {
       mountedStageBCards += 1;
@@ -485,31 +500,119 @@ export function createStageBLoginCard(React: WorkbenchReact) {
               h('span', null, item.label),
               h('span', null, isPublic ? msg('免凭据') : msg('正常')))))),
 
-      showIdentityPrompt && vi && h('div', {
-        className: 'wn-stageb-identity',
-        'data-viewer-identity-section': '',
-        'data-stageb-identity-picker': ''
-      },
-        h('span', {
-          className: 'wn-stageb-identity-label',
-          title: msg('未自动匹配，请选择本人以启用「我的工作」')
-        }, msg('确认我的业务身份')),
-        h('select', {
-          className: 'wn-stageb-select',
-          value: effectivePersonId,
-          disabled: state.busy || state.confirmingIdentity,
-          'aria-label': msg('确认我的业务身份'),
-          'data-viewer-identity-select': '',
-          onChange: (e: any) => setSelectedPersonId(String(e.target.value ?? ''))
-        }, vi.candidates.map(c =>
-          h('option', { key: c.id, value: c.id }, c.role ? `${c.name} · ${c.role}` : c.name))),
-        h('button', {
-          type: 'button',
-          className: 'wn-stageb-login-btn',
-          disabled: state.busy || state.confirmingIdentity || !effectivePersonId,
-          'data-confirm-viewer-identity': '',
-          onClick: () => void state.confirmViewerIdentity(effectivePersonId)
-        }, msg('确认身份'))),
+      showIdentityPrompt && vi && (() => {
+        const selectedCandidate = vi.candidates.find(c => c.id === effectivePersonId) ?? vi.candidates[0];
+        const selectedLabel = selectedCandidate
+          ? (selectedCandidate.role ? `${selectedCandidate.name} · ${selectedCandidate.role}` : selectedCandidate.name)
+          : msg('请选择');
+        const pickerDisabled = state.busy || state.confirmingIdentity;
+        const stepCandidate = (delta: number) => {
+          if (vi.candidates.length === 0) return;
+          const idx = Math.max(0, vi.candidates.findIndex(c => c.id === effectivePersonId));
+          const next = vi.candidates[(idx + delta + vi.candidates.length) % vi.candidates.length];
+          if (next) setSelectedPersonId(next.id);
+        };
+        return h('div', {
+          className: 'wn-stageb-identity',
+          'data-viewer-identity-section': '',
+          'data-stageb-identity-picker': ''
+        },
+          h('span', {
+            className: 'wn-stageb-identity-label',
+            title: msg('未自动匹配，请选择本人以启用「我的工作」')
+          }, msg('确认我的业务身份')),
+          h('div', {
+            ref: identityWrapRef,
+            className: 'wn-select-wrap',
+            onKeyDown: (e: KeyboardEvent) => {
+              if (e.key === 'Escape' && identityMenuOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                setIdentityMenuOpen(false);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!identityMenuOpen) setIdentityMenuOpen(true);
+                else stepCandidate(1);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!identityMenuOpen) setIdentityMenuOpen(true);
+                else stepCandidate(-1);
+              }
+            }
+          },
+            h('button', {
+              type: 'button',
+              className: 'wn-stageb-select wn-select-trigger',
+              disabled: pickerDisabled,
+              'aria-label': msg('确认我的业务身份'),
+              'aria-haspopup': 'listbox',
+              'aria-expanded': identityMenuOpen,
+              'data-viewer-identity-select': effectivePersonId,
+              onClick: () => setIdentityMenuOpen(open => !open)
+            },
+              h('span', { className: 'wn-select-value' }, selectedLabel),
+              h('svg', {
+                className: 'wn-select-caret',
+                width: 13,
+                height: 13,
+                viewBox: '0 0 16 16',
+                fill: 'none',
+                'aria-hidden': true
+              }, h('path', {
+                d: 'M4 6l4 4 4-4',
+                stroke: 'currentColor',
+                strokeWidth: 1.7,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round'
+              }))),
+            identityMenuOpen && !pickerDisabled && h('div', {
+              className: 'wn-select-menu',
+              role: 'listbox',
+              'aria-label': msg('确认我的业务身份')
+            }, vi.candidates.map(c => {
+              const chosen = c.id === effectivePersonId;
+              return h('button', {
+                key: c.id,
+                type: 'button',
+                role: 'option',
+                className: 'wn-select-option',
+                'aria-selected': chosen,
+                'data-viewer-identity-option': c.id,
+                onClick: () => {
+                  setSelectedPersonId(c.id);
+                  setIdentityMenuOpen(false);
+                }
+              },
+                h('span', { className: 'wn-select-option-main' },
+                  h('b', null, c.name),
+                  c.role && h('small', null, c.role)),
+                chosen && h('svg', {
+                  width: 14,
+                  height: 14,
+                  viewBox: '0 0 16 16',
+                  fill: 'none',
+                  'aria-hidden': true
+                }, h('path', {
+                  d: 'M3.5 8.5l3 3 6-7',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.8,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round'
+                })));
+            }))),
+          h('button', {
+            type: 'button',
+            className: 'wn-stageb-login-btn',
+            disabled: pickerDisabled || !effectivePersonId,
+            'data-confirm-viewer-identity': '',
+            onClick: () => {
+              setIdentityMenuOpen(false);
+              void state.confirmViewerIdentity(effectivePersonId);
+            }
+          }, msg('确认身份')));
+      })(),
 
       showFooter && h('div', { className: 'wn-stageb-foot' },
         hasSyncedDataReady
