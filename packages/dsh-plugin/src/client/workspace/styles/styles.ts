@@ -9,7 +9,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   --accent: #0b7a6b; --on-accent: #ffffff; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
   --warning: #a14807; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
   --blue: #3b6399; --purple: #6b5b9e; --route: var(--accent);
-  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 40;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 22;
   --shadow: 0 12px 32px rgba(15,23,42,.10), 0 2px 6px rgba(15,23,42,.05);
   --shadow-sm: 0 1px 2px rgba(15,23,42,.05);
   --shadow-md: 0 2px 8px rgba(15,23,42,.08);
@@ -169,14 +169,15 @@ export const stylesForMotion = (reducedMotion: string) => `
   &[data-theme=dark] .wn-date.current { color: var(--on-accent, var(--paper)) }
   & .wn-hour { font-size: 10px; top: 25px; height: 14px; text-align: center }
   & .wn-calendar:has(.wn-hour) .wn-date { height: 21px; top: 3px }
-  & .wn-content { display: flex; flex: 1; min-height: 0 }
+  & .wn-content { position: relative; display: flex; flex: 1; min-height: 0 }
   & .wn-chart { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden }
   & [data-rail-size] { position: absolute; visibility: hidden; pointer-events: none }
   & [data-rail-size], & .wn-index { width: clamp(288px,22.3%,382px) }
   & .wn-index { display: flex; flex-direction: column; background: var(--paper);
     border-right: 1px solid var(--line); container-type: size }
   & .wn-expand.mobile { display: none }
-  & .wn-pop.pop-index { inset: 0 auto 0 0; width: min(356px,100%); border-radius: 0; height: 100%; max-height: 100% }
+  & .wn-pop.pop-index { inset: 0 auto 0 0; width: min(356px,100%); border-radius: 0; height: 100%; max-height: 100%;
+    animation: wn-left-drawer-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both }
   & .wn-index.compact { width: 100%; height: 100% }
   & .wn-index-title { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--line);
     height: 42px; flex-shrink: 0; background: var(--rail); color: var(--muted); font-size: 12px }
@@ -272,6 +273,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-legend .wn-zoom .wn-ctl:hover { background: var(--paper) }
   & .wn-gestures { gap: 6px; color: var(--muted) }
   & .wn-zoom .wn-ctl[aria-pressed=true] { background: var(--accent-bg); color: var(--accent) }
+  & .wn-plane:not(:has(.wn-minimap)) .wn-compare { bottom: 68px !important }
   & .wn-minimap { transition: right 140ms ease }
   &:has(.wn-inspector) .wn-minimap { right: 422px }
   & .wn-hit, & .wn-label { position: absolute; top: 0; left: 0; border-radius: 7px; cursor: zoom-in; touch-action: none }
@@ -382,11 +384,15 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-menu button b, & .wn-menu button > svg:last-child { margin-left: auto }
   & .wn-menu h3 { font-size: 13px; color: var(--muted); padding: 10px 8px }
   & .wn-menu small { display: block }
-  & .wn-inspector, & .wn-pop { position: absolute; right: 12px; top: 55px; z-index: 14;
+  & .wn-inspector, & .wn-pop { position: absolute; right: 12px; top: 55px; z-index: 26;
     width: min(410px, calc(100% - 24px)); max-height: calc(100% - 72px); background: var(--paper);
-    border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain }
+    border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain;
+    will-change: transform, opacity;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+    animation: wn-pop-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both }
   & .wn-inspector { top: 0; bottom: 0; right: 0; max-height: 100%; width: min(410px,100%);
-    display: flex; flex-direction: column; overflow: hidden; border-radius: 0; border: 0; border-left: 1px solid var(--line) }
+    display: flex; flex-direction: column; overflow: hidden; border-radius: 0; border: 0; border-left: 1px solid var(--line);
+    animation: wn-drawer-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both }
   &[data-task-sources] .wn-inspector:not(.wn-reader) { top: 52px }
   & .wn-pop-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px;
     border-bottom: 1px solid var(--line); color: var(--body) }
@@ -490,7 +496,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-motion-setting span { font-size: 13px; color: var(--muted) }
   & .wn-motion-setting[aria-pressed=true] span { color: var(--accent); font-weight: 600 }
   & .wn-connection .wn-danger { display: flex; padding: 8px; margin-top: 6px }
-  & .wn-shade { position: absolute; inset: 0; z-index: 13; background: rgba(15, 23, 42, .16); backdrop-filter: blur(1.5px) }
+  & .wn-shade { position: absolute; inset: 0; z-index: 24; background: rgba(15, 23, 42, .16); backdrop-filter: blur(1.5px);
+    animation: wn-shade-enter 160ms ease-out both }
   & .pop-mine { left: clamp(16px, 24%, calc(100% - 478px)); right: auto; width: min(462px, calc(100% - 24px));
     top: 55px; max-height: calc(100% - 73px) }
   & .wn-mine-pane { padding-bottom: 12px }
@@ -536,7 +543,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-mine-row-meta small.wn-mine-agent-badge { color: var(--accent); font-weight: 600 }
   & .wn-mine-empty { margin: 4px 16px; font-size: 12.5px; color: var(--muted) }
   & .wn-pop.pop-search { width: min(860px, calc(100vw - 32px), 96%); left: 50%; right: auto; transform: translateX(-50%); top: 10%; max-height: 76%;
-    display: flex; flex-direction: column; overflow: hidden }
+    display: flex; flex-direction: column; overflow: hidden;
+    animation: wn-search-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both }
   & .wn-finder { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0 }
   & .wn-finder-body { display: grid; grid-template-columns: minmax(280px, 44%) minmax(0, 1fr); min-height: min(340px, 52vh); flex: 1; overflow: hidden }
   & .wn-results { max-height: 55vh; overflow: auto; padding: 6px; overflow-wrap: anywhere; min-width: 0 }
@@ -598,7 +606,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-stage.selected:not(.state-current) > span { background: var(--paper); border-radius: 9px; border: 1px solid var(--line) }
   & .wn-task.selected strong { font-size: 16px }
   & .wn-thread.dependency > span { color: var(--blue); border-color: color-mix(in srgb,var(--blue) 35%,var(--paper)); font-weight: 600 }
-  & .wn-preview, & .wn-trace { position: absolute; z-index: 9; padding: 14px 18px; background: var(--paper);
+  & .wn-preview, & .wn-trace { position: absolute; z-index: 12; padding: 14px 18px; background: var(--paper);
     border: 1px solid var(--line); border-radius: var(--float-radius); box-shadow: var(--shadow); cursor: default }
   & .wn-preview { pointer-events: none; font-size: 13px; animation: wn-enter 130ms ease-out; max-height: 48%; overflow: auto }
   & .wn-preview > strong { color: var(--route); font-size: 14px }
@@ -614,15 +622,48 @@ export const stylesForMotion = (reducedMotion: string) => `
   @container (max-width: 1040px) {
     & .wn-trace { top: 66px; right: 13px }
   }
+  &[data-reduced-fade=true] .wn-plane { animation: wn-plane-fade 140ms ease-out }
   @media ${reducedMotion} {
     & button { transition: none }
-    & .wn-preview { animation: none }
+    & .wn-preview { animation: wn-reduced-fade 140ms ease-out both }
+    & .wn-inspector, & .wn-pop, & .wn-pop.pop-search, & .wn-pop.pop-index, & .wn-focus-rail, & .wn-shade {
+      animation: wn-reduced-fade 140ms ease-out both;
+      transition: opacity 140ms ease-out;
+    }
     & .is-live .wn-location i, & .wn-task.is-live small i { animation: none }
   }
 }
 @keyframes wn-enter {
   from { opacity: 0; transform: translateY(3px) }
   to { opacity: 1; transform: translateY(0) }
+}
+@keyframes wn-drawer-enter {
+  from { opacity: 0; transform: translate3d(24px, 0, 0) }
+  to { opacity: 1; transform: translate3d(0, 0, 0) }
+}
+@keyframes wn-left-drawer-enter {
+  from { opacity: 0; transform: translate3d(-24px, 0, 0) }
+  to { opacity: 1; transform: translate3d(0, 0, 0) }
+}
+@keyframes wn-pop-enter {
+  from { opacity: 0; transform: translate3d(0, -6px, 0) scale(.985) }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1) }
+}
+@keyframes wn-search-enter {
+  from { opacity: 0; transform: translate3d(-50%, -6px, 0) }
+  to { opacity: 1; transform: translate3d(-50%, 0, 0) }
+}
+@keyframes wn-shade-enter {
+  from { opacity: 0 }
+  to { opacity: 1 }
+}
+@keyframes wn-reduced-fade {
+  from { opacity: 0 }
+  to { opacity: 1 }
+}
+@keyframes wn-plane-fade {
+  from { opacity: .45 }
+  to { opacity: 1 }
 }
 @keyframes wn-notice {
   0%,100% { box-shadow: 0 0 0 2px transparent }

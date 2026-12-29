@@ -21,7 +21,8 @@ export function calendar({ h, v, nav, summary, records, locateDay }: UI, scope: 
   const end = Math.ceil(inverse({ x: w, y: 0 }).x / unit);
   const ticks = [];
   const mid = iso(nav.lens.x / unit);
-  const margin = w >= 710 ? 116 : 0;
+  const railInset = Math.ceil(nav.safeInsetLeft);
+  const margin = railInset + (w >= 710 ? 116 : 0);
   const step = px < 3 ? 30 : px < 6 ? 14 : px < 11 ? 7 : px < 14 ? 4 : px < 25 ? 2 : 1;
   const u = x(day(nav.today) * unit);
   for (let i = start; i < end; i++) {
@@ -120,7 +121,9 @@ export function calendar({ h, v, nav, summary, records, locateDay }: UI, scope: 
       cursor(date ? Math.floor(day(date)) : undefined);
     } : undefined,
     onPointerLeave: clear, onPointerDown: clear, onBlur: clear, onWheel: clear, 'aria-label': msg('日期标尺，滚轮调整时间精度') },
-    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => locateDay(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
+    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today,
+      style: railInset > 0 ? { marginLeft: railInset - 13 } : undefined,
+      title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => locateDay(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
       h('small', null, v.todayLabel + ' ' + md(v.today))), ticks);
 }
 
@@ -211,11 +214,19 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
   return visible;
 }
 
+let lastRowGroupCacheKey = '';
+
 export function routes(ui: UI, overviewOpen = false) {
-  clearRowGroupCache();
   const { h, v, nav, open, live } = ui;
   const { z, trace } = nav.c;
   const { width, height } = nav.d;
+  const enabledKey = ui.layers.enabled === null ? 'auto' : ui.layers.enabled.join(',');
+  const rowGeomKey = ui.rowGeom ? `${ui.rowGeom.size}:${ui.attention?.focusStrength.toFixed(2) ?? ''}` : 'none';
+  const cacheKey = `${v.snapshot.version}|${v.snapshot.digest}|${nav.c.filter}|${nav.c.workScope ?? ''}|${z.toFixed(4)}|${nav.c.time.toFixed(4)}|${width}|${enabledKey}|${ui.layers.activePreset}|${rowGeomKey}`;
+  if (cacheKey !== lastRowGroupCacheKey) {
+    lastRowGroupCacheKey = cacheKey;
+    clearRowGroupCache();
+  }
   const { point } = projection(nav.c, nav.d);
   const located = nav.located;
   const labels: Label[] = [], buttons: unknown[] = [], pins: Box[] = [];

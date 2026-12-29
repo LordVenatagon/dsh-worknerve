@@ -785,6 +785,34 @@ export type SourceHealthEntry = Readonly<{
   updatedAt: string;
 }>;
 
+/** Disjoint principal kinds defined by ADR 0007 §2.4. */
+export type KernelPrincipalKind = 'human' | 'agent' | 'adapter';
+
+export type KernelPrincipal = Readonly<{
+  kind: KernelPrincipalKind;
+  id: string;
+}>;
+
+/** Unified proposal envelope for human-confirmed state mutations, Zero-Echo Dock auth, and Publish Gates (ADR 0007). */
+export type ProposalKind =
+  | 'feedback-proposal'
+  | 'credential-request'
+  | 'approval-request'
+  | 'publish-gate';
+
+export type ProposalEnvelope<TPayload = Readonly<Record<string, unknown>>> = Readonly<{
+  proposalId: string;
+  kind: ProposalKind;
+  subject: string;
+  spaceId: string;
+  authGeneration: number;
+  sessionId?: string;
+  expiresAt: string;
+  summary: string;
+  payloadHash: string;
+  payload: TPayload;
+}>;
+
 export type SessionBindingRecord = Readonly<{
   sessionId: string;
   subject: string;
@@ -796,6 +824,11 @@ export type SessionBindingRecord = Readonly<{
   confidence: number;
   payloadJson: string;
   updatedAt: string;
+  /** Additive Wave 0 / ADR 0007 anti-rebind & Space persistence fields. */
+  detachedAt?: string | null;
+  antiRebindUntilEpoch?: number | null;
+  boundGitBranch?: string | null;
+  spaceId?: string;
 }>;
 
 export type ArchivedAssetManifestRecord = Readonly<{

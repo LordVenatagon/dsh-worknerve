@@ -55,16 +55,25 @@ test('a filter compresses only hidden rows and never serializes their projected 
     driver.reduceMotion = true;
     driver.fit();
     const fit = driver.c;
+    const fitScreen = projection(fit, driver.d);
+    for (const row of rows) {
+      const y = fitScreen.y(row.center.y);
+      assert.ok(y > 0 && y < driver.d.height);
+      assert.equal(driver.requirementAt(y), row.row.r.id);
+      assert.ok(fitScreen.x(row.left) > 0 && fitScreen.x(row.right) < driver.d.width);
+    }
+    // R2-16 / T2-05: when content is narrower than viewport (lo > hi), horizontal pan is unlocked
+    // within safe bounds (including Today centering) rather than dead-locked at fit.x, while
+    // vertical bounds remain clamped and rows stay visible.
     for (const delta of [1900, -3500]) {
       driver.pan(delta, delta);
-      assert.equal(driver.c.x, fit.x);
       assert.equal(driver.c.y, fit.y);
+      assert.ok(Number.isFinite(driver.c.x) && Math.abs(driver.c.x - fit.x) < driver.d.width * 2);
       const screen = projection(driver.c, driver.d);
       for (const row of rows) {
         const y = screen.y(row.center.y);
         assert.ok(y > 0 && y < driver.d.height);
         assert.equal(driver.requirementAt(y), row.row.r.id);
-        assert.ok(screen.x(row.left) > 0 && screen.x(row.right) < driver.d.width);
       }
     }
     const resumed = new CameraDriver(v, () => {});

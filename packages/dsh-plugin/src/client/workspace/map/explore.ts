@@ -375,9 +375,16 @@ function searchButton(ui: UI) {
   const { h } = ui;
   const en = language() === 'en';
   return h('button', { type: 'button', className: 'wn-aside-search', 'data-aside-search': '',
-    onClick: (e: { currentTarget: EventTarget | null }) => (e.currentTarget as HTMLElement).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })) },
-  icon(h, 'search', 14), en ? 'Ctrl K search this requirement' : 'Ctrl K 搜当前需求文档');
+    onClick: (e: { currentTarget: EventTarget | null }) => {
+      const root = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[data-mp-app]');
+      const omniInput = root?.querySelector<HTMLInputElement>('.wn-floating-bar input, [data-omni-bar] input');
+      if (omniInput) {
+        omniInput.focus({ preventScroll: true });
+        return;
+      }
+      root?.querySelector<HTMLButtonElement>('.wn-head .wn-search')?.click();
+    } },
+  icon(h, 'search', 14), en ? 'Search this requirement' : '搜当前需求文档');
 }
 
 function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<ReturnType<typeof releaseReadiness>>) {

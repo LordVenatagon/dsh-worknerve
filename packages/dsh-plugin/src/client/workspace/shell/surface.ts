@@ -24,7 +24,7 @@ import { workScopeLabel, type MineItem, type WorkScope } from '../domain/persona
 import { readingIdentity } from '../session/scene.ts';
 import { styles, stylesForMotion } from '../styles/styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from '../domain/signals.ts';
-import { keepWindow, listOpener, rememberList, type ListPlace, type ListTrip, type ReaderPosition } from '../session/listReturn.ts';
+import { readerButton, restoreList, type ListPlace, type ListTrip, type ReaderPosition, keepWindow, listOpener, rememberList } from '../session/listReturn.ts';
 import { createRecordWindow, type RecordPosition } from '../session/recordWindow.ts';
 import { headings, summaryStrip } from '../map/overviewSummary.ts';
 import { signalStyles } from '../styles/signalStyles.ts';
@@ -163,7 +163,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [gravityFactors, setGravityFactorsState] = React.useState<readonly GravityFactor[]>(DEFAULT_GRAVITY_FACTORS);
     const [pinnedFocusReq, setPinnedFocusReq] = React.useState<string | undefined>(undefined);
     const [dockedReader, setDockedReader] = React.useState(true);
-    const [omniFocusSignal, setOmniFocusSignal] = React.useState(0);
+    const [viewportCompact, setViewportCompact] = React.useState(false);
     const [highlightedStandaloneId, setHighlightedStandaloneId] = React.useState<string | undefined>(undefined);
     const promptSeqRef = React.useRef(0);
     const lastExtSignalIdRef = React.useRef(0);
@@ -193,10 +193,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     );
     const hideEmptyMapChrome = showEnterpriseWelcome || showStageBOnboarding || showEnterprisePending;
     const showOmniBar = !replay && !hideEmptyMapChrome && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
-    const focusOmniBar = () => {
-      if (menu) menuSet(null);
-      setOmniFocusSignal(n => n + 1);
-    };
+    React.useEffect(() => {
+      const check = () => {
+        const el = root.current;
+        const w = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+        const ht = el?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 800);
+        setViewportCompact(w < 1100 || ht < 720);
+      };
+      check();
+      if (typeof ResizeObserver !== 'undefined' && root.current) {
+        const ro = new ResizeObserver(check);
+        ro.observe(root.current);
+        return () => ro.disconnect();
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', check);
+        return () => window.removeEventListener('resize', check);
+      }
+    }, []);
     React.useEffect(() => {
       if (!externalPromptSignal || externalPromptSignal.id <= 0) return;
       if (lastExtSignalIdRef.current === externalPromptSignal.id) return;
@@ -523,8 +537,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     layout(() => { visitedDestination.current = replay?.destination; }, [replay?.destination]);
     useSurfaceKeyboard(React, { session, root, menu, detail, detailCount: details.length, reading, local: !!local, activeAxis,
       px: pr.px, results, pick, cursor, setCursor, returning, toggle, previous, open, visit,
-      toggleCompare: session.compare, hideTip: () => showTip(null),
-      ...(showOmniBar ? { onFocusOmni: focusOmniBar } : {}) });
+      toggleCompare: session.compare, hideTip: () => showTip(null) });
     React.useEffect(() => {
       if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }, [cursor, query]);
@@ -607,9 +620,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       native,
       searchMenuOpen: menu === 'search',
       popoverOpen: menu !== null,
-      rightLaneBlocked: Boolean(workshopOverlay) || details.length > 0,
+      inspectorOpen: details.length > 0,
+      compactViewport: viewportCompact,
       hidden: !showOmniBar,
-      focusSignal: omniFocusSignal,
       externalPromptSignal: omniPromptSignal,
       onVisit: (target: Target & { snippet?: string }) => {
         if (workshopOverlay) onDismissWorkshop?.();
@@ -626,6 +639,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       },
       onSetupApplied,
       onOpenWorkshop: handleOpenWorkshop,
+      onExpandSplit: () => {
+        if (viewportCompact && details.length > 0) session.close();
+      },
       onEscalateWorkshop: workshopPluginActive !== false
         ? (onEscalateWorkshopChat ?? (onStartWorkshopChat ? () => onStartWorkshopChat() : () => handleOpenWorkshopPanel()))
         : undefined
@@ -650,8 +666,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop: handleOpenWorkshop, adapterBadge,
-      ...(hideEmptyMapChrome ? { hideSearch: true } : {}),
-      ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}) });
+      ...(hideEmptyMapChrome || showOmniBar ? { hideSearch: true } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
@@ -691,6 +706,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !hideEmptyMapChrome && !local && !whole && traceKey(ui),
         !hideEmptyMapChrome && minimap,
         !hideEmptyMapChrome && compareBar(ui, overview, !!detail),
+        !hideEmptyMapChrome && omni.bar,
         !hideEmptyMapChrome && !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
         !hideEmptyMapChrome && scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
@@ -749,6 +765,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                   msg('正在同步企业数据…'))
               : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
                   msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
+      !hideEmptyMapChrome && omni.panel,
       !hideEmptyMapChrome && legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),

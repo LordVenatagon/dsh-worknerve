@@ -13,6 +13,13 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
+import { handleCopilotStreamRequest } from './enterprise-runtime/copilot-session-bridge.ts';
+import {
+  admitOwner,
+  attachAuthorizedSseStream,
+  readJsonBoundedSafe,
+  sameOriginOrLocalOwner
+} from './enterprise-runtime/http-auth-middleware.ts';
 import type { EnterpriseWorkbenchBridge } from './enterprise-runtime/runtime-host.ts';
 import { analyzeEnterpriseAskMap, createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
@@ -51,14 +58,7 @@ function databasePath(): string {
 }
 
 async function readJson(request: any): Promise<JsonObject> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as JsonObject : {};
-  } catch {
-    return {};
-  }
+  return (await readJsonBoundedSafe(request, 256 * 1024)) ?? {};
 }
 
 // Only trusted code can supply a reader. DSH configuration and request
@@ -434,9 +434,12 @@ export async function installWorkbenchWithEnterprise(
   const workspaceListeners = new Set<() => void>();
   const seenListeners = new Set<(receipt: string) => void>();
   const notifyBindings = () => { for (const fn of bindingListeners) fn(); };
+  const notifyProposalEvent = (ev: 'proposal-created' | 'proposal-resolved', payload: object) => {
+    for (const fn of bridgeEventListeners) fn(ev, payload);
+  };
 
   const native = ctx.sessions && ctx.workspaceRegistry
-    ? createLiveEnterpriseBindings(ctx, undefined, enterprise, notifyBindings)
+    ? createLiveEnterpriseBindings(ctx, undefined, enterprise, notifyBindings, notifyProposalEvent)
     : undefined;
 
   const unsubscribeEnterprise = enterprise.subscribe(event => {
@@ -498,40 +501,7 @@ export async function installWorkbenchWithEnterprise(
     }));
   };
 
-  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
-    try {
-      const admission = ctx.connection.admit(request);
-      if ('rejection' in admission || !admission.peer) {
-        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
-      }
-      const principal = admission.peer.principal;
-      if (!principal || principal.kind !== 'owner') return { ok: false, status: 403 };
-      return { ok: true };
-    } catch {
-      return { ok: false, status: 401 };
-    }
-  }
-
-  function sameOriginOrLocalOwner(request: any): boolean {
-    const hasCsrfHeader =
-      request.headers?.['x-worknerve-owner-action'] === '1' ||
-      request.headers?.['x-worknerve-control'] === '1';
-    if (!hasCsrfHeader) return false;
-    const secFetch = request.headers?.['sec-fetch-site'];
-    const originHeader = request.headers?.origin;
-    const host = request.headers?.host;
-    if (typeof originHeader === 'string' && originHeader.length > 0) {
-      if (typeof host === 'string' && host.length > 0 && (originHeader === 'http://' + host || originHeader === 'https://' + host)) {
-        if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
-        return true;
-      }
-      if (typeof secFetch === 'string' && secFetch === 'cross-site') return false;
-      if (originHeader === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(originHeader)) return true;
-      return false;
-    }
-    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
-    return true;
-  }
+  const admit = (request: any) => admitOwner(ctx, request);
 
   function send(response: any, data: object, status = 200) {
     if (response.destroyed) return;
@@ -864,8 +834,63 @@ export async function installWorkbenchWithEnterprise(
     if (typeof body.workspaceId !== 'string' || typeof body.sessionId !== 'string' || !body.target || !native) {
       return send(response, { ok: false }, 400);
     }
-    const ok = await native.directQuickBind(body.workspaceId, body.sessionId, body.target as any);
-    return send(response, { ok }, ok ? 200 : 400);
+    const outcome = await native.directQuickBindWithStatus(body.workspaceId, body.sessionId, body.target as any);
+    if (!outcome.ok) {
+      return send(response, { ok: false, reason: outcome.reason }, outcome.reason === 'anti-rebind-locked' ? 409 : 400);
+    }
+    return send(response, { ok: true }, 200);
+  });
+
+  // Human-only confirmation / dismissal of ephemeral Agent proposals (ADR-0007 zero privilege escalation).
+  register(nextBase + '/proposals', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    return send(response, { ok: true, proposals: native?.listPendingProposals() ?? [] }, 200);
+  });
+
+  register(nextBase + '/proposals/confirm', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { ok: false, reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST') return send(response, { ok: false, reason: 'method-not-allowed' }, 405);
+    if (!sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
+    if (!proposalId || !native) return send(response, { ok: false, reason: 'proposalId-required' }, 400);
+    const outcome = await native.confirmProposal(proposalId);
+    if (!outcome.ok) return send(response, { ok: false, reason: outcome.reason }, outcome.status);
+    return send(response, outcome, 200);
+  });
+
+  register(nextBase + '/proposals/dismiss', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { ok: false, reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST') return send(response, { ok: false, reason: 'method-not-allowed' }, 405);
+    if (!sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
+    if (!proposalId || !native) return send(response, { ok: false, reason: 'proposalId-required' }, 400);
+    const outcome = native.dismissProposal(proposalId);
+    if (!outcome.ok) return send(response, { ok: false, reason: outcome.reason }, outcome.status);
+    return send(response, outcome, 200);
+  });
+
+  // Real streaming multi-turn Copilot SSE endpoint (T2-13 / Wave 1).
+  register(nextBase + '/copilot/stream', async (request: any, response: any) => {
+    await handleCopilotStreamRequest(ctx, request, response, {
+      enterprise,
+      ...(native
+        ? {
+            suggestWorkspace: native.suggestWorkspace,
+            previewContextForSession: native.previewContextForSession,
+            listPendingProposals: native.listPendingProposals,
+            getBoundTargetIdForSession: native.getBoundTargetIdForSession
+          }
+        : {})
+    });
   });
 
   register(nextBase + '/events', (request: any, response: any) => {
@@ -877,45 +902,23 @@ export async function installWorkbenchWithEnterprise(
     if (!enterprise.isAuthorized() && !bindingsOnly) {
       return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
     }
-    response.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-store',
-      Connection: 'keep-alive'
-    });
-    response.write(': connected\n\n');
-    let ended = false;
+
     let lastPushedVersion = 0;
-    const write = (event: string, data: object) => {
-      if (!ended && !response.destroyed && !response.writableEnded) {
-        response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
-      }
-    };
-    const closeStream = () => {
-      bindingListeners.delete(onBindingsChanged);
-      bridgeEventListeners.delete(onBridgeEvent);
-      workspaceListeners.delete(onWorkspaceChanged);
-      seenListeners.delete(onSeenReceipt);
-      if (ended) return;
-      ended = true;
-      streams.delete(closeStream);
-      clearInterval(heartbeat);
-      if (!response.destroyed) response.end();
-    };
+    const pinnedGeneration = enterprise.getAuthGeneration();
 
     const pushSnapshot = (withInvalidate: boolean) => {
       const queried = enterprise.queryUnifiedWorkspace();
       if (!queried.ok) {
-        write('closed', { type: 'closed', reason: 'revoked' });
-        closeStream();
+        stream.closeWithRevoked('revoked');
         return;
       }
       const snapshot = queried.result.snapshot;
       if (withInvalidate && snapshot.version > lastPushedVersion) {
-        write('invalidate', { type: 'invalidate', reason: 'source-updated', version: snapshot.version });
+        if (!stream.write('invalidate', { type: 'invalidate', reason: 'source-updated', version: snapshot.version })) return;
       }
       if (snapshot.version > lastPushedVersion || !withInvalidate) {
         lastPushedVersion = snapshot.version;
-        write('snapshot', {
+        stream.write('snapshot', {
           type: 'snapshot',
           snapshot,
           basis: {
@@ -928,47 +931,61 @@ export async function installWorkbenchWithEnterprise(
       }
     };
 
-    const onBindingsChanged = () => write('changed', {});
+    const onBindingsChanged = () => { stream.write('changed', {}); };
     const onSeenReceipt = (receipt: string) => {
-      if (receipt) write('seen', { type: 'seen', receipt });
+      if (receipt) stream.write('seen', { type: 'seen', receipt });
     };
     const onBridgeEvent = (ev: string, payload: object) => {
-      if (!bindingsOnly && ev !== 'closed') return;
-      if (ev === 'closed') lastPushedVersion = 0;
-      write(ev, payload);
-      if (ev === 'closed') closeStream();
+      if (!bindingsOnly && ev !== 'closed' && ev !== 'proposal-created' && ev !== 'proposal-resolved') return;
+      if (ev === 'closed') {
+        lastPushedVersion = 0;
+        stream.closeWithRevoked('revoked');
+        return;
+      }
+      stream.write(ev, payload);
     };
     const onWorkspaceChanged = () => {
       if (bindingsOnly) {
         if (!enterprise.isAuthorized()) {
-          write('closed', { type: 'closed', reason: 'revoked' });
-          closeStream();
+          stream.closeWithRevoked('revoked');
         } else {
-          write('changed', {});
+          stream.write('changed', {});
         }
       } else {
         pushSnapshot(true);
       }
     };
 
-    streams.add(closeStream);
-    response.once('close', closeStream);
-    const heartbeat = setInterval(() => {
-      if (response.destroyed || response.writableEnded) return closeStream();
-      write('keepalive', {});
-    }, 4000);
-    if (typeof heartbeat.unref === 'function') heartbeat.unref();
+    const stream = attachAuthorizedSseStream({
+      request,
+      response,
+      admit: () => admit(request).ok,
+      currentGeneration: () => enterprise.getAuthGeneration(),
+      pinnedGeneration,
+      ...(bindingsOnly ? {} : { isAuthorized: () => enterprise.isAuthorized() }),
+      heartbeatMs: 4_000,
+      onClose: () => {
+        bindingListeners.delete(onBindingsChanged);
+        bridgeEventListeners.delete(onBridgeEvent);
+        workspaceListeners.delete(onWorkspaceChanged);
+        seenListeners.delete(onSeenReceipt);
+      },
+      registry: streams
+    });
 
     if (bindingsOnly) {
       bindingListeners.add(onBindingsChanged);
       bridgeEventListeners.add(onBridgeEvent);
       workspaceListeners.add(onWorkspaceChanged);
-      if (enterprise.isAuthorized()) write('changed', {});
+      if (enterprise.isAuthorized() && !stream.write('changed', {})) return;
       for (const pendingPrompt of enterprise.getPendingCredentialPrompts()) {
-        write('credential-request', pendingPrompt);
+        if (!stream.write('credential-request', pendingPrompt)) return;
       }
       for (const pendingApproval of enterprise.getPendingApprovalRequests()) {
-        write('approval-request', pendingApproval);
+        if (!stream.write('approval-request', pendingApproval)) return;
+      }
+      for (const pendingProposal of (native?.listPendingProposals() ?? [])) {
+        if (!stream.write('proposal-created', pendingProposal)) return;
       }
     } else {
       bridgeEventListeners.add(onBridgeEvent);

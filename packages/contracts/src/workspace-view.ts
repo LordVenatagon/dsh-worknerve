@@ -118,7 +118,18 @@ export type NextGenHostArtifact = Readonly<{
   observedAt: string;
 }>;
 
-/** Explicit source freshness & KnowledgeGuard partial-quarantine status (T04/T06/C08). */
+/** MECE 4-state epistemic partition (ADR 0007 §3.1): Blind > Drifted > Unknown > Clean. */
+export type EpistemicState = 'blind' | 'drifted' | 'unknown' | 'clean';
+
+export type SpaceEpistemicSummary = Readonly<{
+  spaceId: string;
+  epistemicState: EpistemicState;
+  watermarkMs?: number | null;
+  ttlMs?: number;
+  reason?: string;
+}>;
+
+/** Explicit source freshness & KnowledgeGuard partial-quarantine status (T04/T06/C08 + ADR 0007). */
 export type NextGenDataQuality = Readonly<{
   freshSources: readonly string[];
   staleSources: readonly Readonly<{
@@ -132,6 +143,12 @@ export type NextGenDataQuality = Readonly<{
     feedbackId?: string;
     quarantinedAt?: string;
   }>[];
+  /** Additive ADR 0007 epistemic summary (optional for backward compatibility). */
+  epistemicState?: EpistemicState;
+  spaceId?: string;
+  watermarkMs?: number | null;
+  ttlMs?: number;
+  perSpaceStates?: readonly SpaceEpistemicSummary[];
 }>;
 
 /** Supplied by the source. Civil dates include the end day. Instants use

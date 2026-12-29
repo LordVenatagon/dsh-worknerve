@@ -27,6 +27,13 @@ function asNumber(value: unknown, field: string): number {
   throw new Error(`Invalid SQLite numeric column: ${field}`);
 }
 
+function asNullableNumber(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return Number(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  throw new Error(`Invalid SQLite nullable numeric column: ${field}`);
+}
+
 export function initBindingSessionSchema(businessDb: SqliteRepoDatabaseLike): void {
   businessDb.exec(`
     CREATE TABLE IF NOT EXISTS session_bindings (
@@ -40,6 +47,10 @@ export function initBindingSessionSchema(businessDb: SqliteRepoDatabaseLike): vo
       confidence REAL NOT NULL DEFAULT 0,
       payload_json TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      detached_at TEXT,
+      anti_rebind_until_epoch INTEGER,
+      bound_git_branch TEXT,
+      space_id TEXT NOT NULL DEFAULT 's_root',
       PRIMARY KEY (subject, session_id)
     ) STRICT;
 
@@ -56,6 +67,24 @@ export function initBindingSessionSchema(businessDb: SqliteRepoDatabaseLike): vo
       PRIMARY KEY (subject, artifact_id)
     ) STRICT;
   `);
+
+  // Additive migration for pre-existing databases created before Wave 0.
+  const cols = new Set(
+    (businessDb.prepare(`PRAGMA table_info(session_bindings)`).all() as Row[])
+      .map(r => (typeof r.name === 'string' ? r.name : ''))
+  );
+  if (!cols.has('detached_at')) {
+    businessDb.exec(`ALTER TABLE session_bindings ADD COLUMN detached_at TEXT`);
+  }
+  if (!cols.has('anti_rebind_until_epoch')) {
+    businessDb.exec(`ALTER TABLE session_bindings ADD COLUMN anti_rebind_until_epoch INTEGER`);
+  }
+  if (!cols.has('bound_git_branch')) {
+    businessDb.exec(`ALTER TABLE session_bindings ADD COLUMN bound_git_branch TEXT`);
+  }
+  if (!cols.has('space_id')) {
+    businessDb.exec(`ALTER TABLE session_bindings ADD COLUMN space_id TEXT NOT NULL DEFAULT 's_root'`);
+  }
 }
 
 export function createBindingSessionRepo(
@@ -65,8 +94,9 @@ export function createBindingSessionRepo(
   const upsertSessionBindingStmt = businessDb.prepare(`
     INSERT INTO session_bindings (
       session_id, subject, target_kind, target_id, requirement_id,
-      workspace_path, status, confidence, payload_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      workspace_path, status, confidence, payload_json, updated_at,
+      detached_at, anti_rebind_until_epoch, bound_git_branch, space_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(subject, session_id) DO UPDATE SET
       target_kind = excluded.target_kind,
       target_id = excluded.target_id,
@@ -75,12 +105,17 @@ export function createBindingSessionRepo(
       status = excluded.status,
       confidence = excluded.confidence,
       payload_json = excluded.payload_json,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      detached_at = excluded.detached_at,
+      anti_rebind_until_epoch = excluded.anti_rebind_until_epoch,
+      bound_git_branch = excluded.bound_git_branch,
+      space_id = excluded.space_id
   `);
 
   const selectSubjectSessionBindingsStmt = businessDb.prepare(`
     SELECT session_id, subject, target_kind, target_id, requirement_id,
-           workspace_path, status, confidence, payload_json, updated_at
+           workspace_path, status, confidence, payload_json, updated_at,
+           detached_at, anti_rebind_until_epoch, bound_git_branch, space_id
     FROM session_bindings
     WHERE subject = ?
     ORDER BY updated_at DESC, session_id ASC
@@ -131,7 +166,11 @@ export function createBindingSessionRepo(
       status: record.status,
       confidence: record.confidence,
       payloadJson: record.payloadJson,
-      updatedAt: record.updatedAt
+      updatedAt: record.updatedAt,
+      detachedAt: record.detachedAt ?? null,
+      antiRebindUntilEpoch: record.antiRebindUntilEpoch ?? null,
+      boundGitBranch: record.boundGitBranch ?? null,
+      spaceId: record.spaceId && record.spaceId.trim() ? record.spaceId.trim() : 's_root'
     });
     runSqliteTransaction(businessDb, () => {
       upsertSessionBindingStmt.run(
@@ -144,7 +183,11 @@ export function createBindingSessionRepo(
         frozen.status,
         frozen.confidence,
         frozen.payloadJson,
-        frozen.updatedAt
+        frozen.updatedAt,
+        frozen.detachedAt ?? null,
+        frozen.antiRebindUntilEpoch ?? null,
+        frozen.boundGitBranch ?? null,
+        frozen.spaceId ?? 's_root'
       );
     });
     return frozen;
@@ -180,7 +223,11 @@ export function createBindingSessionRepo(
         status: status === ('unbound' as never) ? 'cleared' : status,
         confidence: asNumber(row.confidence, 'confidence'),
         payloadJson: asString(row.payload_json, 'payload_json'),
-        updatedAt: asString(row.updated_at, 'updated_at')
+        updatedAt: asString(row.updated_at, 'updated_at'),
+        detachedAt: asNullableString(row.detached_at, 'detached_at'),
+        antiRebindUntilEpoch: asNullableNumber(row.anti_rebind_until_epoch, 'anti_rebind_until_epoch'),
+        boundGitBranch: asNullableString(row.bound_git_branch, 'bound_git_branch'),
+        spaceId: asNullableString(row.space_id, 'space_id') ?? 's_root'
       });
     }));
   }

@@ -27,19 +27,56 @@ export function panWindow(c: Lens, width: number, left: number, right: number, d
   return { x, excess: dx - (x - c.x) * scale };
 }
 
-// The overview has a single shared date scale. Constrain pans by the
-// visible rows' actual dates, preserving legitimate gaps between them.
-// A fitted map stays put. A direct jump (today or a specific reading)
-// may start outside the range, in which case panning back is still possible.
-export function panOverview(c: Lens, width: number, left: number, right: number, target: number, rail = 0) {
+// Compute unlocked horizontal pan bounds for the shared overview calendar.
+// When content is narrower than the viewport (lo > hi), unlock across [hi, lo]
+// (and include todayX when supplied) instead of dead-locking at c.x.
+export function overviewPanBounds(c: Lens, width: number, left: number, right: number, rail = 0, todayX?: number) {
   const scale = c.z * c.time;
-  const available = width - rail;
+  const available = Math.max(1, width - rail);
   const offset = rail / (2 * scale);
   const inset = (available / 2 - Math.min(44, available * .12)) / scale;
   const lo = left + inset - offset, hi = right - inset - offset;
-  if (lo <= hi) return clamp(target, Math.min(lo, c.x), Math.max(hi, c.x));
-  const fit = clamp(c.x, hi, lo);
-  return clamp(target, Math.min(fit, c.x), Math.max(fit, c.x));
+  let min = Math.min(lo, hi);
+  let max = Math.max(lo, hi);
+  if (todayX != null && Number.isFinite(todayX)) {
+    const todayCenter = todayX - offset;
+    min = Math.min(min, todayCenter - inset);
+    max = Math.max(max, todayCenter + inset);
+  }
+  return { min, max, available, scale };
+}
+
+// The overview has a single shared date scale. Constrain pans by the
+// visible rows' actual dates, preserving legitimate gaps between them.
+// Narrow content unlocks across its symmetric viewport span (including Today)
+// with optional soft rubber-band damping beyond bounds during live gestures.
+export function panOverview(
+  c: Lens,
+  width: number,
+  left: number,
+  right: number,
+  target: number,
+  rail = 0,
+  todayX?: number,
+  rubberBand = false
+) {
+  const { min, max, available, scale } = overviewPanBounds(c, width, left, right, rail, todayX);
+  const hardMin = Math.min(min, c.x);
+  const hardMax = Math.max(max, c.x);
+  if (!rubberBand) return clamp(target, hardMin, hardMax);
+  const maxOver = (available * .15) / scale;
+  const delta = target - c.x;
+  if (target < min && delta < 0) {
+    const currentOver = Math.max(0, min - c.x);
+    const overDelta = Math.min(c.x, min) - target;
+    return min - Math.min(maxOver, currentOver + overDelta * .28);
+  }
+  if (target > max && delta > 0) {
+    const currentOver = Math.max(0, c.x - max);
+    const overDelta = target - Math.max(c.x, max);
+    return max + Math.min(maxOver, currentOver + overDelta * .28);
+  }
+  return clamp(target, hardMin - maxOver, hardMax + maxOver);
 }
 
 // A pointer in the padding of a fitted detail must not zoom every

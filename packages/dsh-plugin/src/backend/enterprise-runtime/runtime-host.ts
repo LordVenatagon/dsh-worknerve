@@ -4006,7 +4006,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     syncRunner.ensureAutoBackgroundSync(activeSubject, { runNow: true });
 
     // Everyday Member Tools (`worknerve_sources_status`, `worknerve_connect_source`) or Offline Turn Tool
-    if (deps.llmMode !== 'live' && deps.createOfflineTrial) {
+    if (deps.llmMode === 'offline' && deps.createOfflineTrial) {
       const trial = await deps.createOfflineTrial(enterpriseWorkshopTool, async request => {
         if (!request?.live()) return () => UNAVAILABLE_TURN_REPLY;
         const replyText = await executeNativeCommand(request.choice);
@@ -4163,7 +4163,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     };
     const bridge: EnterpriseWorkbenchBridge = Object.freeze({
       consoleUrl: `${enterpriseBasePath}/console`,
-      getSubject: () => activeSubject, getActiveSubject: () => activeSubject, getLlmMode: () => deps.llmMode ?? 'offline',
+      getSubject: () => activeSubject, getActiveSubject: () => activeSubject, getLlmMode: () => (deps.llmMode === 'offline' ? 'offline' : 'live'),
       listAvailableSubjects, isAuthorized: (subject = activeSubject) => !closed && Boolean(getActiveGrant(subject)),
       isExplicitlyRevoked,
       getAuthGeneration: (subject = activeSubject) => closed ? 0 : (getActiveGrant(subject)?.generationNumber ?? 0),
@@ -4253,7 +4253,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           activeSkillsDiscovery = discoverBundledSkills(extension.skillsDir, fsOps, pathOps, extension.packageRootDir);
         }
 
-        const isLiveMode = deps.llmMode === 'live';
+        const isLiveMode = deps.llmMode !== 'offline';
         const usePerAgentWorkspaceScope =
           isLiveMode && typeof ctx.on === 'function' && Boolean(ctx.workspaceRegistry);
 
@@ -4598,7 +4598,7 @@ export function loadEndpointsConfigFromEnv(): unknown {
 export async function attachEnterpriseRuntime(ctx: any, applyOptions?: AttachEnterpriseWorkshopOptions): Promise<EnterpriseWorkbenchBridge> {
   const packageRootDir = dirname(fileURLToPath(import.meta.url));
   const dshHome = process.env.DSH_HOME || process.env.TEMP || process.cwd();
-  const llmMode = applyOptions?.llmMode ?? (process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'live' ? 'live' : 'offline');
+  const llmMode = applyOptions?.llmMode ?? (process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'offline' ? 'offline' : 'live');
   const endpointsConfig = loadEndpointsConfigFromEnv();
   const host = createEnterpriseRuntimeHost({
     businessDbPath: applyOptions?.businessDbPath || process.env.WORKNERVE_ENTERPRISE_DB || join(dshHome, 'enterprise-adapter.sqlite'),

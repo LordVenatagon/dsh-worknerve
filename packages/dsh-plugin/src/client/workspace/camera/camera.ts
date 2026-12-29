@@ -1,10 +1,10 @@
 import { maxPreviewShift, readyProgress } from './stageSwipe.ts';
-import { keepSubjectVisible, overviewDensity, panOverview, panWindow, type ZoomAxis } from './viewport.ts';
+import { keepSubjectVisible, overviewDensity, overviewPanBounds, panOverview, panWindow, type ZoomAxis } from './viewport.ts';
 import { pixels, sameScale, ZoomPath } from './zoomPath.ts';
 import { datedCaption, localClock } from '../domain/calendarReference.ts';
 import { bindReading, validSlots, type LocatedTarget } from '../session/scene.ts';
 import { timelineLocation } from '../domain/signals.ts';
-import { keyOf, type Filter, type Target, type View } from '../domain/data.ts';
+import { day, keyOf, type Filter, type Target, type View } from '../domain/data.ts';
 import { clamp, maxZoom, projection, rowPitch, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from '../domain/geometry.ts';
 import { workScopes, type PersonalWork, type WorkScope } from '../domain/personal.ts';
@@ -29,6 +29,9 @@ export class CameraDriver {
   clock: ReturnType<typeof localClock>;
   private readonly cache: CameraWorldCache;
   private readonly motion: CameraMotion = new CameraMotion(this.motionContext());
+  private readonly frameListeners = new Set<() => void>();
+  private readonly reducedListeners = new Set<() => void>();
+  private cachedRail = 0;
   private initial = true;
   private viewportWidth = 0;
   private zero: Camera;
@@ -39,6 +42,18 @@ export class CameraDriver {
     this.c = this.start();
     this.zero = this.c;
   }
+  /** Subscribe to 60fps rAF camera ticks without forcing full React chrome reconciliation. */
+  onFrame(listener: () => void) {
+    this.frameListeners.add(listener);
+    return () => { this.frameListeners.delete(listener); };
+  }
+  /** Subscribe to reduced-motion transition cues (for 140ms opacity cross-fade). */
+  onReducedTransition(listener: () => void) {
+    this.reducedListeners.add(listener);
+    return () => { this.reducedListeners.delete(listener); };
+  }
+  /** Flush any deferred direct-pan React reconciliation immediately. */
+  flushFrame() { this.motion.flushPanSettle(); }
   private motionContext(): MotionContext {
     const self = this;
     return {
@@ -46,7 +61,12 @@ export class CameraDriver {
       get stack() { return self.stack; }, set stack(value) { self.stack = value; },
       get host() { return self.host; }, get d() { return self.d; }, get view() { return self.view; },
       get middle() { return self.middle; }, get local() { return self.local; }, get onRollback() { return self.onRollback; },
-      notify: () => self.notify(), safe: c => self.safe(c), layout: (filter, scope) => self.layout(filter, scope),
+      notify: () => self.notify(),
+      emitFrame: () => { for (const fn of self.frameListeners) fn(); },
+      hasFrameListeners: () => self.frameListeners.size > 0,
+      onReducedTransition: () => { for (const fn of self.reducedListeners) fn(); },
+      insetFor: c => self.overlayRailFor(c),
+      safe: c => self.safe(c), layout: (filter, scope) => self.layout(filter, scope),
       railY: (c, id) => self.railY(c, id), depart: () => { self.initial = false; },
     };
   }
@@ -72,10 +92,16 @@ export class CameraDriver {
     this.notify();
   }
   start(): Camera {
-    return startCamera(this.cache, this.d, this.host?.width || this.d.width, this.handset, this.inlineLift, this.today);
+    const screen = this.host?.width || this.d.width;
+    const base = startCamera(this.cache, this.d, screen, this.handset, this.inlineLift, this.today);
+    const flexGutter = Math.max(0, (this.host?.width ?? this.d.width) - this.d.width);
+    const rail = titleInset(base.z, this.d, screen >= 960 && this.indexOpen, flexGutter);
+    return rail ? startCamera(this.cache, this.d, screen, this.handset, this.inlineLift, this.today, rail) : base;
   }
   resize(size: Size) {
     if (size.width < 1 || size.height < 1) return;
+    const measuredRail = this.host?.rail;
+    if (measuredRail && measuredRail > 0) this.cachedRail = measuredRail;
     const before = this.d, home = this.zero;
     const width = this.host?.width || size.width;
     // The full-width timeline and the detail rail share a viewport.
@@ -89,6 +115,7 @@ export class CameraDriver {
     if (this.initial) this.c = this.zero;
     else if (!this.moving) this.c = refit(this.c);
     if (resized && this.stack.length) this.stack = this.stack.map(entry => ({ ...entry, c: refit(entry.c) }));
+    this.motion.syncInset();
     this.notify();
   }
   /** Restore an observation saved in this browser. Only places and business
@@ -108,6 +135,7 @@ export class CameraDriver {
     }
     this.initial = false;
     this.c = camera;
+    this.motion.syncInset();
     this.stack = (Array.isArray(state.stack) ? state.stack : []).flatMap(entry => {
       const c = saved(entry?.c);
       return c ? [{ c, ...(typeof entry.focus === 'string' ? { focus: entry.focus } : {}) }] : [];
@@ -147,12 +175,31 @@ export class CameraDriver {
     return { ...this.c, x: this.c.x + clamp(dx, -span, span) * maxPreviewShift * Math.abs(this.preview) / readyProgress,
       y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
   }
-  get gutter() { return Math.max(0, (this.host?.width ?? this.d.width) - this.d.width); }
+  get safeInsetLeft() { return this.motion.safeInsetLeft; }
+  private overlayRailFor(c: Camera): number {
+    if (!this.host || !this.indexOpen) return 0;
+    const screen = this.host.width || this.d.width;
+    if (screen < 960) return 0;
+    const world = this.layout(c.filter, c.workScope);
+    const hasDetail = !!resolveFocus(world, c.key) || (!c.trace && world.byId.has(c.key));
+    if (!hasDetail) return 0;
+    const measured = this.host.rail;
+    if (measured && measured > 0) this.cachedRail = measured;
+    return this.cachedRail;
+  }
+  get gutter() {
+    const flexGutter = Math.max(0, (this.host?.width ?? this.d.width) - this.d.width);
+    if (flexGutter > 0) return flexGutter;
+    return this.local || this.whole ? this.overlayRailFor(this.c) : 0;
+  }
   // The overview uses the full calendar. Entering a requirement reserves
-  // a rail. Measure its CSS width before calculating the target camera.
+  // an overlay rail. Measure its CSS width before calculating the target camera.
   private get detailSize(): Size {
-    const rail = this.host?.rail;
-    return rail ? { ...this.d, width: this.d.width - rail } : this.d;
+    const measured = this.host?.rail;
+    if (measured && measured > 0) this.cachedRail = measured;
+    const screen = this.host?.width || this.d.width;
+    const rail = this.indexOpen && screen >= 960 ? (measured || this.cachedRail) : 0;
+    return rail ? { ...this.d, width: Math.max(1, this.d.width - rail) } : this.d;
   }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
   // A lane starts above its geometric half-pitch to fit the title above the rail.
@@ -231,16 +278,17 @@ export class CameraDriver {
     const launch = this.stack.find(entry => !entry.c.key && !entry.c.trace && !entry.c.workScope)?.c;
     const overview = [...this.stack].reverse().find(entry => !entry.c.key && !entry.c.trace)?.c;
     const base = current.key || current.trace ? overview ?? this.zero : current;
+    const ms = this.frameListeners.size > 0 ? 240 : 0;
     this.motion.clearNav();
     if (!scope) {
       this.stack = [];
-      return this.move(launch ?? withoutScope(base), 0);
+      return this.move(launch ?? withoutScope(base), ms);
     }
     if (!current.workScope && !base.workScope) this.stack = [{ c: launch ?? withoutScope(base) }];
     else this.stack = launch ? [{ c: launch }] : [];
     const row = this.layout(base.filter, scope).routes[0];
     return this.move({ ...withoutScope(base), key: '', trace: null, located: undefined, event: undefined, scroll: 0,
-      workScope: scope, y: row?.center.y ?? 0 }, 0);
+      workScope: scope, y: row?.center.y ?? 0 }, ms);
   }
   now(): Operation {
     this.remember();
@@ -282,9 +330,24 @@ export class CameraDriver {
     }
     const { l, r } = this.world.bounds;
     const target = c.x + dx / (c.z * c.time);
-    const x = c.trace || c.key ? target : panOverview(c, this.d.width, l, r, target, this.titleInset(c.z));
+    const todayX = day(this.today) * unit;
+    const x = c.trace || c.key ? target
+      : panOverview(c, this.d.width, l, r, target, this.titleInset(c.z), todayX, ms === 0);
     this.move({ ...c, x, y: c.y + dy / c.z }, ms);
     return 0;
+  }
+  /** Spring smoothly back into overview bounds after a rubber-band drag release,
+   * or flush pending direct-pan chrome reconciliation when already in bounds. */
+  settleOverview() {
+    if (this.local || this.whole || this.c.key || this.c.trace) return;
+    const { l, r } = this.world.bounds;
+    const { min, max } = overviewPanBounds(this.c, this.d.width, l, r, this.titleInset(this.c.z), day(this.today) * unit);
+    const clamped = clamp(this.c.x, min, max);
+    if (Math.abs(clamped - this.c.x) > 1e-4) {
+      this.move({ ...this.c, x: clamped }, 220);
+    } else {
+      this.flushFrame();
+    }
   }
   returnToPhase(): Operation {
     const stage = this.local?.stage;
@@ -332,7 +395,7 @@ export class CameraDriver {
     this.remember();
     const base = this.observation;
     const { l, r } = this.layout(base.filter, base.workScope).bounds;
-    const x = panOverview(base, this.d.width, l, r, point.x, this.titleInset(base.z));
+    const x = panOverview(base, this.d.width, l, r, point.x, this.titleInset(base.z), day(this.today) * unit);
     return this.move({ ...base, x, y: point.y, key: '' }, 340, undefined, undefined, true);
   }
   current(id: string): Operation {
@@ -365,7 +428,12 @@ export class CameraDriver {
       const stamp = this.view.atDay(this.view.events.get(id)?.at);
       const at = stamp != null ? stamp * unit : this.c.x;
       const px = projection(this.c, this.d).x(at);
-      const x = px < 0 || px > this.d.width ? at : this.c.x;
+      const rail = this.overlayRailFor(this.c);
+      const x = px < rail || px > this.d.width ? at - (rail ? rail / (2 * this.c.z * this.c.time) : 0) : this.c.x;
+      const moved = Math.abs(x - this.c.x) > 1e-4;
+      if (moved) {
+        return this.move({ ...this.c, x, event: id, scroll: undefined }, 240, () => this.focus(id));
+      }
       this.c = { ...this.c, x, event: id, scroll: undefined };
       this.notify();
       this.motion.claimFocus();
@@ -410,9 +478,11 @@ export class CameraDriver {
     const focus = resolveFocus(destination, node.key);
     const cam = { ...withoutScope(this.c), ...(workScope ? { workScope } : {}) };
     if (focus) {
-      return this.move({ ...cam, ...phaseWindow(this.view, this.detailSize, focus, base.time), key: node.key,
-        scroll: event ? undefined : 0, event, filter },
-        340, () => this.focus(event ?? node.key), undefined, true);
+      const win = phaseWindow(this.view, this.detailSize, focus, base.time);
+      const targetCam: Camera = { ...cam, ...win, key: node.key, scroll: event ? undefined : 0, event, filter };
+      const rail = this.overlayRailFor(targetCam);
+      if (rail > 0) targetCam.x -= rail / (2 * targetCam.z * targetCam.time);
+      return this.move(targetCam, 340, () => this.focus(event ?? node.key), undefined, true);
     }
     const width = this.d.width, h = this.d.height;
     let z: number, point: Point;
@@ -424,8 +494,10 @@ export class CameraDriver {
         : clamp(Math.min(width / (310 * this.c.time), h / 227), 2.2, 4.5);
       point = destination.nodes.get(node.key) ?? node;
     }
-    const next = { ...cam, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
+    const next: Camera = { ...cam, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
       trace: node.kind === 'requirement' ? null : this.c.trace };
+    const rail = this.overlayRailFor(next);
+    if (rail > 0) next.x -= rail / (2 * next.z * next.time);
     return this.move(next, 290, () => this.focus(node.key), undefined, true);
   }
   find(t: Target & { key?: string; phase?: string }) {
@@ -440,8 +512,10 @@ export class CameraDriver {
     this.remember();
     const scope = this.observation.workScope;
     const { bounds: { l, r }, routes } = this.layout(filter, scope);
+    const rail = this.titleInset(this.zero.z);
+    const todayX = day(this.today) * unit;
     const x = filter === 'active' || filter === 'all' || !routes.length ? this.zero.x
-      : panOverview({ ...this.zero, x: (l + r) / 2 }, this.d.width, l, r, this.zero.x);
+      : panOverview(this.zero, this.d.width, l, r, this.zero.x, rail, todayX);
     const y = scope ? routes[0]?.center.y ?? 0 : filter === 'active' ? this.zero.y : 0;
     return this.move({ ...this.zero, ...(scope ? { workScope: scope } : {}), filter, x, y }, 320, () => this.focus(), undefined, true);
   }
@@ -558,7 +632,14 @@ export class CameraDriver {
     this.motion.zoomPath = undefined;
     this.cache.rebuild(slots);
     this.zero = this.start();
-    if (!this.local && !this.whole) this.c = this.safe({ ...this.c, y: this.zero.y });
+    if (!this.local && !this.whole) {
+      const target = this.safe({ ...this.c, y: this.zero.y });
+      if (Math.abs(target.y - this.c.y) > 1e-4) {
+        this.move(target, 240);
+        return true;
+      }
+      this.c = target;
+    }
     this.notify();
     return true;
   }

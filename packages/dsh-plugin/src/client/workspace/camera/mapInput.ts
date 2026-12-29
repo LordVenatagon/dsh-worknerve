@@ -91,13 +91,14 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       if (ruler) point.y = nav.middle.y;
       const delta = vertical ? dy : dx;
       if (linked) {
-        const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole);
+        const inDetail = !!(nav.local || nav.whole);
+        const action = intent.wheel(delta, performance.now(), !inDetail);
         if (action === 'return') {
           if (actions) actions.back(false, false);
           else nav.back(false, false);
         }
         if (action !== 'zoom') return;
-        if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1)))) intent.settle();
+        if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1))) && inDetail) intent.settle();
       } else {
         intent.reset();
         nav.zoom(point, Math.exp(clamp(-delta * .0023, -1, 1)), e.altKey ? 'density' : 'time');
@@ -252,6 +253,8 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
       const gain = Math.min(125, 340 / Math.hypot(vx, vy));
       nav.pan(nav.local && !horizontalDrag && !ruler ? 0 : gain * vx, nav.local && horizontalDrag ? 0 : gain * vy, 320);
+    } else if (moved) {
+      nav.settleOverview();
     }
   };
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)

@@ -51,9 +51,9 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
       if (e.shiftKey && e.target === options[0]) end?.focus();
       else if (!e.shiftKey && e.target === end) options[0]?.focus();
       else return;
-    } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'k') {
-      if (onFocusOmni) onFocusOmni();
-      else toggle('search');
+    } else if (e.ctrlKey || e.metaKey) {
+      // Never intercept Ctrl/Cmd combinations (e.g. Ctrl+K, Ctrl+J) so DSH host shortcuts never conflict.
+      return;
     }
     else if (key === 'Escape') { hideTip(); previous(); }
     else if (menu === 'search') {
@@ -77,7 +77,6 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
     else if (detail && !menu && key === 'Home') { hideTip(); session.reset(); }
     else if (detail && !menu && key === '0') { hideTip(); session.fit(); }
     else if (menu || detail || e.ctrlKey || e.metaKey) return;
-    else if (key === '/' || key === 'i') toggle('search');
     else if (key === 'f') session.fit();
     else if (e.altKey && key === 'ArrowLeft') previous();
     else if (key === '?') toggle('help');

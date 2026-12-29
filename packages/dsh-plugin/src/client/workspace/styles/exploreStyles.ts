@@ -1,12 +1,25 @@
 export const exploreStyles = `
 .wn .exploring {
+  position: relative;
   overflow: hidden;
   & .wn-chart, & .wn-plane { overflow: visible; contain: none }
-  & .wn-focus-rail { flex-shrink: 0 }
-  & .wn-focus-rail .wn-index-title { padding-left: 12px }
+  & .wn-focus-rail {
+    position: absolute; left: 0; top: 0; bottom: 0; z-index: 6;
+    background: transparent; border-right: none; pointer-events: none;
+    will-change: transform, opacity;
+    animation: wn-rail-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  & .wn-focus-rail .wn-index-title {
+    padding-left: 12px; pointer-events: auto;
+    border-right: 1px solid var(--line);
+  }
+}
+@keyframes wn-rail-enter {
+  from { opacity: 0; transform: translate3d(-18px, 0, 0) }
+  to { opacity: 1; transform: translate3d(0, 0, 0) }
 }
 .wn .wn-explore {
-  position: absolute; inset: 0 0 0 calc(-1 * var(--gutter)); display: flex; flex-direction: column;
+  position: absolute; inset: 0; display: flex; flex-direction: column;
   color: var(--body); overflow: hidden; --cols: var(--gutter) minmax(0, 1fr);
   & [data-tone="pass"] { --tone: var(--accent) }
   & [data-tone="active"] { --tone: var(--blue) }
@@ -14,6 +27,12 @@ export const exploreStyles = `
   & [data-tone="fail"] { --tone: var(--danger) }
   & [data-tone="waiting"] { --tone: var(--muted) }
   & .wn-parent, & .wn-work-row, & .wn-work-body { display: grid; grid-template-columns: var(--cols) }
+  &:not(.narrow) .wn-parent-name, &:not(.narrow) .wn-work-name {
+    grid-column: 1; grid-row: 1; z-index: 3; position: relative;
+  }
+  &:not(.narrow) .wn-parent-axis, &:not(.narrow) .wn-track {
+    grid-column: 1 / -1; grid-row: 1;
+  }
   & .wn-parent { position: relative; border-bottom: 1px solid var(--line); z-index: 2; flex: none }
   & .wn-parent-name, & .wn-work-name, & .wn-work-aside { background: var(--paper);
     border-right: 1px solid var(--line); padding: 11px 21px; min-width: 0 }
@@ -118,7 +137,7 @@ export const exploreStyles = `
   & .wn-when { transform: translateX(-50%); top: calc(var(--axis) + 12px); line-height: 22px }
   & .wn-offscreen { top: 50%; transform: translate(-50%,-50%); background: var(--paper); padding: 4px 7px }
   & .wn-undated { position: absolute; display: flex; align-items: center; gap: 4px; color: var(--muted);
-    left: 18px; top: 50%; transform: translateY(-50%); font-size: 13px }
+    left: calc(var(--gutter, 0px) + 18px); top: 50%; transform: translateY(-50%); font-size: 13px }
 
   &.reading .wn-work-row { min-height: 113px }
   & .wn-work-body { min-height: calc(100% - 113px); background: var(--paper); cursor: auto; user-select: text }
@@ -177,6 +196,10 @@ export const exploreStyles = `
 .wn .wn-life {
   & .wn-life-heading { display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
     gap: 8px; padding: 15px 22px; border-right: 1px solid var(--line); background: var(--paper); min-height: 138px }
+  &:not(.narrow) .wn-life-heading { grid-column: 1; grid-row: 1; z-index: 3; position: relative }
+  &:not(.narrow) .wn-life-name { grid-column: 1; grid-row: 1; z-index: 3; position: relative; background: var(--paper) }
+  &:not(.narrow) .wn-life-stage[data-state=current] .wn-life-name { background: color-mix(in srgb,var(--route) 4%,var(--paper)) }
+  &:not(.narrow) .wn-life-branches { grid-column: 1 / -1; grid-row: 1 }
   & .wn-life-heading strong { font-size: 18px; line-height: 1.3; color: var(--text) }
   & .wn-life-heading > div { display: flex; gap: 8px; font-size: 12px; align-items: center; flex-wrap: wrap }
   & .wn-life-heading button { color: var(--accent) }
@@ -217,7 +240,7 @@ export const exploreStyles = `
   & .wn-life-field:hover { background: color-mix(in srgb,var(--route) 9%,transparent) }
   & .wn-life-run { pointer-events: none; position: relative; display: flex; align-items: center; min-height: 32px; color: var(--tone) }
   & .wn-life-run button { pointer-events: auto }
-  & .wn-life-branches > small { margin-inline-start: 16px }
+  & .wn-life-branches > small { margin-inline-start: calc(var(--gutter, 0px) + 16px) }
   & .wn-life-run[data-before=true] { justify-content: flex-end }
   & .wn-life-run > i { position: absolute; top: 50%; z-index: 1; width: 9px; height: 9px; border-radius: 2px;
     border: 1.6px solid var(--tone); background: var(--tone); box-shadow: 0 0 0 2px var(--paper);

@@ -132,9 +132,72 @@ export function useReadingSurface(React: WorkbenchReact, input: ReadingSurfaceIn
     ], { duration: 360, easing: 'cubic-bezier(.2,.7,.25,1)' });
     return () => motion.cancel();
   }, [readingKey, selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
+  const paintRef = React.useRef({ dark, hot, records, layers, rowGeom });
+  paintRef.current = { dark, hot, records, layers, rowGeom };
+  const committedCamRef = React.useRef({ x: nav.lens.x, y: nav.lens.y, z: nav.lens.z, time: nav.lens.time, key: nav.c.key });
+  const translatedRef = React.useRef<HTMLElement[]>([]);
+  const clearGpuTranslate = () => {
+    const els = translatedRef.current;
+    if (!els.length) return;
+    for (const el of els) el.style.translate = '';
+    translatedRef.current = [];
+  };
   layout(() => {
+    clearGpuTranslate();
+    committedCamRef.current = { x: nav.lens.x, y: nav.lens.y, z: nav.lens.z, time: nav.lens.time, key: nav.c.key };
     if (canvas.current) draw(canvas.current, nav, dark, hot, records, layers, rowGeom);
   });
+  layout(() => {
+    const hudSelector = '.wn-map-tools,.wn-minimap,.wn-compare,.wn-trace,.wn-preview,.wn-pinch-return,.wn-welcome,.wn-status,.wn-explore,.wn-floating-bar,[data-omni-bar]';
+    const unsub = nav.onFrame(() => {
+      const state = paintRef.current;
+      if (canvas.current) draw(canvas.current, nav, state.dark, state.hot, state.records, state.layers, state.rowGeom);
+      const sheet = root.current;
+      if (sheet) {
+        sheet.dataset.center = String(nav.c.x);
+        sheet.dataset.scroll = String(nav.c.y);
+        sheet.dataset.depth = String(nav.c.z);
+        sheet.dataset.timeScale = String(nav.c.time);
+      }
+      const base = committedCamRef.current;
+      const cur = nav.lens;
+      const purePan = !nav.local && !nav.whole && nav.c.key === base.key
+        && Math.abs(cur.z - base.z) < 1e-5 && Math.abs(cur.time - base.time) < 1e-5;
+      if (!purePan || !sheet) {
+        clearGpuTranslate();
+        return;
+      }
+      const tx = (base.x - cur.x) * (cur.z * cur.time);
+      const ty = (base.y - cur.y) * cur.z;
+      const planeEl = sheet.querySelector<HTMLElement>('[data-plane]');
+      const rulerEl = sheet.querySelector<HTMLElement>('[data-ruler]');
+      const nextTranslated: HTMLElement[] = [];
+      if (planeEl) {
+        for (let i = 0; i < planeEl.children.length; i++) {
+          const child = planeEl.children[i] as HTMLElement;
+          if (child.tagName === 'CANVAS' || child.matches(hudSelector)) continue;
+          child.style.translate = `${tx}px ${ty}px`;
+          nextTranslated.push(child);
+        }
+      }
+      if (rulerEl) {
+        for (let i = 0; i < rulerEl.children.length; i++) {
+          const child = rulerEl.children[i] as HTMLElement;
+          if (child.classList.contains('wn-period')) continue;
+          child.style.translate = `${tx}px 0px`;
+          nextTranslated.push(child);
+        }
+      }
+      translatedRef.current = nextTranslated;
+      if (Math.abs(tx) > nav.d.width * .28 || Math.abs(ty) > nav.d.height * .28) {
+        nav.flushFrame();
+      }
+    });
+    return () => {
+      unsub();
+      clearGpuTranslate();
+    };
+  }, [session]);
   layout(() => {
     const target = replay?.destination;
     if (target) visit(target);

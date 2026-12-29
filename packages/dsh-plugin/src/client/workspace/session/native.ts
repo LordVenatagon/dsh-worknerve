@@ -1,18 +1,66 @@
-import { language, msg, term, tr, useLanguage } from '../i18n/locale.ts';
+import { msg, term, tr, useLanguage } from '../i18n/locale.ts';
 import type {
   BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress,
   NextGenFieldProvenance, NextGenHostArtifact, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
-import { icon } from '../shell/ui.ts';
-import {
-  subscribeEnterpriseEvents,
-  type WorkshopWorkflowChoice,
-  type WorkshopWorkflowResponse,
-  type WorkshopWorkflowStage,
-  type WorkshopWorkflowState,
-  type WorkshopWorkflowStepItem
-} from '../shell/useConnectionCapabilities.ts';
+
+type WorkshopWorkflowStage =
+  | 'S0_DISCOVER'
+  | 'S1_PROBE'
+  | 'S2_AUTHOR'
+  | 'S3_DRY_RUN'
+  | 'S4_APPROVE'
+  | 'S5_MEMBER_VERIFY'
+  | 'COMPLETED';
+
+type WorkshopWorkflowTarget = { label: string; platform?: string; baseUrl?: string; status: string };
+type WorkshopWorkflowChoice = { id: string; label: string; prompt: string; recommended?: boolean };
+type WorkshopWorkflowDryRunSummary = { ok: boolean; requirementCount: number; taskCount: number; documentCount: number; checkedAt: string };
+type WorkshopWorkflowStepItem = { stage: Exclude<WorkshopWorkflowStage, 'COMPLETED'>; stepNumber: 1 | 2 | 3 | 4 | 5 | 6; label: string; status: 'done' | 'current' | 'pending' };
+type WorkshopWorkflowState = {
+  schemaVersion?: string; stage: WorkshopWorkflowStage; persistedStage?: WorkshopWorkflowStage;
+  stepNumber: number; totalSteps: number; stageLabel: string; updatedAt?: string; hasProgress?: boolean; rewound?: boolean;
+  selectedTargets?: readonly WorkshopWorkflowTarget[]; excludedTargets?: readonly string[]; candidateManifestPath?: string;
+  lastDryRunSummary?: WorkshopWorkflowDryRunSummary | null; nextChoices?: readonly WorkshopWorkflowChoice[];
+  steps?: readonly WorkshopWorkflowStepItem[];
+  facts?: { installed: boolean; hasManifestOnDisk: boolean; hasSyncedBusinessData: boolean; pendingLoginCount: number };
+};
+type WorkshopWorkflowResponse = {
+  status?: string; ok?: boolean; trusted: boolean; workspaceId?: string; cwd?: string;
+  installed?: boolean; workflow?: WorkshopWorkflowState | null;
+};
+
+export type NativeSessionSummary = Readonly<{
+  sessionId: string;
+  title: string;
+  workspaceId?: string;
+  workspaceTitle?: string;
+  running?: boolean;
+  status?: string;
+}>;
+
+export type CreateNativeUIOptions = Readonly<{
+  subscribeEnterpriseEvents?: (listener: (ev: { type: string; data?: string }) => void) => () => void;
+  skipDefaultBusinessBriefSlot?: boolean;
+}>;
+
+function inlineNativeIcon(h: WorkbenchReact['createElement'], kind: 'link' | 'chevron-up' | 'chevron-down', size = 16) {
+  const attrs = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
+  if (kind === 'link') return h('svg', attrs, h('path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }), h('path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }));
+  if (kind === 'chevron-up') return h('svg', attrs, h('polyline', { points: '18 15 12 9 6 15' }));
+  return h('svg', attrs, h('polyline', { points: '6 9 12 15 18 9' }));
+}
+
+function defaultSubscribeEnterpriseEvents(listener: (ev: { type: string; data?: string }) => void): () => void {
+  if (typeof EventSource === 'undefined') return () => {};
+  const es = new EventSource('/__worknerve_enterprise/events');
+  const handler = (ev: MessageEvent) => listener({ type: ev.type, data: typeof ev.data === 'string' ? ev.data : undefined });
+  for (const t of ['message', 'data-changed', 'sync', 'workflow-changed', 'workshop-workflow', 'approval-resolved', 'credential-resolved', 'granted', 'revoked', 'subject-switched']) {
+    es.addEventListener(t, handler as EventListener);
+  }
+  return () => es.close();
+}
 
 export type SessionBindTarget = Readonly<{
   kind: 'requirement' | 'phase' | 'task';
@@ -931,8 +979,9 @@ const display = (label: BindingLabel) => label.reference ? label.reference.sourc
 const states = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' };
 const base = '/__worknerve_next';
 
-export function createNativeUI(React: WorkbenchReact, ctx: any) {
+export function createNativeUI(React: WorkbenchReact, ctx: any, options?: CreateNativeUIOptions) {
   const h = React.createElement;
+  const subscribeEvents = options?.subscribeEnterpriseEvents ?? defaultSubscribeEnterpriseEvents;
   const sessions = ctx.sessions.list, spaces = ctx.workspaces.list;
   const exit = () => ctx.layout.selectPanel(null);
   let locate: (BusinessTarget & { from: string }) | undefined;
@@ -1152,7 +1201,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function ensureWorkflowSseSubscription() {
     if (workflowSseUnsub || activeWorkflowCwds.size === 0) return;
-    workflowSseUnsub = subscribeEnterpriseEvents(ev => {
+    workflowSseUnsub = subscribeEvents(ev => {
       let shouldRefresh = WORKSHOP_WORKFLOW_SSE_EVENTS.has(ev.type);
       if (!shouldRefresh && ev.type === 'message' && typeof ev.data === 'string') {
         try {
@@ -2125,7 +2174,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     return h('section', { className: 'wn-link-panel' },
       h('style', null, styles),
       h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
-        onClick: () => toggle(v => !v) }, icon(h, 'link'), msg('关联会话'), icon(h, expanded ? 'chevron-up' : 'chevron-down')),
+        onClick: () => toggle(v => !v) }, inlineNativeIcon(h, 'link'), msg('关联会话'), inlineNativeIcon(h, expanded ? 'chevron-up' : 'chevron-down')),
       expanded && h(Panel, { target }),
       h(NewSessionLauncher, { target }),
       matchedArtifacts.length > 0 && h('div', {
@@ -2190,7 +2239,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             setAnomalyOpen(v => !v);
             setAnomalyError(null);
           }
-        }, msg('反馈映射异常'), icon(h, anomalyOpen ? 'chevron-up' : 'chevron-down', 14)),
+        }, msg('反馈映射异常'), inlineNativeIcon(h, anomalyOpen ? 'chevron-up' : 'chevron-down', 14)),
         anomalyOpen && h('div', { className: 'wn-anomaly-form', 'data-anomaly-form': target.id },
           h('select', {
             className: 'wn-picker-input wn-anomaly-select',
@@ -2250,70 +2299,6 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             anomalyCopyState === 'failed' && h('div', { className: 'wn-anomaly-fallback' },
               h('small', { className: 'wn-brief-muted' }, msg('复制失败，请手动复制下方摘要')),
               h('pre', { className: 'wn-ctx-pre', 'data-anomaly-summary-preview': '' }, anomalyResult.copyableSummary))))));
-  }
-
-  type HostArtifactItem = {
-    id: string;
-    sessionId: string;
-    workspaceId?: string;
-    targetId: string;
-    kind: 'branch' | 'commit' | 'pr' | 'files' | string;
-    label: string;
-    ref?: string;
-    observedAt: string;
-  };
-
-  type BriefDataQuality = {
-    freshSources?: string[];
-    staleSources?: Array<{ source: string; lastObservedAt?: string; reason: string }>;
-    quarantinedGroups?: Array<{ groupKey: string; reason: string; feedbackId?: string; quarantinedAt?: string }>;
-  };
-
-  type SessionRecognitionItem = {
-    sessionId: string;
-    workspaceId: string;
-    workspacePath?: string;
-    gitBranch?: string;
-    gitRemote?: string;
-    sessionTitle?: string;
-    suggestedTarget: { kind: BusinessTarget['kind']; requirementId: string; id: string; title: string };
-    confidence: 'high' | 'medium' | 'low' | string;
-    reasons: string[];
-    alreadyBound: boolean;
-  };
-
-  type SessionBriefPayload =
-    | {
-        bound: true;
-        workspaceId: string;
-        sessionId: string;
-        primary: { kind: BusinessTarget['kind']; id: string; requirementId: string; title: string };
-        requirement: { id: string; title: string; lifecycle: string; currentPlan: string; originalPlan: string; rescheduleCount: number } | null;
-        tasks: Array<{ id: string; title: string; state: string; phaseTitle: string; plannedDate: string | null; owners: string[] }>;
-        recentEvents: Array<{ id: string; type: string; label: string; at: string | null; source: string | null; environment: string | null }>;
-        documents: Array<{ id: string; title: string; kind: string; version: string }>;
-        standards: Array<{ id: string; category: string; title: string; rules: string[] }>;
-        dataQuality?: BriefDataQuality;
-        hostArtifacts?: HostArtifactItem[];
-        contextText: string;
-      }
-    | {
-        bound: false;
-        workspaceId: string;
-        sessionId: string;
-        dataQuality?: BriefDataQuality;
-        suggestions: Array<{ kind: 'requirement' | 'task'; id: string; requirementId: string; title: string; state: string; confidence: 'high' | 'medium'; reasons: string[] }>;
-      };
-
-  function clueTagsForRecognition(item: SessionRecognitionItem): string[] {
-    const tags: string[] = [];
-    const joined = item.reasons.join(' ').toLowerCase();
-    if (item.gitBranch || /git|分支|branch/.test(joined)) tags.push(msg('git分支'));
-    if (item.sessionTitle && /标题|title/.test(joined)) tags.push(msg('标题'));
-    if (/编号|提及|消息|id|mention/.test(joined)) tags.push(msg('提及编号'));
-    if (item.workspacePath || /工作区|仓库|folder|workspace|repo/.test(joined)) tags.push(msg('工作区'));
-    if (tags.length === 0) tags.push(msg('智能线索'));
-    return tags;
   }
 
   const activeTurnChoicesSessions = new Set<string>();
@@ -2426,403 +2411,6 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           'data-workshop-action': 'reset',
           onClick: () => void runAction('reset')
         }, msg('重新开始'))));
-  }
-
-  function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
-    useLanguage(React);
-    const { workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
-    const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
-    const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
-    const [recognitions, setRecognitions] = React.useState<SessionRecognitionItem[]>([]);
-    const [fallbackQuality, setFallbackQuality] = React.useState<BriefDataQuality | null>(null);
-    const [query, setQuery] = React.useState('');
-    const [showCtx, setShowCtx] = React.useState(false);
-    const [busy, setBusy] = React.useState(false);
-    const [tick, bump] = React.useState(0);
-    const [fbOpen, setFbOpen] = React.useState(false);
-    const [fbCat, setFbCat] = React.useState<'personal-preference' | 'enterprise-semantic-error'>('personal-preference');
-    const [fbSummary, setFbSummary] = React.useState('');
-    const [fbGroupKey, setFbGroupKey] = React.useState('');
-    const [fbNotice, setFbNotice] = React.useState<string | null>(null);
-    const [snoozeTick, bumpSnooze] = React.useState(0);
-    void snoozeTick;
-
-    const hasActiveWorkflow = Boolean(activeWorkflow);
-
-    React.useEffect(() => {
-      if (!sessionId || hasActiveWorkflow) return;
-      let alive = true;
-      const wsList = spaces.getSnapshot();
-      const wsMatch = wsList?.phase === 'ready'
-        ? wsList.items.find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId))
-        : undefined;
-
-      const load = async () => {
-        if (wsMatch?.workspaceId) {
-          try {
-            await fetch(base + '/claim-pending-bind', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-              cache: 'no-store',
-              body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
-            });
-          } catch { /* ignore */ }
-        }
-        try {
-          const res = await fetch(base + '/session-brief?sessionId=' + encodeURIComponent(sessionId), { cache: 'no-store' });
-          if (!res.ok) { if (alive) setBrief(null); return; }
-          const data = await res.json();
-          if (alive && data?.status === 'ok') setBrief(data.brief ?? null);
-        } catch {
-          if (alive) setBrief(null);
-        }
-        try {
-          const [r2, r3, r4] = await Promise.all([
-            fetch(base + '/bindable-targets', { cache: 'no-store' }).catch(() => null),
-            fetch(base + '/session-recognition', { cache: 'no-store' }).catch(() => null),
-            fetch('/__worknerve_enterprise/capabilities', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
-          ]);
-          if (r2 && r2.ok) {
-            const d2 = await r2.json().catch(() => null);
-            if (alive && d2?.status === 'ok' && Array.isArray(d2.targets)) setBindables(d2.targets);
-          }
-          if (r3 && r3.ok) {
-            const d3 = await r3.json().catch(() => null);
-            const items = Array.isArray(d3?.items) ? d3.items : [];
-            if (alive) setRecognitions(items);
-          }
-          if (r4 && r4.ok) {
-            const d4 = await r4.json().catch(() => null);
-            if (alive && d4?.runtimeHealth) {
-              const staleSources = (d4.runtimeHealth.sources ?? [])
-                .filter((s: any) => s.status === 'stale')
-                .map((s: any) => ({ source: s.sourceInstanceId, lastObservedAt: s.lastObservedAt, reason: s.reason || msg('来源未更新') }));
-              const quarantinedGroups = d4.runtimeHealth.quarantinedGroups ?? [];
-              setFallbackQuality({ staleSources, quarantinedGroups });
-            }
-          }
-        } catch { /* ignore */ }
-      };
-
-      void load();
-      const es = new EventSource(base + '/events?bindings=1');
-      es.addEventListener('changed', () => { if (alive) void load(); });
-      return () => { alive = false; es.close(); };
-    }, [sessionId, tick, hasActiveWorkflow]);
-
-    if (activeWorkflow) return null;
-
-    if (!sessionId || !brief) {
-      return h('div', { className: 'wn-brief', 'data-business-brief': 'empty' },
-        h('style', null, styles),
-        h('small', { className: 'wn-brief-muted' }, msg('未启用企业数据源或尚未同步需求。')));
-    }
-
-    async function confirmBind(target: BusinessTarget) {
-      if (!brief || busy) return;
-      setBusy(true);
-      try {
-        await fetch(base + '/quick-bind', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-          cache: 'no-store',
-          body: JSON.stringify({ workspaceId: brief.workspaceId, sessionId: brief.sessionId, target: plain(target) })
-        });
-        bump(n => n + 1);
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    async function confirmRecognitions(items: readonly SessionRecognitionItem[]) {
-      if (busy || items.length === 0) return;
-      setBusy(true);
-      try {
-        await fetch(base + '/confirm-recognitions', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-          cache: 'no-store',
-          body: JSON.stringify({
-            confirmations: items.map(it => ({
-              sessionId: it.sessionId,
-              workspaceId: it.workspaceId,
-              target: plain(it.suggestedTarget)
-            }))
-          })
-        });
-        bump(n => n + 1);
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    async function submitBriefFeedback(targetId?: string) {
-      const summary = fbSummary.trim();
-      if (!summary || busy) return;
-      setBusy(true);
-      setFbNotice(null);
-      try {
-        const res = await fetch('/__worknerve_enterprise/feedback', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
-          body: JSON.stringify({
-            summary,
-            category: fbCat,
-            ...(targetId ? { targetId } : {}),
-            ...(fbCat === 'enterprise-semantic-error' && fbGroupKey.trim() ? { groupKey: fbGroupKey.trim() } : {})
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data?.ok !== false) {
-          setFbSummary('');
-          setFbGroupKey('');
-          const qGroup = data?.quarantinedGroupKey ?? data?.data?.quarantinedGroupKey;
-          setFbNotice(qGroup ? msg('✓ 已记录反馈并局部隔离分组 ') + qGroup : msg('✓ 已记录反馈'));
-          bump(n => n + 1);
-        } else {
-          setFbNotice(msg('提交失败，请重试。'));
-        }
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    const quality = brief.dataQuality ?? fallbackQuality ?? undefined;
-    const staleSources = quality?.staleSources ?? [];
-    const quarantinedGroups = quality?.quarantinedGroups ?? [];
-    const pendingRecs = recognitions.filter(r => !r.alreadyBound);
-    const currentSessionRecs = pendingRecs.filter(r => r.sessionId === sessionId);
-    const otherSessionRecs = pendingRecs.filter(r => r.sessionId !== sessionId);
-    const briefAlertTargetId = brief.bound ? brief.primary.id : (sessionId || 'session');
-    const briefRevisionKey = `${staleSources.length}:${quarantinedGroups.length}:${brief.bound ? (brief.requirement?.rescheduleCount ?? 0) : pendingRecs.length}`;
-    const isQualitySnoozed = isTargetAlertSnoozed(briefAlertTargetId, briefRevisionKey);
-
-    const qualityBadges = (staleSources.length > 0 || quarantinedGroups.length > 0) && (
-      isQualitySnoozed
-        ? h('div', { className: 'wn-brief-snooze-bar', 'data-brief-snoozed': '' },
-            h('small', { className: 'wn-brief-muted' }, msg('已暂缓提醒')),
-            h('button', {
-              type: 'button',
-              className: 'wn-brief-batch-btn',
-              'data-brief-unsnooze': '',
-              onClick: () => {
-                unsnoozeTargetAlert([briefAlertTargetId], briefRevisionKey);
-                bumpSnooze(n => n + 1);
-              }
-            }, msg('恢复提醒')))
-        : h('div', {
-            className: 'wn-brief-quality',
-            'data-brief-data-quality': ''
-          },
-            staleSources.map(s => h('span', {
-              key: 'stale:' + s.source,
-              className: 'wn-brief-pill warn',
-              'data-quality-badge': 'stale',
-              title: s.reason
-            }, msg('陈旧：') + s.source)),
-            quarantinedGroups.map(q => h('span', {
-              key: 'quar:' + q.groupKey,
-              className: 'wn-brief-pill err',
-              'data-quality-badge': 'quarantined',
-              title: q.reason
-            }, msg('隔离：') + q.groupKey)),
-            h('button', {
-              type: 'button',
-              className: 'wn-brief-batch-btn',
-              'data-brief-snooze': '',
-              onClick: () => {
-                snoozeTargetAlert([briefAlertTargetId], briefRevisionKey);
-                bumpSnooze(n => n + 1);
-              }
-            }, msg('暂缓 1 小时')))
-    );
-
-    const renderRecognitionBlock = (items: readonly SessionRecognitionItem[], title: string) =>
-      items.length > 0 && h('div', { className: 'wn-brief-block wn-brief-suggests', 'data-session-recognition-list': '' },
-        h('div', { className: 'wn-brief-head between' },
-          h('small', { className: 'wn-brief-label' }, `${title} (${items.length})`),
-          items.length > 1 && h('button', {
-            type: 'button',
-            className: 'wn-brief-batch-btn',
-            disabled: busy,
-            'data-confirm-all-recognitions': '',
-            onClick: () => void confirmRecognitions(items)
-          }, msg('全部确认'))),
-        items.slice(0, 6).map(item => {
-          const tags = clueTagsForRecognition(item);
-          return h('div', {
-            key: `${item.sessionId}:${item.suggestedTarget.id}`,
-            className: 'wn-brief-suggest',
-            'data-recognition-session': item.sessionId
-          },
-            h('div', { className: 'wn-brief-head' },
-              h('span', { className: 'wn-picker-tag' }, item.suggestedTarget.id),
-              h('span', { className: 'wn-brief-pill ' + (item.confidence === 'high' ? 'ok' : '') },
-                item.confidence === 'high' ? msg('高置信') : msg('推荐')),
-              item.sessionId !== sessionId && h('small', { className: 'wn-brief-muted' },
-                item.sessionTitle || short(item.sessionId))),
-            h('strong', { style: { fontSize: '12px' } }, item.suggestedTarget.title),
-            h('div', { className: 'wn-brief-clues' },
-              tags.map(tag => h('span', { key: tag, className: 'wn-brief-clue' }, tag)),
-              item.gitBranch && h('code', { className: 'wn-brief-code' }, item.gitBranch)),
-            item.reasons.length > 0 && h('small', { className: 'wn-brief-muted' }, item.reasons.join(' · ')),
-            h('button', {
-              type: 'button',
-              className: 'wn-new-sess-btn',
-              disabled: busy,
-              'data-confirm-recognition': item.sessionId,
-              onClick: () => void confirmRecognitions([item])
-            }, msg('确认关联')));
-        }));
-
-    if (brief.bound) {
-      const req = brief.requirement;
-      const hostArtifacts = brief.hostArtifacts ?? [];
-      return h('div', { className: 'wn-brief', 'data-business-brief': 'bound' },
-        h('style', null, styles),
-        h('div', { className: 'wn-brief-head' },
-          h('span', { className: 'wn-picker-tag' }, brief.primary.id),
-          req && h('span', { className: 'wn-brief-pill' }, term(req.lifecycle)),
-          req && req.rescheduleCount > 0 && h('span', { className: 'wn-brief-pill warn' },
-            language() === 'en' ? `Rescheduled ${req.rescheduleCount}×` : `改期 ${req.rescheduleCount} 次`)),
-        h('strong', { className: 'wn-brief-title' }, req?.title || brief.primary.title),
-        req && h('small', { className: 'wn-brief-muted' }, msg('计划交付 ') + req.currentPlan),
-        qualityBadges,
-        h('div', { className: 'wn-brief-ok' }, h('i', { className: 'wn-brief-ok-dot' }), msg('已自动注入上下文')),
-        hostArtifacts.length > 0 && h('div', { className: 'wn-brief-block', 'data-brief-host-artifacts': '' },
-          h('small', { className: 'wn-brief-label' }, `${msg('本机执行产物')} (${hostArtifacts.length})`),
-          hostArtifacts.slice(0, 5).map(art =>
-            h('div', { key: art.id, className: 'wn-brief-row', 'data-host-artifact': art.kind },
-              h('span', { className: 'wn-brief-clue' }, art.kind),
-              h('span', null, art.label + (art.ref ? ` (${art.ref})` : '')))),
-          h('small', { className: 'wn-brief-muted' }, msg('宿主观察记录，不代表企业正式完成'))),
-        brief.tasks.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, `${msg('关联任务')} (${brief.tasks.length})`),
-          brief.tasks.slice(0, 5).map(t =>
-            h('div', { key: t.id, className: 'wn-brief-row' },
-              h('span', { className: 'wn-brief-dot', 'data-state': t.state }),
-              h('span', null, `${t.id} ${t.title}`)))),
-        brief.recentEvents.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, msg('代码 / 构建 / 讨论')),
-          brief.recentEvents.slice(0, 4).map(ev =>
-            h('div', { key: ev.id, className: 'wn-brief-row' },
-              h('small', { className: 'wn-brief-muted' }, `[${ev.type}] ${ev.label}`)))),
-        brief.standards.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, msg('企业规范')),
-          brief.standards.slice(0, 3).map(s =>
-            h('div', { key: s.id, className: 'wn-brief-row' },
-              h('small', null, `[${s.category}] ${s.title}`)))),
-        h('div', { className: 'wn-brief-actions' },
-          h('button', {
-            type: 'button',
-            'data-brief-jump-map': brief.primary.id,
-            onClick: () => {
-              locate = { ...plain(brief.primary), from: JSON.stringify([brief.workspaceId, brief.sessionId]) };
-              ctx.layout.selectPanel('worknerve');
-            }
-          }, msg('地图查看')),
-          h('button', {
-            type: 'button',
-            'data-brief-toggle-ctx': '',
-            onClick: () => setShowCtx(v => !v)
-          }, showCtx ? msg('收起上下文') : msg('查看上下文')),
-          h('button', {
-            type: 'button',
-            'data-brief-toggle-feedback': '',
-            onClick: () => { setFbOpen(v => !v); setFbNotice(null); }
-          }, fbOpen ? msg('收起反馈') : msg('反馈'))),
-        showCtx && h('pre', { className: 'wn-ctx-pre', 'data-brief-ctx-pre': '' }, brief.contextText),
-        fbOpen && h('div', { className: 'wn-brief-block wn-brief-fb', 'data-brief-feedback': '' },
-          h('div', { className: 'wn-brief-head' },
-            h('button', {
-              type: 'button',
-              className: 'wn-brief-cat' + (fbCat === 'personal-preference' ? ' active' : ''),
-              'data-feedback-cat': 'personal-preference',
-              onClick: () => setFbCat('personal-preference')
-            }, msg('个人偏好 PER-002')),
-            h('button', {
-              type: 'button',
-              className: 'wn-brief-cat' + (fbCat === 'enterprise-semantic-error' ? ' active' : ''),
-              'data-feedback-cat': 'enterprise-semantic-error',
-              onClick: () => setFbCat('enterprise-semantic-error')
-            }, msg('语义/映射异常 ED-07'))),
-          h('input', {
-            type: 'text',
-            value: fbSummary,
-            'aria-label': tr('反馈说明', 'Feedback description'),
-            placeholder: fbCat === 'personal-preference' ? msg('例如：静音某提醒或修改别名…') : msg('例如：映射字段或日期解释错误…'),
-            'data-feedback-summary': '',
-            className: 'wn-picker-input',
-            onChange: (e: any) => setFbSummary(e.target.value)
-          }),
-          fbCat === 'enterprise-semantic-error' && h('input', {
-            type: 'text',
-            value: fbGroupKey,
-            'aria-label': msg('受影响分组'),
-            placeholder: msg('可选 groupKey（触发局部隔离）'),
-            'data-feedback-group': '',
-            className: 'wn-picker-input',
-            onChange: (e: any) => setFbGroupKey(e.target.value)
-          }),
-          h('button', {
-            type: 'button',
-            className: 'wn-new-sess-btn',
-            disabled: busy || !fbSummary.trim(),
-            'data-feedback-submit': '',
-            onClick: () => void submitBriefFeedback(brief.primary.id)
-          }, msg('提交反馈')),
-          fbNotice && h('small', { className: 'wn-brief-muted', 'data-feedback-status': '' }, fbNotice)),
-        renderRecognitionBlock(otherSessionRecs, msg('其他待确认会话识别')));
-    }
-
-    const q = query.trim().toLowerCase();
-    const filtered = bindables.filter(it =>
-      !q || it.id.toLowerCase().includes(q) || it.title.toLowerCase().includes(q) || it.subtitle.toLowerCase().includes(q)
-    ).slice(0, 6);
-
-    return h('div', { className: 'wn-brief', 'data-business-brief': 'unbound' },
-      h('style', null, styles),
-      qualityBadges,
-      // 4-Dimension Session Recognition Suggestions (current + global batch confirmation)
-      renderRecognitionBlock(currentSessionRecs.length > 0 ? pendingRecs : otherSessionRecs, msg('4 维会话识别建议')),
-      currentSessionRecs.length === 0 && brief.suggestions.length > 0 && h('div', { className: 'wn-brief-suggests', 'data-brief-suggestions': '' },
-        h('small', { className: 'wn-brief-label' }, msg('识别到可能关联的需求')),
-        brief.suggestions.map(s =>
-          h('div', { key: `${s.kind}:${s.id}`, className: 'wn-brief-suggest', 'data-suggestion-id': s.id },
-            h('div', { className: 'wn-brief-head' },
-              h('span', { className: 'wn-picker-tag' }, s.id),
-              h('span', { className: 'wn-brief-pill ' + (s.confidence === 'high' ? 'ok' : '') }, s.confidence === 'high' ? msg('高置信识别') : msg('推荐'))),
-            h('strong', { style: { fontSize: '12.5px' } }, s.title),
-            h('small', { className: 'wn-brief-muted' }, s.reasons.join(' · ')),
-            h('button', {
-              type: 'button',
-              className: 'wn-new-sess-btn',
-              disabled: busy,
-              'data-confirm-suggestion': s.id,
-              onClick: () => void confirmBind({ kind: s.kind, id: s.id, requirementId: s.requirementId })
-            }, msg('确认关联并注入上下文'))))),
-      h('div', { className: 'wn-brief-block' },
-        h('small', { className: 'wn-brief-label' }, msg('或搜索绑定需求 / 任务')),
-        h('input', {
-          type: 'search',
-          value: query,
-          'aria-label': msg('搜索编号或标题…'),
-          placeholder: msg('搜索编号或标题…'),
-          'data-brief-search': '',
-          className: 'wn-picker-input',
-          onChange: (e: any) => setQuery(e.target.value)
-        }),
-        filtered.map(it =>
-          h('div', { key: `${it.kind}:${it.id}`, className: 'wn-brief-pick' },
-            h('span', null, `${it.id} · ${it.title}`),
-            h('button', {
-              type: 'button',
-              disabled: busy,
-              'data-brief-bind': it.id,
-              onClick: () => void confirmBind({ kind: it.kind, id: it.id, requirementId: it.requirementId })
-            }, msg('绑定'))))));
   }
 
   type CredentialPromptField = {
@@ -3082,10 +2670,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function Header({ sessionId }: { sessionId: string }) {
     useLanguage(React);
-    const { workspaceId: wfWorkspaceId, data: wfData, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
+    const { workspaceId: wfWorkspaceId, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
     const [enabled, show] = React.useState(false);
-    const [expanded, expand] = React.useState(false);
-    const dialog = React.useRef<HTMLDialogElement | null>(null);
 
     React.useEffect(() => {
       if (!sessionId) return;
@@ -3188,16 +2774,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       }
     }, [enabled, sessionId]);
 
-    if (!enabled && !activeWorkflow) return null;
-    const starterChips = activeWorkflow ? buildWorkshopStarterChips(activeWorkflow) : [];
+    if (!activeWorkflow) return null;
+    const starterChips = buildWorkshopStarterChips(activeWorkflow);
     const primaryStarterChip = starterChips.find(c => c.primary) ?? starterChips[0];
-    const isWorkshopInstalled = wfData?.installed === true || wfData?.workflow?.facts?.installed === true;
-    const hideBusinessLink = Boolean(activeWorkflow) || (wfData?.trusted === true && !isWorkshopInstalled);
-    const showBusinessLink = enabled && !hideBusinessLink;
 
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
-      activeWorkflow && h('span', {
+      h('span', {
         className: 'wn-wf-bar',
         role: 'region',
         'aria-label': msg('Adapter 初始化引导'),
@@ -3212,12 +2795,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           onClick: () => openOrFocusWorkshopBriefDrawer(wfWorkspaceId, primaryStarterChip)
         },
           h('span', { className: 'wn-wf-pill-text' },
-            `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${term(activeWorkflow.stageLabel)}`))),
-      showBusinessLink && button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
-      h('dialog', { ref: dialog, 'aria-label': msg('业务关联'), onClose: () => expand(false), className: 'wn-link-dialog' },
-        h('div', { className: 'wn-link-caption' }, h('strong', null, msg('业务关联')), button(msg('关闭'), () => dialog.current?.close())),
-        expanded && h(Panel, { sessionId }),
-        button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))));
+            `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${term(activeWorkflow.stageLabel)}`))))
   }
 
   const subscribeDraftStores = (listener: () => void) => {
@@ -4505,16 +4083,59 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
   }, WorkshopGuideSection));
 
-  ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
-    name: 'conversation.session.panel.section',
-    id: 'worknerve-business-brief',
-    label: () => msg('需求简要'),
-    order: 50,
-    inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
-  }, BusinessBriefSection));
+  function listDshSessions(): readonly NativeSessionSummary[] {
+    try {
+      const sSnap = sessions?.getSnapshot?.();
+      const wsSnap = spaces?.getSnapshot?.();
+      const byId = sSnap?.byId ?? {};
+      const archived = new Set<string>(Array.isArray(wsSnap?.archivedSessionIds) ? wsSnap.archivedSessionIds : []);
+      const wsItems: any[] = wsSnap && (wsSnap.phase === undefined || wsSnap.phase === 'ready') && Array.isArray(wsSnap.items) ? wsSnap.items : [];
+      const out: NativeSessionSummary[] = [];
+      for (const raw of Object.values(byId) as any[]) {
+        if (!raw || typeof raw.id !== 'string' || archived.has(raw.id) || raw.blank === true) continue;
+        const ws = wsItems.find(w => Array.isArray(w?.sessionIds) && w.sessionIds.includes(raw.id));
+        const title = String(raw.title || raw.projectionValues?.sessionListMetadata?.title || short(raw.id));
+        out.push({
+          sessionId: raw.id,
+          title,
+          ...(ws?.workspaceId ? { workspaceId: String(ws.workspaceId) } : {}),
+          ...(ws?.title ? { workspaceTitle: String(ws.title) } : {}),
+          ...(typeof raw.running === 'boolean' ? { running: raw.running } : {}),
+          ...(typeof raw.status === 'string' ? { status: raw.status } : {})
+        });
+      }
+      return out;
+    } catch { return []; }
+  }
+
+  function openSession(sessionId: string): void {
+    if (!sessionId) return;
+    exit();
+    ctx.uiWorkspace?.openSession?.(sessionId);
+  }
+
+  function navigateToBusinessTarget(target: BusinessTarget, from?: string): void {
+    locate = { ...plain(target), from: from ?? current() };
+    ctx.layout.selectPanel('worknerve');
+  }
+
+  function resolveSessionWorkspaceId(sessionId: string): string | undefined {
+    return resolveSessionWorkspace(sessionId).workspaceId;
+  }
+
+  function useHasActiveWorkflow(sessionId?: string): boolean {
+    return Boolean(useWorkshopWorkflow(sessionId).workflow);
+  }
 
   return {
-    exit, Inspector, openWorkshopPanel, openWorkshopWorkspace, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
+    exit, Inspector, openWorkshopPanel, openWorkshopWorkspace, startWorkshopChat, startSession, syncSnapshot,
+    listWorkspaces: listDshWorkspaces,
+    listSessions: listDshSessions,
+    subscribeSessions: subscribe,
+    openSession,
+    navigateToBusinessTarget,
+    resolveSessionWorkspaceId,
+    useHasActiveWorkflow,
     destination() {
       const pending = locate;
       locate = undefined;
@@ -4524,10 +4145,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 }
 
 const dshNativeSurfaceStyles = `
-.wn-native { --wn-dsh-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif); --wn-dsh-mono:var(--dsh-font-family-code,var(--dsh-font-family-code-default,"SF Mono","JetBrains Mono","Fira Code",Consolas,monospace)); --wn-dsh-surface:#ffffff; --wn-dsh-subtle:#f7f8fa; --wn-dsh-input-bg:#f8f9fb; --wn-dsh-pill-bg:rgba(15,17,21,.05); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045)); --wn-dsh-border:rgba(15,17,21,.095); --wn-dsh-border-strong:rgba(15,17,21,.14); --wn-dsh-divider:rgba(15,17,21,.065); --wn-dsh-fg:var(--dsw-alias-label-primary,#0f1115); --wn-dsh-body:var(--dsw-alias-label-secondary,#343942); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#68707c); --wn-dsh-faint:var(--dsw-alias-label-caption,#8a929e); --wn-dsh-accent:var(--dsw-alias-button-info-fill,#2557d6); --wn-dsh-accent-hover:var(--dsw-alias-button-info-hover,#1d49be); --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#2557d6); --wn-dsh-on-accent:var(--dsw-alias-label-on-color,#ffffff); --wn-dsh-accent-soft:rgba(37,87,214,.065); --wn-dsh-accent-border:rgba(37,87,214,.24); --wn-dsh-focus-ring:rgba(37,87,214,.18); --wn-dsh-disabled-bg:rgba(15,17,21,.065); --wn-dsh-disabled-fg:rgba(15,17,21,.34); --wn-dsh-dock-shadow:0 1px 2px rgba(15,17,21,.03),0 4px 12px rgba(15,17,21,.035); --wn-dsh-ok:#157a4c; --wn-dsh-ok-soft:rgba(21,122,76,.08); --wn-dsh-ok-border:rgba(21,122,76,.22); --wn-dsh-err:#c82829; --wn-dsh-err-soft:rgba(200,40,41,.07); --wn-dsh-err-border:rgba(200,40,41,.24) }
-body[data-ds-dark-theme] .wn-native,[data-theme="dark"] .wn-native,.dark .wn-native { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-dock-shadow:0 2px 10px rgba(0,0,0,.22); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
+.wn-native { --wn-dsh-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif); --wn-dsh-mono:var(--dsh-font-family-code,var(--dsh-font-family-code-default,"SF Mono","JetBrains Mono","Fira Code",Consolas,monospace)); --wn-dsh-surface:#ffffff; --wn-dsh-subtle:#f7f8fa; --wn-dsh-input-bg:#f8f9fb; --wn-dsh-pill-bg:rgba(15,17,21,.05); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045)); --wn-dsh-border:rgba(15,17,21,.095); --wn-dsh-border-strong:rgba(15,17,21,.14); --wn-dsh-divider:rgba(15,17,21,.065); --wn-dsh-fg:var(--dsw-alias-label-primary,#0f1115); --wn-dsh-body:var(--dsw-alias-label-secondary,#343942); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#68707c); --wn-dsh-faint:var(--dsw-alias-label-caption,#8a929e); --wn-dsh-accent:var(--dsw-alias-button-info-fill,#2557d6); --wn-dsh-accent-hover:var(--dsw-alias-button-info-hover,#1d49be); --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#2557d6); --wn-dsh-on-accent:var(--dsw-alias-label-on-color,#ffffff); --wn-dsh-accent-soft:rgba(37,87,214,.065); --wn-dsh-accent-border:rgba(37,87,214,.24); --wn-dsh-focus-ring:rgba(37,87,214,.18); --wn-dsh-disabled-bg:rgba(15,17,21,.065); --wn-dsh-disabled-fg:rgba(15,17,21,.34); --wn-dsh-dock-shadow:0 1px 2px rgba(15,17,21,.03),0 4px 12px rgba(15,17,21,.035); --wn-dsh-ok:#157a4c; --wn-dsh-ok-soft:rgba(21,122,76,.08); --wn-dsh-ok-border:rgba(21,122,76,.22); --wn-dsh-warn:#b45309; --wn-dsh-warn-soft:rgba(180,83,9,.09); --wn-dsh-warn-border:rgba(180,83,9,.28); --wn-dsh-err:#c82829; --wn-dsh-err-soft:rgba(200,40,41,.07); --wn-dsh-err-border:rgba(200,40,41,.24) }
+body[data-ds-dark-theme] .wn-native,[data-theme="dark"] .wn-native,.dark .wn-native { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-dock-shadow:0 2px 10px rgba(0,0,0,.22); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-warn:#f0a868; --wn-dsh-warn-soft:rgba(240,168,104,.11); --wn-dsh-warn-border:rgba(240,168,104,.30); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
 @media (prefers-color-scheme:dark) {
-  :root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-native { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-dock-shadow:0 2px 10px rgba(0,0,0,.22); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
+  :root:not([data-theme="light"]):not([style*="color-scheme: light"]) .wn-native { --wn-dsh-surface:#202125; --wn-dsh-subtle:#191a1e; --wn-dsh-input-bg:#17181c; --wn-dsh-pill-bg:rgba(255,255,255,.075); --wn-dsh-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.055)); --wn-dsh-border:rgba(255,255,255,.11); --wn-dsh-border-strong:rgba(255,255,255,.155); --wn-dsh-divider:rgba(255,255,255,.075); --wn-dsh-fg:var(--dsw-alias-label-primary,#f3f5f8); --wn-dsh-body:var(--dsw-alias-label-secondary,#c8cfd8); --wn-dsh-muted:var(--dsw-alias-label-tertiary,#949ca8); --wn-dsh-faint:var(--dsw-alias-label-caption,#78808c); --wn-dsh-accent:#3867f4; --wn-dsh-accent-hover:#4b78ff; --wn-dsh-accent-ink:var(--dsw-alias-state-business-primary,#7aaaff); --wn-dsh-on-accent:#ffffff; --wn-dsh-accent-soft:rgba(122,170,255,.10); --wn-dsh-accent-border:rgba(122,170,255,.28); --wn-dsh-focus-ring:rgba(122,170,255,.22); --wn-dsh-disabled-bg:rgba(255,255,255,.08); --wn-dsh-disabled-fg:rgba(255,255,255,.36); --wn-dsh-dock-shadow:0 2px 10px rgba(0,0,0,.22); --wn-dsh-ok:#4fd288; --wn-dsh-ok-soft:rgba(79,210,136,.10); --wn-dsh-ok-border:rgba(79,210,136,.26); --wn-dsh-warn:#f0a868; --wn-dsh-warn-soft:rgba(240,168,104,.11); --wn-dsh-warn-border:rgba(240,168,104,.30); --wn-dsh-err:#ff7b7b; --wn-dsh-err-soft:rgba(255,123,123,.10); --wn-dsh-err-border:rgba(255,123,123,.28) }
 }
 @keyframes wn-dsh-dock-in { from { opacity:0; transform:translateY(3px) } to { opacity:1; transform:translateY(0) } }
 .wn-native.wn-input-dock { box-sizing:border-box; display:flex; flex-direction:column; align-items:stretch; gap:0; flex:none; width:calc(100% - 2 * var(--dsh-composer-side-clearance,16px)); max-width:var(--dsh-composer-card-max-width,912px); min-width:0; margin:0 auto; padding:0; overflow:hidden; border-radius:14px; border:1px solid var(--wn-dsh-border); background:var(--wn-dsh-surface); color:var(--wn-dsh-fg); box-shadow:var(--wn-dsh-dock-shadow); font-family:var(--wn-dsh-font); font-size:13px; line-height:1.42; animation:wn-dsh-dock-in 130ms cubic-bezier(.2,.8,.2,1) both }

@@ -1908,7 +1908,11 @@ export async function openPersistentAdapterFoundation(
       status: binding.status,
       confidence: binding.confidence,
       payloadJson: binding.payloadJson,
-      updatedAt: binding.updatedAt ?? nowIso()
+      updatedAt: binding.updatedAt ?? nowIso(),
+      ...(binding.detachedAt !== undefined ? { detachedAt: binding.detachedAt } : {}),
+      ...(binding.antiRebindUntilEpoch !== undefined ? { antiRebindUntilEpoch: binding.antiRebindUntilEpoch } : {}),
+      ...(binding.boundGitBranch !== undefined ? { boundGitBranch: binding.boundGitBranch } : {}),
+      ...(binding.spaceId !== undefined ? { spaceId: binding.spaceId } : {})
     });
     try {
       store.runInBusinessTransaction(() => {

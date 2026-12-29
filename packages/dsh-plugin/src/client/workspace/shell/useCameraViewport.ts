@@ -73,10 +73,27 @@ export function useCameraViewport(React: WorkbenchReact, input: CameraViewportIn
     // The native sidebar keeps focus after opening a panel. Move it once
     // so the first map shortcut works without intercepting other DSH tabs.
     if (el.getClientRects().length) el.focus({ preventScroll: true });
-    const measure = () => session.resize({ width: board.clientWidth, height: board.clientHeight });
+    const measure = () => {
+      const width = board.clientWidth, height = board.clientHeight;
+      if (width < 1 || height < 1) return;
+      if (width === nav.d.width && height === nav.d.height) return;
+      session.resize({ width, height });
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(board);
     measure();
+    let fadeTimer = 0;
+    const unbindReduced = nav.onReducedTransition(() => {
+      if (!el) return;
+      clearTimeout(fadeTimer);
+      delete el.dataset.reducedFade;
+      void el.offsetWidth;
+      el.dataset.reducedFade = 'true';
+      fadeTimer = window.setTimeout(() => {
+        fadeTimer = 0;
+        delete el.dataset.reducedFade;
+      }, 150);
+    });
     const hoverEvents = new AbortController();
     const options = { signal: hoverEvents.signal };
     let timer = 0;
@@ -112,6 +129,9 @@ export function useCameraViewport(React: WorkbenchReact, input: CameraViewportIn
     for (const event of ['pointerleave', 'pointerdown', 'wheel', 'keydown']) board.addEventListener(event, hide, options);
     return () => {
       clearTimeout(timer);
+      clearTimeout(fadeTimer);
+      delete el.dataset.reducedFade;
+      unbindReduced();
       hoverEvents.abort();
       unbindIntent();
       unbind();

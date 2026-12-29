@@ -11,6 +11,12 @@ import type {
   createEnterpriseAssetLifecycle,
   PullSourceKind
 } from './asset-lifecycle.ts';
+import {
+  admitOwner,
+  attachAuthorizedSseStream,
+  readJsonBounded,
+  verifyOriginAndCsrf
+} from './http-auth-middleware.ts';
 import type { HostFsOps, HostPathOps, SourceReachabilityEntry } from './local-auth-detector.ts';
 import type { createEnterpriseSyncRunner } from './sync-runner.ts';
 
@@ -326,19 +332,7 @@ export type EnterpriseHttpRouterDeps = Readonly<{
 }>;
 
 export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRouterDeps): void {
-  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
-    try {
-      const admission = ctx.connection.admit(request);
-      if ('rejection' in admission || !admission.peer) {
-        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
-      }
-      const principal = admission.peer.principal;
-      return principal && principal.kind === 'owner' ? { ok: true } : { ok: false, status: 403 };
-    } catch (err) {
-      deps.logError('connection.admit', err);
-      return { ok: false, status: 401 };
-    }
-  }
+  const admit = (request: any) => admitOwner(ctx, request, deps.logError);
 
   function sendJson(response: any, data: object, status = 200): void {
     if (response.destroyed) return;
@@ -346,19 +340,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     response.end(JSON.stringify(data));
   }
 
-  async function readBoundedJsonBody(request: any, maxBytes = 256 * 1024): Promise<Readonly<Record<string, unknown>>> {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of request) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.byteLength;
-      if (total > maxBytes) throw new Error('Request body too large');
-      chunks.push(buf);
-    }
-    if (total === 0) return {};
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    return asRecord(parsed) ?? {};
-  }
+  const readBoundedJsonBody = (request: any, maxBytes = 256 * 1024) => readJsonBounded(request, maxBytes);
 
   const registerGetRoute = (path: string, handler: (request: any, response: any, subject: string) => Promise<void> | void) => {
     ctx.effect(() => ctx.webServer.register({
@@ -378,85 +360,8 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     }));
   };
 
-  const isLoopbackHostname = (hostname: string): boolean => {
-    const norm = hostname.trim().toLowerCase();
-    return norm === '127.0.0.1' || norm === 'localhost' || norm === '[::1]' || norm === '::1';
-  };
-
-  const isLoopbackEquivalentOriginAndHost = (originHeader: string, hostHeader: string): boolean => {
-    try {
-      const originUrl = new URL(originHeader);
-      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
-      if (originUrl.username || originUrl.password) return false;
-      const hostUrl = new URL(`${originUrl.protocol}//${hostHeader.trim()}`);
-      if (hostUrl.username || hostUrl.password || hostUrl.pathname !== '/' || hostUrl.search || hostUrl.hash) {
-        return false;
-      }
-      if (!isLoopbackHostname(originUrl.hostname) || !isLoopbackHostname(hostUrl.hostname)) {
-        return false;
-      }
-      const defaultPort = originUrl.protocol === 'https:' ? '443' : '80';
-      const originPort = originUrl.port || defaultPort;
-      const hostPort = hostUrl.port || defaultPort;
-      return originPort === hostPort;
-    } catch (err) {
-      void err;
-      return false;
-    }
-  };
-
-  const verifyPostCsrfAndOrigin = (
-    request: any,
-    requireOwnerHeader: boolean
-  ): Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }> => {
-    const hasOwnerHeader = request.headers?.['x-worknerve-owner-action'] === '1';
-    const hasControlHeader = request.headers?.['x-worknerve-control'] === '1';
-    if (requireOwnerHeader ? !hasOwnerHeader : (!hasOwnerHeader && !hasControlHeader)) {
-      return {
-        ok: false,
-        error: requireOwnerHeader
-          ? 'Missing X-WorkNerve-Owner-Action header'
-          : 'Missing X-WorkNerve-Owner-Action or X-WorkNerve-Control header'
-      };
-    }
-    const secFetch = request.headers?.['sec-fetch-site'];
-    const originHeader = request.headers?.origin;
-    const host = request.headers?.host;
-    if (typeof originHeader === 'string' && originHeader.length > 0) {
-      if (typeof host === 'string' && host.length > 0 && (originHeader === 'http://' + host || originHeader === 'https://' + host)) {
-        if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
-          return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
-        }
-        return { ok: true };
-      }
-      // Loopback host equivalence (`127.0.0.1` <-> `localhost` <-> `[::1]` on exact same port)
-      // when X-WorkNerve-Owner-Action / X-WorkNerve-Control custom header is verified.
-      if (typeof host === 'string' && host.length > 0 && isLoopbackEquivalentOriginAndHost(originHeader, host)) {
-        return { ok: true };
-      }
-      if (typeof secFetch === 'string' && secFetch === 'cross-site') {
-        return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
-      }
-      if (originHeader === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(originHeader)) {
-        return { ok: true };
-      }
-      return { ok: false, error: 'Origin mismatch rejected' };
-    }
-    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
-      const referer = request.headers?.referer;
-      if (typeof referer === 'string' && typeof host === 'string' && host.length > 0) {
-        try {
-          if (isLoopbackEquivalentOriginAndHost(new URL(referer).origin, host)) {
-            return { ok: true };
-          }
-        } catch (err) {
-          void err; /* ignore malformed referer */
-        }
-      }
-      return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
-    }
-    return { ok: true };
-  };
+  const verifyPostCsrfAndOrigin = (request: any, requireOwnerHeader: boolean) =>
+    verifyOriginAndCsrf(request, { requireOwnerHeader, requireCsrfHeader: true });
 
   const registerPostRoute = (path: string, requireOwnerHeader: boolean, handler: (body: Readonly<Record<string, unknown>>, response: any, subject: string) => Promise<void> | void) => {
     ctx.effect(() => ctx.webServer.register({
@@ -1262,37 +1167,64 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Unsupported connect-source method: ${method}` } }, 400);
   });
 
+  const enterpriseSseStreams = new Set<() => void>();
+  ctx.effect(() => () => {
+    for (const close of [...enterpriseSseStreams]) {
+      try { close(); } catch { /* isolate SSE shutdown */ }
+    }
+    enterpriseSseStreams.clear();
+  });
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: `${enterpriseBasePath}/events`,
     handler: async (request: any, response: any) => {
       const allowed = admit(request);
       if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
       if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
-      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-      response.write(': connected\n\n');
-      const write = (event: string, data: object) => {
-        if (!response.destroyed && !response.writableEnded) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
-      for (const p of deps.pendingCredentialPrompts.values()) write('credential-request', p.prompt);
-      for (const a of deps.pendingApprovalRequests.values()) write('approval-request', a.request);
+      const subject = resolveRequestSubject(request, undefined, deps.getDefaultSubject());
+      const activeGrant = deps.getActiveGrant(subject);
+      if (!activeGrant) return sendJson(response, { ok: false, code: 'revoked', error: 'Subject not authorized' }, 403);
+      const pinnedGeneration = activeGrant.generationNumber;
       const unsub = (ev: EnterpriseBridgeEvent) => {
-        if (ev.kind === 'credential-request') write('credential-request', ev.prompt);
-        else if (ev.kind === 'credential-resolved') write('credential-resolved', { requestId: ev.requestId, promptId: ev.requestId });
-        else if (ev.kind === 'approval-request') write('approval-request', ev.request);
+        if (ev.kind === 'subject-switched') {
+          stream.closeWithRevoked('revoked');
+          return;
+        }
+        if (ev.subject !== subject) return;
+        if (ev.kind === 'revoked') {
+          stream.closeWithRevoked('revoked');
+          return;
+        }
+        if (ev.kind === 'credential-request') stream.write('credential-request', ev.prompt);
+        else if (ev.kind === 'credential-resolved') stream.write('credential-resolved', { requestId: ev.requestId, promptId: ev.requestId });
+        else if (ev.kind === 'approval-request') stream.write('approval-request', ev.request);
         else if (ev.kind === 'approval-resolved') {
-          write('approval-resolved', {
+          stream.write('approval-resolved', {
             approvalId: ev.approvalId,
             approved: ev.approved,
             ...(ev.decision ? { decision: ev.decision } : {})
           });
-        }
-        else if (ev.kind === 'seen') write('seen', { subject: ev.subject, receipt: ev.receipt });
-        else write(ev.kind, { subject: ev.subject });
+        } else if (ev.kind === 'seen') stream.write('seen', { subject: ev.subject, receipt: ev.receipt });
+        else stream.write(ev.kind, { subject: ev.subject });
       };
+      const stream = attachAuthorizedSseStream({
+        request,
+        response,
+        admit: () => admit(request).ok,
+        currentGeneration: () => deps.getActiveGrant(subject)?.generationNumber,
+        pinnedGeneration,
+        isAuthorized: () => Boolean(deps.getActiveGrant(subject)),
+        heartbeatMs: 15_000,
+        onClose: () => { deps.bridgeListeners.delete(unsub); },
+        registry: enterpriseSseStreams
+      });
       deps.bridgeListeners.add(unsub);
-      const hb = setInterval(() => write('keepalive', {}), 15_000);
-      if (typeof hb.unref === 'function') hb.unref();
-      response.once('close', () => { clearInterval(hb); deps.bridgeListeners.delete(unsub); });
+      for (const p of deps.pendingCredentialPrompts.values()) {
+        if (!stream.write('credential-request', p.prompt)) return;
+      }
+      for (const a of deps.pendingApprovalRequests.values()) {
+        if (!stream.write('approval-request', a.request)) return;
+      }
     }
   }));
 

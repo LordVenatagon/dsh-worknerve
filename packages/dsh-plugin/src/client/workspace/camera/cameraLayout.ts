@@ -57,24 +57,36 @@ export class CameraWorldCache {
   }
 }
 
+/** Vertical clearance reserved at the bottom of the overview for the persistent
+ * translucent bottom input bar so the lowest timeline row can always clear it. */
+export const BOTTOM_CHROME_CLEARANCE = 68;
+
 /** Keep a camera within reach of the world and today's date. */
 export function safeCamera(cache: CameraWorldCache, c: Camera, d: Size, today: string): Camera {
   const { l, r, t, b } = cache.source.bounds;
-  const padX = d.width * .34 / (c.z * c.time), padY = d.height * .34 / c.z;
+  const padX = d.width * .58 / (c.z * c.time), padY = d.height * .34 / c.z;
   let y = clamp(c.y, t - padY, b + padY);
   if (!c.key && !c.trace) {
     const rows = cache.layout(c.filter, c.workScope);
     if (rows.routes.length) {
       const { t, b } = rows.bounds;
-      const inset = Math.min((b - t) / 2, Math.max(rowPitch / 2, (d.height / 2 - 15) / c.z));
-      y = clamp(c.y, t + inset, b - inset);
+      const halfSpan = (b - t) / 2;
+      const baseInset = Math.max(rowPitch / 2, (d.height / 2 - 15) / c.z);
+      if (halfSpan <= baseInset + 1e-6) {
+        y = (t + b) / 2;
+      } else {
+        const bottomInset = Math.max(0, (d.height / 2 - 15 - BOTTOM_CHROME_CLEARANCE) / c.z);
+        const minY = t + baseInset;
+        const maxY = Math.max(minY, b - bottomInset);
+        y = clamp(c.y, minY, maxY);
+      }
     }
   }
   return { ...c, x: clamp(c.x, Math.min(l, day(today) * unit) - padX, Math.max(r, day(today) * unit) + padX), y };
 }
 
 /** The automatic opening frame of the map, also the overview return destination. */
-export function startCamera(cache: CameraWorldCache, d: Size, screen: number, handset: boolean, inlineLift: number, today: string): Camera {
+export function startCamera(cache: CameraWorldCache, d: Size, screen: number, handset: boolean, inlineLift: number, today: string, rail = 0): Camera {
   const { width, height } = d;
   const compact = screen < 960;
   // Portrait uses a week at reading size. Keep time precision independent
@@ -98,7 +110,7 @@ export function startCamera(cache: CameraWorldCache, d: Size, screen: number, ha
     : compact
     ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
     : clamp(screen / (desktopDays * unit * z), .76, 1.94);
-  const x = day(today) * unit;
+  const x = day(today) * unit - (rail > 0 ? rail / (2 * z * time) : 0);
   // Start around the most urgent requirement where the viewer has current
   // work; other requirements remain part of the same map around it.
   const active = cache.layout('active');

@@ -73,26 +73,33 @@ export class ZoomPath {
 }
 
 // A wheel burst can finish a zoom or go back one step. It cannot do
-// both. Ignore the inertial tail even when the content under it changes.
+// both. Ignore the inertial tail even when the content under it changes,
+// but never extend a lockout indefinitely across continuous scrolling.
 export class ZoomIntent {
   private previous = -Infinity;
+  private lockedAt = -Infinity;
   private sign = 0;
   private locked = false;
   reset() {
     this.locked = false;
     this.previous = -Infinity;
+    this.lockedAt = -Infinity;
   }
   wheel(delta: number, now: number, atOverview: boolean) {
-    if (now - this.previous > 240 || Math.sign(delta) !== this.sign) this.reset();
+    if (now - this.previous > 240 || (this.locked && now - this.lockedAt > 240) || Math.sign(delta) !== this.sign) this.reset();
     this.sign = Math.sign(delta);
     this.previous = now;
     if (this.locked) return 'hold';
     // A detail is a navigation choice, independent of its current scale.
     if (delta > 0 && !atOverview) {
       this.locked = true;
+      this.lockedAt = now;
       return 'return';
     }
     return 'zoom';
   }
-  settle() { this.locked = true; }
+  settle() {
+    this.locked = true;
+    this.lockedAt = this.previous;
+  }
 }

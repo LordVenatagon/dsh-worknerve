@@ -65,8 +65,11 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   const { lens: c, d } = nav;
   const ratio = Math.min(2, devicePixelRatio || 1);
   const w = d.width, h = d.height;
-  if (canvas.width !== Math.round(w * ratio)) canvas.width = Math.round(w * ratio);
-  if (canvas.height !== Math.round(h * ratio)) canvas.height = Math.round(h * ratio);
+  if (w < 1 || h < 1) return;
+  const targetW = Math.max(1, Math.round(w * ratio));
+  const targetH = Math.max(1, Math.round(h * ratio));
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const { point, x, y, inverse, px } = projection(c, d);

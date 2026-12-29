@@ -7,7 +7,7 @@
 // Strictly fail-closed on revocation; zero secrets ever enter context; host artifacts
 // never alter official enterprise completion.
 
-import { scrubSecretText } from '@worknerve/contracts/adapter-sdk';
+import { canonicalStableJson, scrubSecretText, type ProposalEnvelope } from '@worknerve/contracts/adapter-sdk';
 import type {
   AskMapSetupCard,
   BindingAction,
@@ -41,8 +41,20 @@ import {
   type AskMapRequest,
   type AskMapResponse,
   type AskMapSuggestedWorkspace,
-  type StoredSessionLink
+  type StoredSessionLink,
+  type SubmitBusinessFeedbackInput
 } from '@worknerve/core/structure';
+import {
+  COPILOT_DEFAULT_MAX_TOKENS,
+  COPILOT_STREAM_TIMEOUT_MS,
+  streamLlmCompletion
+} from './enterprise-runtime/copilot-session-bridge.ts';
+import {
+  admitOwner as admitOwnerHttp,
+  readJsonBoundedSafe,
+  sameOriginOrLocalOwner,
+  sha256Digest
+} from './enterprise-runtime/http-auth-middleware.ts';
 import type { EnterpriseWorkbenchBridge } from './enterprise-runtime/runtime-host.ts';
 import { verifiedLive, type WorkspaceRuntime } from './native-agent.ts';
 
@@ -86,7 +98,25 @@ type SessionRecord = {
   createdAt: number;
   links: StoredSessionLink[];
   activities: NativeActivity[];
+  completedTurns: number;
+  boundGitBranch?: string | null;
+  detachedAt?: string | null;
+  antiRebindUntilEpoch?: number | null;
+  detachedTargetKeys?: string[];
+  spaceId?: string;
 };
+
+export type BranchDriftInfo = Readonly<{
+  currentBranch: string;
+  boundBranch: string;
+  matchedTarget?: Readonly<{
+    kind: 'requirement' | 'task';
+    id: string;
+    requirementId: string;
+    title: string;
+  }>;
+  completedTurns: number;
+}>;
 
 type PendingBindEntry = {
   target: BusinessTarget;
@@ -97,7 +127,8 @@ type PendingBindEntry = {
 const NAMESPACE = 'worknerve-enterprise';
 const CONTEXT_TOOL_NAME = 'worknerve_current_business';
 const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
-const ASK_MAP_LLM_TIMEOUT_MS = 6000;
+const PROPOSAL_TTL_MS = 5 * 60_000;
+const ANTI_REBIND_EXEMPTION_MS = 24 * 60 * 60_000;
 
 const CODE_EXECUTION_INTENT_RE =
   /(?:修改|重构|编写|写代码|实现|修复|排查代码|检查.*代码|调试|提交|合入|拉分支|切分支|跑测试|运行测试|构建|编译|单测|改代码|加功能|代码仓|源码|文件|函数|接口实现|报错堆栈|lint\b|typecheck\b|git\b|branch\b|commit\b|diff\b|pr\b|mr\b|fix\b|bugfix\b|refactor\b|implement\b|edit\s+file|patch\b|debug\b|build\b|test\b|deploy\b|repo\b)/i;
@@ -228,119 +259,16 @@ function collectTextFromEvent(ev: any): string {
   return chunks.join('\n');
 }
 
-function extractStreamTextChunk(chunk: any): string {
-  if (typeof chunk === 'string') return chunk;
-  if (!chunk || typeof chunk !== 'object') return '';
-  if (chunk.type === 'text-delta' && typeof chunk.delta === 'string') return chunk.delta;
-  if (chunk.type === 'text' && typeof chunk.text === 'string') return chunk.text;
-  if (typeof chunk.text === 'string') return chunk.text;
-  if (typeof chunk.delta === 'string') return chunk.delta;
-  if (chunk.delta && typeof chunk.delta.text === 'string') return chunk.delta.text;
-  const choiceDelta = chunk.choices?.[0]?.delta?.content;
-  return typeof choiceDelta === 'string' ? choiceDelta : '';
-}
-
-async function tryInvokeAskMapLlm(
-  ctx: any,
-  systemPrompt: string,
-  userPrompt: string,
-  maxOutputTokens: number
-): Promise<string | undefined> {
-  const llm = ctx?.llm;
-  if (!llm || typeof llm !== 'object') return undefined;
-
-  let providerId: string | undefined;
-  let modelId: string | undefined;
-  try {
-    const def = typeof llm.getDefaultModel === 'function' ? await llm.getDefaultModel() : llm.defaultModel;
-    if (def && typeof def === 'object') {
-      if (typeof def.provider === 'string' && !/tape|offline/i.test(def.provider)) providerId = def.provider;
-      if (typeof def.model === 'string') modelId = def.model;
-      else if (typeof def.id === 'string') modelId = def.id;
-    }
-    if ((!providerId || !modelId) && typeof llm.listProviders === 'function') {
-      const providers = (llm.listProviders() as any[]) ?? [];
-      const real = providers.find(p => p && typeof p.id === 'string' && !/worknerve-enterprise-tape|offline/i.test(p.id));
-      if (real) {
-        providerId = real.id;
-        if (!modelId && typeof llm.listModels === 'function') {
-          const models = (await llm.listModels(providerId)) as any[];
-          const first = Array.isArray(models) ? models[0] : undefined;
-          if (first && typeof first.id === 'string') modelId = first.id;
-        }
-      }
-    }
-  } catch {
-    return undefined;
-  }
-
-  const ac = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<undefined>(resolve => {
-    timer = setTimeout(() => { ac.abort(); resolve(undefined); }, ASK_MAP_LLM_TIMEOUT_MS);
-  });
-
-  const runCall = (async (): Promise<string | undefined> => {
-    const requestPayload = {
-      ...(providerId ? { provider: providerId } : {}),
-      ...(modelId ? { model: modelId } : {}),
-      purpose: 'worknerve-ask-map',
-      systemPrompt,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
-      maxTokens: maxOutputTokens,
-      temperature: 0.2,
-      signal: ac.signal
-    };
-
-    if (providerId && modelId && typeof llm.prepareCall === 'function') {
-      const prepared = await llm.prepareCall(providerId, modelId);
-      if (prepared && typeof prepared.stream === 'function') {
-        let out = '';
-        for await (const chunk of prepared.stream(requestPayload)) {
-          if (ac.signal.aborted) return undefined;
-          out += extractStreamTextChunk(chunk);
-          if (out.length > 2400) break;
-        }
-        return out.trim() || undefined;
-      }
-    }
-    if (typeof llm.stream === 'function') {
-      let out = '';
-      for await (const chunk of llm.stream(requestPayload)) {
-        if (ac.signal.aborted) return undefined;
-        out += extractStreamTextChunk(chunk);
-        if (out.length > 2400) break;
-      }
-      return out.trim() || undefined;
-    }
-    const directFn = typeof llm.complete === 'function' ? llm.complete : typeof llm.chat === 'function' ? llm.chat : undefined;
-    if (directFn) {
-      const res = await directFn.call(llm, requestPayload);
-      const text = typeof res === 'string' ? res : typeof res?.text === 'string' ? res.text : typeof res?.content === 'string' ? res.content : '';
-      return text.trim() || undefined;
-    }
-    return undefined;
-  })();
-
-  try {
-    const raw = await Promise.race([runCall.catch(() => undefined), timeoutPromise]);
-    if (!raw || raw.length < 4) return undefined;
-    return truncateContextText(raw, 1600);
-  } finally {
-    if (timer) clearTimeout(timer);
-    ac.abort();
-  }
-}
-
 export function createLiveEnterpriseBindings(
   ctx: any,
   _legacyRuntime: WorkspaceRuntime | undefined,
   enterprise: EnterpriseWorkbenchBridge,
-  changed: () => void
+  changed: () => void,
+  onProposalEvent?: (event: 'proposal-created' | 'proposal-resolved', payload: object) => void
 ) {
   const tickets = new Map<string, Proposal>();
   const pendingAutoBinds = new Map<string, PendingBindEntry>();
+  const pendingProposals = new Map<string, ProposalEnvelope<SubmitBusinessFeedbackInput>>();
   const activeTurnBySession = new Map<
     string,
     { turn: number; start: number; at: string; end: (outcome: Exclude<NativeOutcome, 'running'>, observation?: 'observed' | 'unknown') => void }
@@ -351,6 +279,170 @@ export function createLiveEnterpriseBindings(
   let observationWorkspaceIdCache: string | undefined;
 
   const sessionKey = (workspaceId: string, sessionId: string) => `${workspaceId}::${sessionId}`;
+  const targetKeyOf = (t: { kind: string; id: string }) => `${t.kind}:${t.id}`;
+
+  function pruneExpiredProposals(now = Date.now()): void {
+    for (const [id, prop] of pendingProposals) {
+      if (Date.parse(prop.expiresAt) <= now) pendingProposals.delete(id);
+    }
+  }
+
+  async function createFeedbackProposal(
+    rawInput: SubmitBusinessFeedbackInput,
+    sessionId?: string
+  ): Promise<ProposalEnvelope<SubmitBusinessFeedbackInput>> {
+    pruneExpiredProposals();
+    if (pendingProposals.size >= 128) {
+      const oldestKey = pendingProposals.keys().next().value;
+      if (oldestKey) pendingProposals.delete(oldestKey);
+    }
+    const subject = enterprise.getSubject();
+    const authGeneration = enterprise.getAuthGeneration(subject);
+    const sanitizedSummary = scrubSecretText(rawInput.summary).trim();
+    const sanitizedDetail = rawInput.detail ? scrubSecretText(rawInput.detail).trim() : undefined;
+    const payload: SubmitBusinessFeedbackInput = Object.freeze({
+      summary: sanitizedSummary,
+      ...(sanitizedDetail ? { detail: sanitizedDetail } : {}),
+      ...(rawInput.category ? { category: rawInput.category } : {}),
+      ...(rawInput.targetId ? { targetId: rawInput.targetId } : {}),
+      ...(rawInput.groupKey ? { groupKey: rawInput.groupKey } : {}),
+      ...(rawInput.perceptionRule ? { perceptionRule: Object.freeze({ ...rawInput.perceptionRule }) } : {})
+    });
+    const payloadHash = await sha256Digest(canonicalStableJson(payload));
+    const proposal: ProposalEnvelope<SubmitBusinessFeedbackInput> = Object.freeze({
+      proposalId: `prop-${globalThis.crypto.randomUUID()}`,
+      kind: 'feedback-proposal',
+      subject,
+      spaceId: 's_root',
+      authGeneration,
+      ...(sessionId ? { sessionId } : {}),
+      expiresAt: new Date(Date.now() + PROPOSAL_TTL_MS).toISOString(),
+      summary: sanitizedSummary,
+      payloadHash,
+      payload
+    });
+    pendingProposals.set(proposal.proposalId, proposal);
+    onProposalEvent?.('proposal-created', proposal);
+    return proposal;
+  }
+
+  function listPendingProposals(): readonly ProposalEnvelope<SubmitBusinessFeedbackInput>[] {
+    if (stopped || !enterprise.isAuthorized()) return Object.freeze([]);
+    pruneExpiredProposals();
+    const subject = enterprise.getSubject();
+    const gen = enterprise.getAuthGeneration(subject);
+    return Object.freeze(
+      [...pendingProposals.values()].filter(p => p.subject === subject && p.authGeneration === gen)
+    );
+  }
+
+  async function confirmProposal(proposalId: string): Promise<
+    | Readonly<{ ok: true; status: 200; proposalId: string; resolution: 'confirmed'; [k: string]: unknown }>
+    | Readonly<{ ok: false; status: 400 | 403 | 404 | 409; reason: string }>
+  > {
+    if (stopped || !enterprise.isAuthorized()) {
+      return Object.freeze({ ok: false as const, status: 403 as const, reason: 'grant-required' });
+    }
+    const proposal = pendingProposals.get(proposalId);
+    if (!proposal) {
+      return Object.freeze({ ok: false as const, status: 404 as const, reason: 'proposal-not-found' });
+    }
+    const subject = enterprise.getSubject();
+    const authGen = enterprise.getAuthGeneration(subject);
+    if (Date.parse(proposal.expiresAt) <= Date.now()) {
+      pendingProposals.delete(proposalId);
+      onProposalEvent?.('proposal-resolved', { proposalId, status: 'expired', subject });
+      return Object.freeze({ ok: false as const, status: 409 as const, reason: 'proposal-expired' });
+    }
+    if (proposal.subject !== subject) {
+      return Object.freeze({ ok: false as const, status: 409 as const, reason: 'subject-mismatch' });
+    }
+    if (proposal.authGeneration !== authGen) {
+      pendingProposals.delete(proposalId);
+      onProposalEvent?.('proposal-resolved', { proposalId, status: 'expired', subject });
+      return Object.freeze({ ok: false as const, status: 409 as const, reason: 'auth-generation-mismatch' });
+    }
+    const actualHash = await sha256Digest(canonicalStableJson(proposal.payload));
+    if (actualHash !== proposal.payloadHash) {
+      pendingProposals.delete(proposalId);
+      return Object.freeze({ ok: false as const, status: 409 as const, reason: 'payload-hash-mismatch' });
+    }
+    pendingProposals.delete(proposalId);
+    const res = enterprise.submitFeedback(proposal.payload, subject);
+    onProposalEvent?.('proposal-resolved', { proposalId, status: 'confirmed', subject });
+    if (!res.ok) {
+      return Object.freeze({
+        ok: false as const,
+        status: res.error.code === 'revoked' ? (403 as const) : (400 as const),
+        reason: res.error.message ?? res.error.code
+      });
+    }
+    changed();
+    return Object.freeze({
+      ok: true as const,
+      status: 200 as const,
+      proposalId,
+      resolution: 'confirmed' as const,
+      ...res.value
+    });
+  }
+
+  function dismissProposal(proposalId: string):
+    | Readonly<{ ok: true; status: 200; proposalId: string; resolution: 'dismissed' }>
+    | Readonly<{ ok: false; status: 403 | 404; reason: string }> {
+    const proposal = pendingProposals.get(proposalId);
+    if (!proposal) {
+      return Object.freeze({ ok: false as const, status: 404 as const, reason: 'proposal-not-found' });
+    }
+    const subject = enterprise.getSubject();
+    if (proposal.subject !== subject) {
+      return Object.freeze({ ok: false as const, status: 403 as const, reason: 'subject-mismatch' });
+    }
+    pendingProposals.delete(proposalId);
+    onProposalEvent?.('proposal-resolved', { proposalId, status: 'dismissed', subject });
+    return Object.freeze({ ok: true as const, status: 200 as const, proposalId, resolution: 'dismissed' as const });
+  }
+
+  function getWorkspaceInfoById(workspaceId: string): { cwd: string; title: string } {
+    const ws = ctx.workspaceRegistry?.list?.().find((w: any) => String(w?.id ?? '') === workspaceId);
+    return {
+      cwd: String(ws?.cwd ?? ws?.path ?? ''),
+      title: String(ws?.title ?? workspaceId)
+    };
+  }
+
+  function countCompletedTurns(rec: SessionRecord | undefined, sessionId: string): number {
+    let count = rec?.completedTurns ?? 0;
+    if (rec) {
+      const fromActivities = rec.activities.filter(a => a.state === 'completed').length;
+      if (fromActivities > count) count = fromActivities;
+    }
+    try {
+      const live = ctx.sessions?.get?.(sessionId);
+      const events = typeof live?.snapshotEvents === 'function' ? live.snapshotEvents() : [];
+      let fromLive = 0;
+      for (const ev of events) {
+        if (ev?.type === 'turn/end' && ev?.data?.reason?.kind === 'completed') fromLive += 1;
+      }
+      if (fromLive > count) count = fromLive;
+    } catch { /* isolate session event inspection */ }
+    return count;
+  }
+
+  function findSessionRecordBySessionId(
+    map: Map<string, SessionRecord>,
+    sessionId: string,
+    workspaceId?: string
+  ): SessionRecord | undefined {
+    if (workspaceId) {
+      const direct = map.get(sessionKey(workspaceId, sessionId));
+      if (direct) return direct;
+    }
+    for (const rec of map.values()) {
+      if (rec.sessionId === sessionId) return rec;
+    }
+    return undefined;
+  }
 
   function getSubjectBindings(subject = enterprise.getSubject()): Map<string, SessionRecord> {
     let map = bindingsBySubject.get(subject);
@@ -360,11 +452,36 @@ export function createLiveEnterpriseBindings(
         let workspaceId = row.workspacePath ?? '';
         let createdAt = Date.parse(row.updatedAt) || Date.now();
         let links: StoredSessionLink[] = [];
+        let completedTurns = 0;
+        let boundGitBranch: string | null = row.boundGitBranch ?? null;
+        let detachedAt: string | null = row.detachedAt ?? null;
+        let antiRebindUntilEpoch: number | null = row.antiRebindUntilEpoch ?? null;
+        let detachedTargetKeys: string[] = [];
         try {
-          const parsed = JSON.parse(row.payloadJson) as Partial<{ workspaceId: string; createdAt: number; links: StoredSessionLink[] }>;
+          const parsed = JSON.parse(row.payloadJson) as Partial<{
+            workspaceId: string;
+            createdAt: number;
+            links: StoredSessionLink[];
+            completedTurns: number;
+            boundGitBranch: string | null;
+            detachedAt: string | null;
+            antiRebindUntilEpoch: number | null;
+            detachedTargetKeys: string[];
+          }>;
           if (parsed && typeof parsed === 'object') {
             if (typeof parsed.workspaceId === 'string') workspaceId = parsed.workspaceId;
             if (typeof parsed.createdAt === 'number') createdAt = parsed.createdAt;
+            if (typeof parsed.completedTurns === 'number' && Number.isFinite(parsed.completedTurns)) {
+              completedTurns = Math.max(0, Math.floor(parsed.completedTurns));
+            }
+            if (!boundGitBranch && typeof parsed.boundGitBranch === 'string') boundGitBranch = parsed.boundGitBranch;
+            if (!detachedAt && typeof parsed.detachedAt === 'string') detachedAt = parsed.detachedAt;
+            if (antiRebindUntilEpoch === null && typeof parsed.antiRebindUntilEpoch === 'number') {
+              antiRebindUntilEpoch = parsed.antiRebindUntilEpoch;
+            }
+            if (Array.isArray(parsed.detachedTargetKeys)) {
+              detachedTargetKeys = parsed.detachedTargetKeys.filter((k): k is string => typeof k === 'string');
+            }
             if (Array.isArray(parsed.links)) {
               links = parsed.links
                 .filter(l => l && (l.kind === 'requirement' || l.kind === 'phase' || l.kind === 'task') && typeof l.id === 'string' && typeof l.requirementId === 'string')
@@ -372,11 +489,25 @@ export function createLiveEnterpriseBindings(
             }
           }
         } catch { /* fallback to structured SQLite columns */ }
-        if (links.length === 0 && row.targetId && (row.targetKind === 'requirement' || row.targetKind === 'phase' || row.targetKind === 'task')) {
+        if (links.length === 0 && row.status !== 'detached' && row.targetId && (row.targetKind === 'requirement' || row.targetKind === 'phase' || row.targetKind === 'task')) {
           links = [{ kind: row.targetKind, id: row.targetId, requirementId: row.requirementId ?? row.targetId, primary: row.status === 'bound' }];
         }
-        if (workspaceId && links.length > 0) {
-          map.set(sessionKey(workspaceId, row.sessionId), { workspaceId, sessionId: row.sessionId, createdAt, links, activities: [] });
+        const isTombstone = row.status === 'detached' || Boolean(detachedAt) || antiRebindUntilEpoch !== null || completedTurns > 0;
+        if (links.length > 0 || isTombstone) {
+          const keyWs = workspaceId || '_detached';
+          map.set(sessionKey(keyWs, row.sessionId), {
+            workspaceId: workspaceId || keyWs,
+            sessionId: row.sessionId,
+            createdAt,
+            links,
+            activities: [],
+            completedTurns,
+            boundGitBranch,
+            detachedAt,
+            antiRebindUntilEpoch,
+            detachedTargetKeys,
+            spaceId: row.spaceId ?? 's_root'
+          });
         }
       }
       bindingsBySubject.set(subject, map);
@@ -385,7 +516,8 @@ export function createLiveEnterpriseBindings(
   }
 
   function persistSessionRecord(rec: SessionRecord, subject = enterprise.getSubject()): void {
-    if (rec.links.length === 0) {
+    const isDetached = rec.links.length === 0;
+    if (isDetached && !rec.detachedAt && rec.antiRebindUntilEpoch == null && rec.completedTurns === 0) {
       enterprise.deleteSessionBinding(rec.sessionId, subject);
       return;
     }
@@ -393,17 +525,26 @@ export function createLiveEnterpriseBindings(
     enterprise.saveSessionBinding(
       {
         sessionId: rec.sessionId,
-        targetKind: primary ? primary.kind : 'portfolio',
+        targetKind: primary ? primary.kind : isDetached ? 'unbound' : 'portfolio',
         targetId: primary ? primary.id : null,
         requirementId: primary ? primary.requirementId : null,
         workspacePath: rec.workspaceId,
-        status: rec.links.some(l => l.primary) ? 'bound' : 'cleared',
-        confidence: 1,
+        status: isDetached ? 'detached' : rec.links.some(l => l.primary) ? 'bound' : 'cleared',
+        confidence: isDetached ? 0 : 1,
+        detachedAt: rec.detachedAt ?? null,
+        antiRebindUntilEpoch: rec.antiRebindUntilEpoch ?? null,
+        boundGitBranch: rec.boundGitBranch ?? null,
+        spaceId: rec.spaceId ?? 's_root',
         payloadJson: JSON.stringify({
           workspaceId: rec.workspaceId,
           sessionId: rec.sessionId,
           createdAt: rec.createdAt,
-          links: rec.links
+          links: rec.links,
+          completedTurns: rec.completedTurns,
+          boundGitBranch: rec.boundGitBranch ?? null,
+          detachedAt: rec.detachedAt ?? null,
+          antiRebindUntilEpoch: rec.antiRebindUntilEpoch ?? null,
+          detachedTargetKeys: rec.detachedTargetKeys ?? []
         })
       },
       subject
@@ -558,21 +699,60 @@ export function createLiveEnterpriseBindings(
     });
   }
 
-  function mutateSessionBinding(
+  function isAntiRebindBlocked(
+    rec: SessionRecord | undefined,
+    sessionId: string,
+    action: BindingAction | 'discard',
+    target?: BusinessTarget
+  ): boolean {
+    if (action === 'detach' || action === 'clear' || action === 'discard') return false;
+    if ((action !== 'focus' && action !== 'attach') || !target) return false;
+    const completed = countCompletedTurns(rec, sessionId);
+    if (completed < 1) return false;
+    const currentPrimary = rec?.links.find(l => l.primary) ?? rec?.links[0];
+    if (!currentPrimary) return true;
+    return !sameBusinessTarget(currentPrimary, target);
+  }
+
+  function mutateSessionBindingWithStatus(
     verified: VerifiedSession,
     action: BindingAction | 'discard',
     target?: BusinessTarget
-  ): Readonly<{ ok: true; replayed: boolean; revision: number }> | undefined {
+  ): Readonly<
+    | { ok: true; replayed: boolean; revision: number }
+    | { ok: false; reason: 'anti-rebind-locked' | 'unavailable' | 'limit-exceeded' | 'target-not-found' }
+  > {
     const snapshot = currentSnapshot();
-    if (!snapshot) return undefined;
+    if (!snapshot) return Object.freeze({ ok: false as const, reason: 'unavailable' as const });
     const subject = enterprise.getSubject();
     const map = getSubjectBindings(subject);
     const key = sessionKey(verified.workspaceId, verified.sessionId);
-    let rec = map.get(key);
-    if (!rec) {
-      rec = { workspaceId: verified.workspaceId, sessionId: verified.sessionId, createdAt: verified.createdAt, links: [], activities: [] };
+    let rec = map.get(key) ?? findSessionRecordBySessionId(map, verified.sessionId);
+    if (rec && rec.workspaceId !== verified.workspaceId) {
+      map.delete(sessionKey(rec.workspaceId, rec.sessionId));
+      rec.workspaceId = verified.workspaceId;
       map.set(key, rec);
     }
+    if (isAntiRebindBlocked(rec, verified.sessionId, action, target)) {
+      return Object.freeze({ ok: false as const, reason: 'anti-rebind-locked' as const });
+    }
+    if (!rec) {
+      rec = {
+        workspaceId: verified.workspaceId,
+        sessionId: verified.sessionId,
+        createdAt: verified.createdAt,
+        links: [],
+        activities: [],
+        completedTurns: countCompletedTurns(undefined, verified.sessionId),
+        boundGitBranch: null,
+        detachedAt: null,
+        antiRebindUntilEpoch: null,
+        detachedTargetKeys: [],
+        spaceId: 's_root'
+      };
+      map.set(key, rec);
+    }
+    const previousLinks = [...rec.links];
     const transitioned = createSessionBindingTransition({
       currentLinks: rec.links,
       currentRevision: bindingRevision,
@@ -581,14 +761,150 @@ export function createLiveEnterpriseBindings(
       maxLinks: MAX_LINKS_PER_SESSION,
       isTargetResolvable: t => canResolveTargetInSnapshot(snapshot, t)
     });
-    if (!transitioned.ok) return undefined;
+    if (!transitioned.ok) {
+      const reason = transitioned.reason === 'limit-exceeded' ? 'limit-exceeded' : 'target-not-found';
+      return Object.freeze({ ok: false as const, reason });
+    }
     rec.links = [...transitioned.links];
-    if (rec.links.length === 0) map.delete(key);
+    if (action === 'focus' && rec.links.length > 0) {
+      const { cwd } = getWorkspaceInfoById(verified.workspaceId);
+      const git = cwd ? enterprise.inspectWorkspaceGitActivity(cwd) : { isGitRepo: false, changedFiles: [] };
+      if (git.isGitRepo && git.branch) rec.boundGitBranch = git.branch;
+      rec.detachedAt = null;
+      rec.antiRebindUntilEpoch = null;
+    }
+    if ((action === 'detach' || action === 'discard') && rec.links.length === 0) {
+      const nowMs = Date.now();
+      rec.detachedAt = new Date(nowMs).toISOString();
+      rec.antiRebindUntilEpoch = nowMs + ANTI_REBIND_EXEMPTION_MS;
+      const prevKeys = new Set(rec.detachedTargetKeys ?? []);
+      for (const l of previousLinks) prevKeys.add(targetKeyOf(l));
+      if (target) prevKeys.add(targetKeyOf(target));
+      rec.detachedTargetKeys = [...prevKeys];
+    }
     if (!transitioned.replayed) {
       bindingRevision = transitioned.revision;
       persistSessionRecord(rec, subject);
     }
     return Object.freeze({ ok: true as const, replayed: transitioned.replayed, revision: bindingRevision });
+  }
+
+  function mutateSessionBinding(
+    verified: VerifiedSession,
+    action: BindingAction | 'discard',
+    target?: BusinessTarget
+  ): Readonly<{ ok: true; replayed: boolean; revision: number }> | undefined {
+    const res = mutateSessionBindingWithStatus(verified, action, target);
+    return res.ok ? res : undefined;
+  }
+
+  function detachSession(
+    workspaceId: string | undefined,
+    sessionId: string,
+    target?: BusinessTarget
+  ): Readonly<{
+    ok: true;
+    deleted: boolean;
+    detached: true;
+    sessionId: string;
+    workspaceId?: string;
+    detachedAt: string;
+    antiRebindUntilEpoch: number;
+  }> {
+    const subject = enterprise.getSubject();
+    const map = getSubjectBindings(subject);
+    const existing = findSessionRecordBySessionId(map, sessionId, workspaceId);
+    const resolvedWsId = workspaceId || existing?.workspaceId || (() => {
+      const ws = ctx.workspaceRegistry?.list?.().find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId));
+      return ws?.id ? String(ws.id) : '';
+    })();
+    const keyWs = resolvedWsId || '_detached';
+    const key = sessionKey(keyWs, sessionId);
+    const nowMs = Date.now();
+    const detachedAt = new Date(nowMs).toISOString();
+    const antiRebindUntilEpoch = nowMs + ANTI_REBIND_EXEMPTION_MS;
+
+    const prevLinks = existing?.links ? [...existing.links] : [];
+    const nextLinks = target ? prevLinks.filter(l => !sameBusinessTarget(l, target)) : [];
+    const removedKeys = new Set(existing?.detachedTargetKeys ?? []);
+    for (const l of prevLinks) {
+      if (!target || sameBusinessTarget(l, target)) removedKeys.add(targetKeyOf(l));
+    }
+    if (target) removedKeys.add(targetKeyOf(target));
+
+    const rec: SessionRecord = existing
+      ? {
+          ...existing,
+          workspaceId: resolvedWsId || existing.workspaceId,
+          links: nextLinks,
+          completedTurns: countCompletedTurns(existing, sessionId),
+          detachedAt: nextLinks.length === 0 ? detachedAt : existing.detachedAt ?? null,
+          antiRebindUntilEpoch: nextLinks.length === 0 ? antiRebindUntilEpoch : existing.antiRebindUntilEpoch ?? null,
+          detachedTargetKeys: [...removedKeys]
+        }
+      : {
+          workspaceId: keyWs,
+          sessionId,
+          createdAt: nowMs,
+          links: [],
+          activities: [],
+          completedTurns: countCompletedTurns(undefined, sessionId),
+          boundGitBranch: null,
+          detachedAt,
+          antiRebindUntilEpoch,
+          detachedTargetKeys: [...removedKeys],
+          spaceId: 's_root'
+        };
+    if (existing && existing.workspaceId !== rec.workspaceId) {
+      map.delete(sessionKey(existing.workspaceId, sessionId));
+    }
+    map.set(key, rec);
+    bindingRevision += 1;
+    persistSessionRecord(rec, subject);
+    changed();
+    return Object.freeze({
+      ok: true as const,
+      deleted: prevLinks.length > 0 || Boolean(existing),
+      detached: true as const,
+      sessionId,
+      ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
+      detachedAt,
+      antiRebindUntilEpoch
+    });
+  }
+
+  function computeBranchDrift(rec: SessionRecord | undefined, sessionId: string): BranchDriftInfo | undefined {
+    if (!rec || rec.links.length === 0 || !rec.boundGitBranch) return undefined;
+    const { cwd, title: wsTitle } = getWorkspaceInfoById(rec.workspaceId);
+    if (!cwd) return undefined;
+    const git = enterprise.inspectWorkspaceGitActivity(cwd);
+    if (!git.isGitRepo || !git.branch || git.branch === rec.boundGitBranch) return undefined;
+    const completedTurns = countCompletedTurns(rec, sessionId);
+    const snapshot = currentSnapshot();
+    const primary = rec.links.find(l => l.primary) ?? rec.links[0];
+    let matchedTarget: BranchDriftInfo['matchedTarget'];
+    if (snapshot) {
+      const best = scoreSessionAgainstSnapshot(
+        snapshot,
+        { title: '', workspaceTitle: wsTitle, workspaceCwd: cwd, recentText: '' },
+        { isGitRepo: true, branch: git.branch },
+        enterprise.getTopologyHints()
+      )[0];
+      if (best && (!primary || !sameBusinessTarget(best, primary))) {
+        matchedTarget = Object.freeze({
+          kind: best.kind,
+          id: best.id,
+          requirementId: best.requirementId,
+          title: best.title
+        });
+      }
+    }
+    return Object.freeze({
+      currentBranch: git.branch,
+      boundBranch: rec.boundGitBranch,
+      ...(matchedTarget ? { matchedTarget } : {}),
+      completedTurns
+    });
   }
 
   function observeSessionHostArtifacts(sessionId: string): number {
@@ -745,13 +1061,23 @@ export function createLiveEnterpriseBindings(
           changed();
         } else if (event.type === 'turn/end') {
           const active = activeTurnBySession.get(sessionId);
+          const reason = event.data?.reason?.kind;
+          const outcome: Exclude<NativeOutcome, 'running'> =
+            reason === 'completed' ? 'completed' : reason === 'error' ? 'failed'
+              : reason === 'cancelled' || reason === 'aborted' ? 'cancelled' : 'unknown';
           if (active) {
             activeTurnBySession.delete(sessionId);
-            const reason = event.data?.reason?.kind;
-            const outcome: Exclude<NativeOutcome, 'running'> =
-              reason === 'completed' ? 'completed' : reason === 'error' ? 'failed'
-                : reason === 'cancelled' || reason === 'aborted' ? 'cancelled' : 'unknown';
             active.end(outcome, 'observed');
+          }
+          if (outcome === 'completed') {
+            const verified = resolveLiveVerified(sessionId);
+            const rec = verified
+              ? getSubjectBindings().get(sessionKey(verified.workspaceId, verified.sessionId))
+              : findSessionRecordBySessionId(getSubjectBindings(), sessionId);
+            if (rec) {
+              rec.completedTurns = Math.max(rec.completedTurns + 1, countCompletedTurns(rec, sessionId));
+              persistSessionRecord(rec);
+            }
           }
           observeSessionHostArtifacts(sessionId);
           changed();
@@ -783,8 +1109,8 @@ export function createLiveEnterpriseBindings(
           properties: {
             action: {
               type: 'string',
-              enum: ['summary', 'portfolio', 'traverse', 'evidence', 'capabilities', 'feedback'],
-              description: '默认 summary：返回当前绑定目标或全局全景摘要；portfolio=全局只读全景；traverse=图谱遍历；evidence=字段溯源；capabilities=4态能力报告；feedback=提交偏好或纠偏反馈'
+              enum: ['summary', 'portfolio', 'traverse', 'evidence', 'capabilities', 'feedback', 'propose_feedback'],
+              description: '默认 summary：返回当前绑定目标或全局全景摘要；portfolio=全局只读全景；traverse=图谱遍历；evidence=字段溯源；capabilities=4态能力报告；feedback/propose_feedback=生成待人工确认的偏好或纠偏提案（不直接落库）'
             },
             requirementId: { type: 'string', description: '兼容参数：指定需求 ID（等同于 targetId）' },
             targetId: { type: 'string', description: '可选：目标实体 ID（需求、任务、独立待办、代码提交或构建记录）；省略时使用当前会话绑定主目标' },
@@ -854,21 +1180,31 @@ export function createLiveEnterpriseBindings(
             const res = enterprise.evidence(tid, field);
             return JSON.stringify(res.ok ? { ok: true, evidence: res.value } : { ok: false, error: res.error });
           }
-          if (action === 'feedback') {
+          if (action === 'feedback' || action === 'propose_feedback') {
             const summary = typeof rec.feedbackSummary === 'string' ? rec.feedbackSummary.trim() : '';
             if (!summary) return JSON.stringify({ ok: false, error: 'feedbackSummary is required for action="feedback"' });
             const tid = resolvePrimaryTargetId();
             const rawRule = rec.perceptionRule && typeof rec.perceptionRule === 'object' ? (rec.perceptionRule as Record<string, unknown>) : undefined;
-            const res = enterprise.submitFeedback({
-              summary,
-              ...(typeof rec.feedbackCategory === 'string' ? { category: rec.feedbackCategory as any } : {}),
-              ...(tid ? { targetId: tid } : {}),
-              ...(typeof rec.groupKey === 'string' && rec.groupKey.trim() ? { groupKey: rec.groupKey.trim() } : {}),
-              ...(rawRule && typeof rawRule.kind === 'string' && typeof rawRule.target === 'string'
-                ? { perceptionRule: { kind: rawRule.kind as any, target: rawRule.target, ...(typeof rawRule.value === 'string' ? { value: rawRule.value } : {}) } }
-                : {})
+            const proposal = await createFeedbackProposal(
+              {
+                summary,
+                ...(typeof rec.feedbackCategory === 'string' ? { category: rec.feedbackCategory as any } : {}),
+                ...(tid ? { targetId: tid } : {}),
+                ...(typeof rec.groupKey === 'string' && rec.groupKey.trim() ? { groupKey: rec.groupKey.trim() } : {}),
+                ...(rawRule && typeof rawRule.kind === 'string' && typeof rawRule.target === 'string'
+                  ? { perceptionRule: { kind: rawRule.kind as any, target: rawRule.target, ...(typeof rawRule.value === 'string' ? { value: rawRule.value } : {}) } }
+                  : {})
+              },
+              sessionId
+            );
+            return JSON.stringify({
+              ok: true,
+              pendingHumanConfirmation: true,
+              proposalId: proposal.proposalId,
+              summary: proposal.summary,
+              expiresAt: proposal.expiresAt,
+              proposal
             });
-            return JSON.stringify(res.ok ? { ok: true, ...res.value } : { ok: false, error: res.error });
           }
 
           const snapshot = currentSnapshot();
@@ -932,7 +1268,14 @@ export function createLiveEnterpriseBindings(
           ['attach', 'focus', 'clear', 'detach'].includes(action) ? { action: action as BindingAction, target } : undefined;
       if (!operation || tickets.size >= 128) return undefined;
       const page = buildPageForSession(verified, operation.action === 'discard' ? undefined : operation.target);
-      if (!page || page.additionLimit || page.revision !== body.revision || page.generation !== body.generation || page.version !== body.version) return undefined;
+      const isRemovalOp = operation.action === 'detach' || operation.action === 'clear' || operation.action === 'discard';
+      const existingRec = getSubjectBindings().get(sessionKey(verified.workspaceId, verified.sessionId));
+      const alreadyLinked = operation.action === 'focus' && Boolean(existingRec?.links.some(l => sameBusinessTarget(l, operation.target)));
+      const blockedByLimit = !isRemovalOp && !alreadyLinked && Boolean(page?.additionLimit);
+      if (!page || blockedByLimit || page.revision !== body.revision || page.generation !== body.generation || page.version !== body.version) return undefined;
+      if (isAntiRebindBlocked(existingRec, verified.sessionId, operation.action, operation.action === 'discard' ? undefined : operation.target)) {
+        return undefined;
+      }
       const ticket = globalThis.crypto.randomUUID();
       tickets.set(ticket, {
         command: { requestId: ticket, ...operation, revision: page.revision, version: page.version },
@@ -964,6 +1307,7 @@ export function createLiveEnterpriseBindings(
   function reset() {
     tickets.clear();
     pendingAutoBinds.clear();
+    pendingProposals.clear();
     bindingsBySubject.clear();
     for (const [sid, active] of activeTurnBySession) {
       activeTurnBySession.delete(sid);
@@ -991,12 +1335,33 @@ export function createLiveEnterpriseBindings(
     return Object.freeze(targets);
   }
 
-  function quickFocusBind(verified: VerifiedSession, target: BusinessTarget): boolean {
-    if (stopped || !enterprise.isAuthorized()) return false;
-    const receipt = mutateSessionBinding(verified, 'focus', target);
-    if (!receipt) return false;
+  function quickFocusBindWithStatus(
+    verified: VerifiedSession,
+    target: BusinessTarget
+  ): Readonly<{ ok: true } | { ok: false; reason: 'anti-rebind-locked' | 'unavailable' | 'limit-exceeded' | 'target-not-found' }> {
+    if (stopped || !enterprise.isAuthorized()) return Object.freeze({ ok: false as const, reason: 'unavailable' as const });
+    const receipt = mutateSessionBindingWithStatus(verified, 'focus', target);
+    if (!receipt.ok) return receipt;
     changed();
-    return true;
+    return Object.freeze({ ok: true as const });
+  }
+
+  function quickFocusBind(verified: VerifiedSession, target: BusinessTarget): boolean {
+    return quickFocusBindWithStatus(verified, target).ok;
+  }
+
+  function isAutoBindBlockedByDetachment(workspaceId: string, sessionId: string, target: BusinessTarget): boolean {
+    const map = getSubjectBindings();
+    const rec = map.get(sessionKey(workspaceId, sessionId)) ?? findSessionRecordBySessionId(map, sessionId);
+    if (!rec) return false;
+    if (countCompletedTurns(rec, sessionId) >= 1) return true;
+    if (rec.detachedAt && (rec.antiRebindUntilEpoch == null || Date.now() < rec.antiRebindUntilEpoch)) {
+      const targetKey = targetKeyOf(target);
+      if (!rec.detachedTargetKeys?.length || rec.detachedTargetKeys.includes(targetKey)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function applyPendingBind(verified: VerifiedSession, pending: PendingBindEntry): boolean {
@@ -1027,6 +1392,9 @@ export function createLiveEnterpriseBindings(
     if (!workspaceId) return false;
     const pending = pendingAutoBinds.get(workspaceId);
     if (!pending) return false;
+    if (isAutoBindBlockedByDetachment(workspaceId, sessionId, pending.target)) {
+      return false;
+    }
     // Do NOT skip reused draft sessions when an explicit pending launch target is present!
     const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
     if (!verified) return false;
@@ -1040,17 +1408,30 @@ export function createLiveEnterpriseBindings(
     for (const [k, v] of pendingAutoBinds) if (v.until <= now) pendingAutoBinds.delete(k);
     const pending = pendingAutoBinds.get(workspaceId);
     if (!pending) return false;
+    if (isAutoBindBlockedByDetachment(workspaceId, sessionId, pending.target)) {
+      return false;
+    }
     const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
     if (!verified) return false;
     pendingAutoBinds.delete(workspaceId);
     return applyPendingBind(verified, pending);
   }
 
-  async function directQuickBind(workspaceId: string, sessionId: string, target: BusinessTarget): Promise<boolean> {
-    if (!validId(workspaceId) || !validId(sessionId) || !isTarget(target)) return false;
+  async function directQuickBindWithStatus(
+    workspaceId: string,
+    sessionId: string,
+    target: BusinessTarget
+  ): Promise<Readonly<{ ok: true } | { ok: false; reason: 'anti-rebind-locked' | 'unavailable' | 'limit-exceeded' | 'target-not-found' }>> {
+    if (!validId(workspaceId) || !validId(sessionId) || !isTarget(target)) {
+      return Object.freeze({ ok: false as const, reason: 'unavailable' as const });
+    }
     const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
-    if (!verified) return false;
-    return quickFocusBind(verified, target);
+    if (!verified) return Object.freeze({ ok: false as const, reason: 'unavailable' as const });
+    return quickFocusBindWithStatus(verified, target);
+  }
+
+  async function directQuickBind(workspaceId: string, sessionId: string, target: BusinessTarget): Promise<boolean> {
+    return (await directQuickBindWithStatus(workspaceId, sessionId, target)).ok;
   }
 
   function extractSessionSearchText(sessionId: string) {
@@ -1170,8 +1551,15 @@ export function createLiveEnterpriseBindings(
         ...(snapshot.hostArtifacts ?? []).filter(a => !reqArts.some(r => r.id === a.id) && (a.targetId === primary.id || a.sessionId === sessionId))
       ];
       const built = buildBoundContextForSession(sessionId);
+      const rec = getSubjectBindings().get(sessionKey(verified.workspaceId, verified.sessionId));
+      const completedTurns = countCompletedTurns(rec, sessionId);
+      const branchDrift = computeBranchDrift(rec, sessionId);
       return Object.freeze({
         bound: true as const, workspaceId: verified.workspaceId, sessionId: verified.sessionId,
+        completedTurns,
+        antiRebindLocked: completedTurns >= 1,
+        ...(rec?.boundGitBranch ? { boundGitBranch: rec.boundGitBranch } : {}),
+        ...(branchDrift ? { branchDrift } : {}),
         primary: { kind: primary.kind, id: primary.id, requirementId: primary.requirementId, title: primary.title },
         links: page.links.map(l => ({ kind: l.kind, id: l.id, requirementId: l.requirementId, title: l.title, primary: l.primary })),
         requirement: req ? { id: req.id, title: req.title, lifecycle: req.lifecycle, currentPlan: req.currentPlan, originalPlan: req.originalPlan, rescheduleCount: req.changes.length, changes: req.changes.slice(-3) } : null,
@@ -1388,7 +1776,16 @@ export function createLiveEnterpriseBindings(
         ...(queried.result.viewerPersonId ? { viewerPersonId: queried.result.viewerPersonId } : {}),
         ...(input.locale ? { locale: input.locale } : {})
       });
-      llmAnswer = await tryInvokeAskMapLlm(ctx, payload.systemPrompt, payload.userPrompt, payload.maxOutputTokens);
+      const streamed = await streamLlmCompletion(ctx, {
+        systemPrompt: payload.systemPrompt,
+        userPrompt: payload.userPrompt,
+        maxTokens: Math.max(payload.maxOutputTokens, COPILOT_DEFAULT_MAX_TOKENS),
+        timeoutMs: COPILOT_STREAM_TIMEOUT_MS,
+        purpose: 'worknerve-ask-map'
+      });
+      if (streamed.ok && streamed.text.length >= 4) {
+        llmAnswer = truncateContextText(streamed.text, 2400);
+      }
     }
 
     const answer = llmAnswer ?? deterministic.answer;
@@ -1404,47 +1801,8 @@ export function createLiveEnterpriseBindings(
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(data));
     };
-    const admitOwner = (req: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> => {
-      try {
-        const a = ctx.connection.admit(req);
-        if ('rejection' in a || !a.peer) return { ok: false, status: typeof a.rejection === 'number' ? a.rejection : 403 };
-        return a.peer.principal?.kind === 'owner' ? { ok: true } : { ok: false, status: 403 };
-      } catch { return { ok: false, status: 401 }; }
-    };
-    const readBody = async (req: any): Promise<ObjectBody> => {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.byteLength;
-        if (total > 64 * 1024) return {};
-        chunks.push(buf);
-      }
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as ObjectBody) : {};
-      } catch { return {}; }
-    };
-    const sameOriginLocal = (req: any): boolean => {
-      const hasCsrfHeader =
-        req.headers?.['x-worknerve-owner-action'] === '1' ||
-        req.headers?.['x-worknerve-control'] === '1';
-      if (!hasCsrfHeader) return false;
-      const secFetch = req.headers?.['sec-fetch-site'];
-      const origin = req.headers?.origin;
-      const host = req.headers?.host;
-      if (typeof origin === 'string' && origin.length > 0) {
-        if (typeof host === 'string' && host.length > 0 && (origin === 'http://' + host || origin === 'https://' + host)) {
-          if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
-          return true;
-        }
-        if (typeof secFetch === 'string' && secFetch === 'cross-site') return false;
-        if (origin === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(origin)) return true;
-        return false;
-      }
-      if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
-      return true;
-    };
+    const admitOwner = (req: any) => admitOwnerHttp(ctx, req);
+    const readBody = async (req: any): Promise<ObjectBody> => (await readJsonBoundedSafe(req, 64 * 1024)) ?? {};
 
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
@@ -1456,25 +1814,49 @@ export function createLiveEnterpriseBindings(
         const url = new URL(req.url ?? '/', 'http://127.0.0.1');
         if (req.method === 'GET') {
           const sid = url.searchParams.get('sessionId') ?? '';
+          const wsId = url.searchParams.get('workspaceId') ?? undefined;
           const rows = enterprise.listSessionBindings();
           const filtered = sid ? rows.filter(r => r.sessionId === sid) : rows;
-          return sendJson(res, { status: 'ok', bindings: filtered });
+          const rec = sid ? findSessionRecordBySessionId(getSubjectBindings(), sid, wsId) : undefined;
+          const branchDrift = sid ? computeBranchDrift(rec, sid) : undefined;
+          const completedTurns = sid ? countCompletedTurns(rec, sid) : undefined;
+          return sendJson(res, {
+            status: 'ok',
+            bindings: filtered,
+            ...(completedTurns !== undefined ? { completedTurns, antiRebindLocked: completedTurns >= 1 } : {}),
+            ...(branchDrift ? { branchDrift } : {})
+          });
         }
-        if (!sameOriginLocal(req)) return sendJson(res, { ok: false, reason: 'forbidden' }, 403);
+        if (!sameOriginOrLocalOwner(req)) return sendJson(res, { ok: false, reason: 'forbidden' }, 403);
         if (req.method === 'DELETE') {
           const body = await readBody(req);
           const sid = url.searchParams.get('sessionId') || (typeof body.sessionId === 'string' ? body.sessionId : '');
-          if (!validId(sid)) return sendJson(res, { ok: false }, 400);
-          const del = enterprise.deleteSessionBinding(sid);
-          bindingsBySubject.delete(enterprise.getSubject());
-          changed();
-          return sendJson(res, { ok: del.ok, deleted: del.deleted });
+          const wsId = url.searchParams.get('workspaceId') || (typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+          if (!validId(sid)) return sendJson(res, { ok: false, reason: 'invalid-session-id' }, 400);
+          const target = body.target !== undefined && isTarget(body.target) ? body.target : undefined;
+          const outcome = detachSession(wsId && validId(wsId) ? wsId : undefined, sid, target);
+          return sendJson(res, outcome, 200);
         }
         if (req.method === 'POST') {
           const body = await readBody(req);
-          if (!validId(body.sessionId) || !validId(body.workspaceId) || !isTarget(body.target)) return sendJson(res, { ok: false }, 400);
-          const ok = await directQuickBind(body.workspaceId, body.sessionId, body.target);
-          return sendJson(res, { ok }, ok ? 200 : 400);
+          const action = typeof body.action === 'string' ? body.action : undefined;
+          if (action === 'detach' || action === 'discard') {
+            const sid = typeof body.sessionId === 'string' ? body.sessionId : '';
+            const wsId = typeof body.workspaceId === 'string' ? body.workspaceId : undefined;
+            if (!validId(sid)) return sendJson(res, { ok: false, reason: 'invalid-session-id' }, 400);
+            const target = body.target !== undefined && isTarget(body.target) ? body.target : undefined;
+            const outcome = detachSession(wsId && validId(wsId) ? wsId : undefined, sid, target);
+            return sendJson(res, outcome, 200);
+          }
+          if (!validId(body.sessionId) || !validId(body.workspaceId) || !isTarget(body.target)) {
+            return sendJson(res, { ok: false, reason: 'invalid-request' }, 400);
+          }
+          const outcome = await directQuickBindWithStatus(body.workspaceId, body.sessionId, body.target);
+          if (!outcome.ok) {
+            const status = outcome.reason === 'anti-rebind-locked' ? 409 : 400;
+            return sendJson(res, { ok: false, reason: outcome.reason }, status);
+          }
+          return sendJson(res, { ok: true }, 200);
         }
         return sendJson(res, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
       }
@@ -1499,6 +1881,12 @@ export function createLiveEnterpriseBindings(
     }));
   }
 
+  function getBoundTargetIdForSession(sessionId: string): string | undefined {
+    const rec = findSessionRecordBySessionId(getSubjectBindings(), sessionId);
+    const primary = rec?.links.find(l => l.primary) ?? rec?.links[0];
+    return primary?.id;
+  }
+
   return {
     handle,
     reset,
@@ -1513,6 +1901,13 @@ export function createLiveEnterpriseBindings(
     registerPendingBind,
     claimPendingBind,
     directQuickBind,
-    ensureObservationWorkspace
+    directQuickBindWithStatus,
+    detachSession,
+    tryAutoBindSession,
+    ensureObservationWorkspace,
+    listPendingProposals,
+    confirmProposal,
+    dismissProposal,
+    getBoundTargetIdForSession
   };
 }
