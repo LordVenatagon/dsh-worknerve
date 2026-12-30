@@ -290,6 +290,32 @@ export const WORKNERVE_V2_TOKENS_CSS = `
 .wn-reading-line[aria-current="step"] i { background: var(--wn-tone); box-shadow: 0 0 0 2px var(--wn-bg-page), 0 0 0 4px var(--wn-tone); }
 .wn-vleaf-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px 0; margin-top: 12px; border-top: 1px solid var(--wn-border-hairline); font-size: 11.5px; color: var(--wn-text-muted); }
 
+.wn-map-dock-wrap { position: absolute; left: 16px; bottom: 16px; z-index: 25; display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); pointer-events: none; transition: bottom 180ms var(--wn-ease-spring); }
+.wn-map-dock {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 2px; height: 34px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 999px; background: var(--wn-capsule-bg); backdrop-filter: var(--wn-capsule-blur); -webkit-backdrop-filter: var(--wn-capsule-blur);
+  border: 1px solid var(--wn-capsule-border); box-shadow: var(--wn-capsule-rim), var(--wn-capsule-highlight), var(--wn-capsule-shadow);
+  color: var(--wn-text-secondary); font-size: 12px;
+}
+.wn-map-dock button {
+  height: 24px; min-width: 24px; padding: 0 7px; border: none; border-radius: 999px; background: transparent; color: var(--wn-text-secondary);
+  font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  transition: background var(--wn-transition-fast), color var(--wn-transition-fast);
+}
+.wn-map-dock button:hover, .wn-map-dock button:focus-visible, .wn-map-dock button[aria-expanded="true"] { background: var(--wn-bg-subtle); color: var(--wn-text-primary); outline: none; }
+.wn-map-dock-sep { width: 1px; height: 14px; background: var(--wn-border-strong); margin: 0 3px; flex: none; }
+.wn-map-zoom-val { min-width: 38px; text-align: center; font-size: 11.5px; font-weight: 600; color: var(--wn-text-primary); font-variant-numeric: tabular-nums; user-select: none; }
+.wn-unsched-popover {
+  pointer-events: auto; position: absolute; left: 0; bottom: calc(100% + 8px); width: 292px; max-width: min(320px, calc(100cqi - 32px));
+  max-height: 260px; overflow-y: auto; box-sizing: border-box; padding: 6px; border-radius: 12px; z-index: 35;
+  background: var(--wn-bg-page); border: 1px solid var(--wn-border-strong); box-shadow: var(--wn-shadow-float); display: flex; flex-direction: column; gap: 2px;
+}
+.wn-unsched-row {
+  width: 100%; border: none; border-radius: 8px; padding: 7px 9px; background: transparent; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 3px; color: var(--wn-text-primary); transition: background var(--wn-transition-fast);
+}
+.wn-unsched-row:hover, .wn-unsched-row:focus-visible { background: var(--wn-bg-hover); outline: none; }
+@container wn-workbench (max-width: 1140px) { .wn-map-dock-wrap { bottom: var(--wn-dock-bottom, 64px); left: 12px; } }
 @container wn-workbench (max-width: 900px) { .wn-head { gap: 6px; padding: 0 12px; } }
 @container wn-workbench (max-width: 780px) {
   .wn-vleaf { flex-direction: column; }

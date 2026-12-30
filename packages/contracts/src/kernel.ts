@@ -406,7 +406,7 @@ export type DiagnosticEvent = Readonly<{
 }>;
 
 /** Frozen versioned ViewSpecV2 shared between Layer 3 Agent tools & Layer 4 Hybrid Canvas UI. */
-export type ViewGroupBy = 'space' | 'risk' | 'owner' | 'release-train';
+export type ViewGroupBy = 'flat' | 'space' | 'risk' | 'owner' | 'release-train';
 export type ViewZoomPreset = 'day' | 'week' | 'month' | 'quarter';
 
 export type ViewSpecV2 = Readonly<{

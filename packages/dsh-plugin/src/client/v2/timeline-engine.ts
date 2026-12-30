@@ -5,48 +5,41 @@ import type { CalendarDayFacet, CivilDate, ProjectedEntity, ProjectedPainAlert, 
 export const MS_PER_DAY = 86_400_000, TIMELINE_HEADER_HEIGHT = 56, GROUP_ROW_HEIGHT = 32;
 export const ENTITY_ROW_HEIGHT = 92, MIN_PX_PER_DAY = 3, MAX_PX_PER_DAY = 220;
 const HEADER_CORNER_W = 136, BAR_H = 28, MAX_MEASURE_CACHE = 2000;
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
-const FONT_FAM = "'Segoe UI','Microsoft YaHei UI','PingFang SC',-apple-system,sans-serif";
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const, FONT_FAM = "'Segoe UI','Microsoft YaHei UI','PingFang SC',-apple-system,sans-serif";
 const STATUS_LABELS: Readonly<Record<string, string>> = {
-  developing: '开发中', testing: '测试中', 'in-progress': '进行中', in_progress: '进行中', verifying: '验收中',
-  reviewing: '评审中', implementing: '实施中', active: '进行中', released: '已完成', done: '已完成', closed: '已完成',
-  completed: '已完成', verified: '已完成', success: '已完成', passed: '已完成', finished: '已完成', merged: '已合入',
-  'code-merged': '已合入', code_merged: '已合入', failed: '构建失败', failure: '构建失败', blocked: '已阻塞',
-  running: '运行中', ready: '待验收', upcoming: '下一步', next: '下一步', queued: '排队中',
-  planned: '待处理', backlog: '待处理', open: '待处理', todo: '待处理', unknown: '未知'
+  developing: '开发中', testing: '测试中', 'in-progress': '进行中', in_progress: '进行中', verifying: '验收中', reviewing: '评审中', implementing: '实施中', active: '进行中',
+  released: '已完成', done: '已完成', closed: '已完成', completed: '已完成', verified: '已完成', success: '已完成', passed: '已完成', finished: '已完成', merged: '已合入',
+  'code-merged': '已合入', code_merged: '已合入', failed: '构建失败', failure: '构建失败', blocked: '已阻塞', running: '运行中', ready: '待验收', upcoming: '下一步', next: '下一步',
+  queued: '排队中', planned: '待处理', backlog: '待处理', open: '待处理', todo: '待处理', unknown: '未知'
 };
-export type TimelineRowKind = 'group' | 'entity';
-export type TimelineAttentionTier = 'peak' | 'near' | 'periphery';
+export type TimelineRowKind = 'group' | 'entity'; export type TimelineAttentionTier = 'peak' | 'near' | 'periphery'; export type TimelineUrgencyTone = 'overdue' | 'today' | 'soon' | 'normal';
 export type TimelineLayoutRow = Readonly<{
   rowIndex: number; id: string; kind: TimelineRowKind; label: string; height: number; topY: number;
   groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number; isUnscheduledGroup?: boolean;
   attentionTier?: TimelineAttentionTier; attentionWeight?: number; attentionReason?: string; popOut?: boolean; isSelfParticipant?: boolean;
+  urgencyLabel?: string; urgencyTone?: TimelineUrgencyTone; relationCount?: number; primaryPainText?: string;
 }>;
-export type TimelineLayoutModel = Readonly<{ rows: readonly TimelineLayoutRow[]; prefixY: Float64Array; totalHeight: number; totalEntities: number; visibleEntities: number; hiddenByFilterCount: number }>;
+export type TimelineLayoutModel = Readonly<{ rows: readonly TimelineLayoutRow[]; prefixY: Float64Array; totalHeight: number; totalEntities: number; visibleEntities: number; hiddenByFilterCount: number; unscheduledEntities: readonly ProjectedEntity[] }>;
 export type TimelineCamera = Readonly<{ centerDateMs: number; pxPerDay: number; scrollY: number; viewportWidth: number; viewportHeight: number; bottomSafePadding: number }>;
 export type TimelineHitResult = Readonly<{ row: TimelineLayoutRow | null; entity: ProjectedEntity | null; hitKind?: 'bar' | 'offscreen-cue'; targetDateMs?: number }>;
 export type TimelineCanvasRenderer = Readonly<{
   render: (layout: TimelineLayoutModel, snapshot: ProjectedWorkspaceSnapshot, viewSpec: ViewSpecV2, camera: TimelineCamera, themeMode: 'dark' | 'light', selectedId: string | null, hoveredId: string | null) => void;
   destroy: () => void;
 }>;
-type BarState = 'past' | 'active' | 'next' | 'future';
-type BarStyle = Readonly<{ fill: string; stroke: string; ink: string; topHighlight?: string }>;
+type BarState = 'past' | 'active' | 'next' | 'future'; type BarStyle = Readonly<{ fill: string; stroke: string; ink: string; topHighlight?: string }>;
 type BarSpanKind = 'duration' | 'milestone' | 'start-only' | 'unbounded' | 'tbd' | 'release-train';
 type BarSpan = Readonly<{ x1: number; x2: number; kind: BarSpanKind; days: number | null; anchorX?: number; targetDateMs?: number }>;
-const PAST_SET = new Set(['released', 'done', 'closed', 'completed', 'finished', 'verified', 'archived', 'passed', 'success', '已完成', '已发布', '已关闭']);
-const ACTIVE_SET = new Set(['developing', 'testing', 'in-progress', 'in_progress', 'active', 'verifying', 'implementing', 'reviewing', '进行中', '开发中', '测试中']);
-const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']);
-const FAIL_SET = new Set(['failed', 'failure', 'error', 'blocked', 'rejected', '构建失败', '已阻塞', '未通过']);
+const PAST_SET = new Set(['released', 'done', 'closed', 'completed', 'finished', 'verified', 'archived', 'passed', 'success', '已完成', '已发布', '已关闭']), ACTIVE_SET = new Set(['developing', 'testing', 'in-progress', 'in_progress', 'active', 'verifying', 'implementing', 'reviewing', '进行中', '开发中', '测试中']);
+const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']), FAIL_SET = new Set(['failed', 'failure', 'error', 'blocked', 'rejected', '构建失败', '已阻塞', '未通过']);
 
 export function parseCivilDateMs(date: CivilDate | null | undefined): number | null {
   if (!date) return null;
   const [ys, ms, ds] = date.split('-'), y = Number(ys), m = Number(ms), d = Number(ds);
   return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d) ? Date.UTC(y, m - 1, d) : null;
 }
-const scratchDate = new Date(0);
+const scratchDate = new Date(0), tzFmtCache = new Map<string, Intl.DateTimeFormat>();
 const formatScratchCivil = (): CivilDate => `${scratchDate.getUTCFullYear()}-${String(scratchDate.getUTCMonth() + 1).padStart(2, '0')}-${String(scratchDate.getUTCDate()).padStart(2, '0')}` as CivilDate;
 const formatCivilUtc = (ms: number): CivilDate => { scratchDate.setTime(ms); return formatScratchCivil(); };
-const tzFmtCache = new Map<string, Intl.DateTimeFormat>();
 let lastTodayKey = '', lastTodayVal: { civil: CivilDate; dayMs: number; month: number; dateNum: number } | null = null;
 function resolveTodayCivil(evalTimeMs: number, businessTimeZone?: string): { civil: CivilDate; dayMs: number; month: number; dateNum: number } {
   const tz = businessTimeZone || 'Asia/Shanghai', safeMs = Number.isFinite(evalTimeMs) && evalTimeMs > 0 ? evalTimeMs : Date.now(), key = `${safeMs}|${tz}`;
@@ -55,14 +48,11 @@ function resolveTodayCivil(evalTimeMs: number, businessTimeZone?: string): { civ
   try {
     let fmt = tzFmtCache.get(tz);
     if (!fmt) { fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }); tzFmtCache.set(tz, fmt); }
-    const parts = fmt.formatToParts(new Date(safeMs));
-    const y = parts.find((p) => p.type === 'year')?.value, m = parts.find((p) => p.type === 'month')?.value, d = parts.find((p) => p.type === 'day')?.value;
+    const parts = fmt.formatToParts(new Date(safeMs)), y = parts.find((p) => p.type === 'year')?.value, m = parts.find((p) => p.type === 'month')?.value, d = parts.find((p) => p.type === 'day')?.value;
     if (y && m && d) civil = `${y}-${m}-${d}` as CivilDate;
   } catch { /* fallback to UTC */ }
   const resolved = civil ?? formatCivilUtc(safeMs), dayMs = parseCivilDateMs(resolved) ?? Math.floor(safeMs / MS_PER_DAY) * MS_PER_DAY;
-  lastTodayKey = key;
-  lastTodayVal = { civil: resolved, dayMs, month: Number(resolved.slice(5, 7)), dateNum: Number(resolved.slice(8, 10)) };
-  return lastTodayVal;
+  lastTodayKey = key; return (lastTodayVal = { civil: resolved, dayMs, month: Number(resolved.slice(5, 7)), dateNum: Number(resolved.slice(8, 10)) });
 }
 const claimDayMs = (observedMs: number, tz: string): number | null => (Number.isFinite(observedMs) && observedMs > 0 ? resolveTodayCivil(observedMs, tz).dayMs : null);
 export const resolveTimelineLod = (pxPerDay: number): ViewZoomPreset => (pxPerDay >= 32 ? 'day' : pxPerDay >= 11 ? 'week' : pxPerDay >= 4.5 ? 'month' : 'quarter');
@@ -103,63 +93,80 @@ function scoreAttention(entity: ProjectedEntity, todayDayMs: number, focusId: st
   const reason = pinned ? '手动聚焦' : hasPain ? '风险阻断' : isOverdue ? '已超期' : dueSoon ? '交付临近' : entity.advancedByCodeOrCi ? '进展已更新' : hasRev ? '近期改期' : undefined;
   return { score, hasPain, reason };
 }
+const PAIN_LABELS: Readonly<Record<string, string>> = { 'freeze-clash': '排期命中封网窗口', 'semantic-divergence': '门户与事实偏离', 'source-expired': '数据源待续登', 'schema-drift': '源结构有变化', 'space-drift': '空间边界偏离', overdue: '交付已超期' };
+function computeUrgency(entity: ProjectedEntity, todayDayMs: number): { urgencyLabel?: string; urgencyTone?: TimelineUrgencyTone } {
+  const planMs = parseCivilDateMs(entity.currentPlanDate);
+  if (planMs === null || !entity.currentPlanDate) return {};
+  const st = (entity.displayStatus || entity.portalStatus || '').trim().toLowerCase();
+  if (!PAST_SET.has(st) && planMs < todayDayMs) return { urgencyLabel: `已超期 ${Math.max(1, Math.round((todayDayMs - planMs) / MS_PER_DAY))} 天`, urgencyTone: 'overdue' };
+  if (planMs === todayDayMs) return { urgencyLabel: '今天交付', urgencyTone: 'today' };
+  if (planMs === todayDayMs + MS_PER_DAY) return { urgencyLabel: '明天交付', urgencyTone: 'soon' };
+  return { urgencyLabel: `计划 ${entity.currentPlanDate.slice(5).replace('-', '/')}`, urgencyTone: 'normal' };
+}
+function summarizePrimaryPain(entity: ProjectedEntity, activePains: ReadonlyMap<string, ProjectedPainAlert>): string | undefined {
+  let primary: ProjectedPainAlert | undefined;
+  for (const pid of entity.painIds) { const p = activePains.get(pid); if (p && (!primary || (primary.severity !== 'danger' && p.severity === 'danger'))) primary = p; }
+  if (!primary) return undefined;
+  if (primary.kind === 'ci-failure') { const sig = `${primary.painId} ${primary.summary}`; return /prod/i.test(sig) ? '生产发布失败' : /uat/i.test(sig) ? '预发环境发布失败' : /sit/i.test(sig) ? '测试环境发布失败' : '构建发布失败'; }
+  if (PAIN_LABELS[primary.kind]) return PAIN_LABELS[primary.kind];
+  const clean = primary.summary.replace(/\s*\([^)]*\)/g, '').trim();
+  return clean.length > 18 ? `${clean.slice(0, 17)}…` : clean;
+}
 export function buildTimelineLayout(
   snapshot: ProjectedWorkspaceSnapshot, viewSpec: ViewSpecV2, collapsedGroups: Readonly<Record<string, boolean>>, activeLod?: ViewZoomPreset
 ): TimelineLayoutModel {
   const modeSet = viewSpec.filterWorkModes?.length ? new Set(viewSpec.filterWorkModes) : null, epistemicSet = viewSpec.filterEpistemic?.length ? new Set(viewSpec.filterEpistemic) : null;
   const query = viewSpec.searchQuery ?? '', effectiveZoom = activeLod ?? viewSpec.zoomPreset ?? 'day', focusStrength = effectiveZoom === 'month' || effectiveZoom === 'quarter' ? 0 : 1;
-  const todayDayMs = resolveTodayCivil(snapshot.evalTimeMs, snapshot.businessTimeZone).dayMs;
+  const todayDayMs = resolveTodayCivil(snapshot.evalTimeMs, snapshot.businessTimeZone).dayMs, isFlat = viewSpec.groupBy === 'flat';
   const spaceNames = new Map(snapshot.spaces.map((s) => [s.spaceId, s.name])), peopleNames = new Map(snapshot.people.map((p) => [p.personId, p.displayName]));
-  const selfIds = new Set(snapshot.people.filter((p) => p.isSelf).map((p) => p.personId));
-  const activePains = new Map(snapshot.pains.filter((p) => !p.presentationMuted).map((p) => [p.painId, p]));
-  const mutedPains = new Set(snapshot.pains.filter((p) => p.presentationMuted).map((p) => p.painId));
-  const buckets = new Map<string, { id: string; label: string; order: number; entities: ProjectedEntity[] }>(), tbd: ProjectedEntity[] = [];
+  const selfIds = new Set(snapshot.people.filter((p) => p.isSelf).map((p) => p.personId)), activePains = new Map(snapshot.pains.filter((p) => !p.presentationMuted).map((p) => [p.painId, p]));
+  const mutedPains = new Set(snapshot.pains.filter((p) => p.presentationMuted).map((p) => p.painId)), relCounts = new Map<string, number>();
+  for (const r of snapshot.relations) { relCounts.set(r.fromId, (relCounts.get(r.fromId) ?? 0) + 1); if (r.toId !== r.fromId) relCounts.set(r.toId, (relCounts.get(r.toId) ?? 0) + 1); }
+  const buckets = new Map<string, { id: string; label: string; order: number; entities: ProjectedEntity[] }>(), flatEntities: ProjectedEntity[] = [], tbd: ProjectedEntity[] = [];
   let matched = 0;
-
   const isAbnormalFilter = Boolean(epistemicSet && epistemicSet.has('drifted') && epistemicSet.has('blind') && !epistemicSet.has('clean') && !epistemicSet.has('unknown'));
   for (const entity of snapshot.entities) {
     const passesEpistemic = !epistemicSet || epistemicSet.has(entity.epistemicState) || (isAbnormalFilter && entity.painIds.some((id) => activePains.has(id)));
     if ((modeSet && !modeSet.has(entity.workMode)) || !passesEpistemic || (query && !matchesSearch(entity, query, spaceNames, peopleNames))) continue;
     matched++;
     if (entity.scheduleState === 'tbd') { tbd.push(entity); continue; }
+    if (isFlat) { flatEntities.push(entity); continue; }
     const meta = resolveGroupMeta(entity, viewSpec, spaceNames, peopleNames, activePains);
     let b = buckets.get(meta.groupId);
     if (!b) { b = { id: meta.groupId, label: meta.label, order: meta.order, entities: [] }; buckets.set(meta.groupId, b); }
     b.entities.push(entity);
   }
-  const ordered = [...buckets.values()].sort((a, b) => (a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)));
-  if (tbd.length > 0) ordered.push({ id: 'group:tbd', label: `未排期 (${tbd.length})`, order: 99, entities: tbd });
-  let globalPeakId: string | null = null, bestGlobalScore = 0;
-  for (const b of ordered) {
-    if (b.id === 'group:tbd') continue;
-    for (const e of b.entities) { const s = scoreAttention(e, todayDayMs, viewSpec.focusEntityId, mutedPains).score; if (s > bestGlobalScore) { bestGlobalScore = s; globalPeakId = e.id; } }
-  }
-
   const rows: TimelineLayoutRow[] = [];
   let cursorY = 0;
-  for (const bucket of ordered) {
-    const collapsed = Boolean(collapsedGroups[bucket.id]), isTbd = bucket.id === 'group:tbd';
-    rows.push(Object.freeze({ rowIndex: rows.length, id: bucket.id, kind: 'group', label: bucket.label, height: GROUP_ROW_HEIGHT, topY: cursorY, groupId: bucket.id, collapsed, count: bucket.entities.length, isUnscheduledGroup: isTbd }));
-    cursorY += GROUP_ROW_HEIGHT;
-    if (collapsed) continue;
-    const ranked = bucket.entities.map((entity, idx) => ({ entity, idx, ...scoreAttention(entity, todayDayMs, viewSpec.focusEntityId, mutedPains), isSelf: entity.participants.some((p) => selfIds.has(p.personId)) })).sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const pushEntityRows = (entities: readonly ProjectedEntity[], groupId: string | undefined, globalPeakId: string | null, flatMode: boolean) => {
+    const ranked = entities.map((entity, idx) => ({ entity, idx, ...scoreAttention(entity, todayDayMs, viewSpec.focusEntityId, mutedPains), isSelf: entity.participants.some((p) => selfIds.has(p.personId)) })).sort((a, b) => b.score - a.score || a.idx - b.idx);
     for (let slot = 0; slot < ranked.length; slot++) {
-      const item = ranked[slot];
-      if (focusStrength === 0 || isTbd) {
-        rows.push(Object.freeze({ rowIndex: rows.length, id: item.entity.id, kind: 'entity', label: item.entity.title, height: 84, topY: cursorY, groupId: bucket.id, entity: item.entity, attentionTier: 'near' as const, attentionWeight: 1, popOut: isTbd && item.hasPain, isSelfParticipant: item.isSelf }));
-        cursorY += 84; continue;
-      }
-      const canCrown = item.score > 0 && (viewSpec.groupBy === 'risk' ? item.entity.id === globalPeakId : (slot === 0 && (ranked.length >= 2 || item.entity.id === globalPeakId)));
-      const height = canCrown ? 110 : slot <= 1 ? 88 : 68, attentionTier: TimelineAttentionTier = canCrown ? 'peak' : slot <= 1 ? 'near' : 'periphery';
-      const attentionWeight = canCrown ? 1 : slot <= 1 ? 0.89 : Number(Math.max(0.56, Math.exp(-(slot * slot) / (2 * 1.65 * 1.65))).toFixed(3));
-      rows.push(Object.freeze({ rowIndex: rows.length, id: item.entity.id, kind: 'entity', label: item.entity.title, height, topY: cursorY, groupId: bucket.id, entity: item.entity, attentionTier, attentionWeight, attentionReason: canCrown ? item.reason : undefined, popOut: !canCrown && slot >= 2 ? item.hasPain : false, isSelfParticipant: item.isSelf }));
+      const item = ranked[slot], urg = computeUrgency(item.entity, todayDayMs), relCount = relCounts.get(item.entity.id) ?? 0, painText = summarizePrimaryPain(item.entity, activePains);
+      const canCrown = focusStrength > 0 && item.score > 0 && (flatMode ? slot === 0 : (viewSpec.groupBy === 'risk' ? item.entity.id === globalPeakId : (slot === 0 && (ranked.length >= 2 || item.entity.id === globalPeakId))));
+      const isNear = focusStrength === 0 || (!canCrown && (flatMode ? slot <= 2 : slot <= 1));
+      const height = focusStrength === 0 ? 84 : canCrown ? (flatMode ? 108 : 110) : isNear ? (flatMode ? 86 : 88) : (flatMode ? 70 : 68);
+      const attentionTier: TimelineAttentionTier = canCrown ? 'peak' : isNear ? 'near' : 'periphery';
+      const attentionWeight = focusStrength === 0 || canCrown ? 1 : isNear ? 0.89 : Number(Math.max(0.56, Math.exp(-(slot * slot) / (2 * 1.65 * 1.65))).toFixed(3));
+      rows.push(Object.freeze({ rowIndex: rows.length, id: item.entity.id, kind: 'entity', label: item.entity.title, height, topY: cursorY, ...(groupId ? { groupId } : {}), entity: item.entity, attentionTier, attentionWeight, attentionReason: canCrown ? item.reason : undefined, popOut: focusStrength > 0 && !canCrown && !isNear ? item.hasPain : false, isSelfParticipant: item.isSelf, ...urg, relationCount: relCount, ...(painText ? { primaryPainText: painText } : {}) }));
       cursorY += height;
+    }
+  };
+  if (isFlat) pushEntityRows(flatEntities, undefined, null, true);
+  else {
+    const ordered = [...buckets.values()].sort((a, b) => (a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)));
+    let globalPeakId: string | null = null, bestGlobalScore = 0;
+    for (const b of ordered) for (const e of b.entities) { const s = scoreAttention(e, todayDayMs, viewSpec.focusEntityId, mutedPains).score; if (s > bestGlobalScore) { bestGlobalScore = s; globalPeakId = e.id; } }
+    for (const bucket of ordered) {
+      const collapsed = Boolean(collapsedGroups[bucket.id]);
+      rows.push(Object.freeze({ rowIndex: rows.length, id: bucket.id, kind: 'group', label: bucket.label, height: GROUP_ROW_HEIGHT, topY: cursorY, groupId: bucket.id, collapsed, count: bucket.entities.length, isUnscheduledGroup: false }));
+      cursorY += GROUP_ROW_HEIGHT;
+      if (!collapsed) pushEntityRows(bucket.entities, bucket.id, globalPeakId, false);
     }
   }
   const prefixY = new Float64Array(rows.length + 1);
   for (let i = 0; i < rows.length; i++) prefixY[i] = rows[i].topY;
   prefixY[rows.length] = cursorY;
-  return Object.freeze({ rows: Object.freeze(rows), prefixY, totalHeight: cursorY, totalEntities: snapshot.entities.length, visibleEntities: matched, hiddenByFilterCount: snapshot.entities.length - matched });
+  return Object.freeze({ rows: Object.freeze(rows), prefixY, totalHeight: cursorY, totalEntities: snapshot.entities.length, visibleEntities: matched, hiddenByFilterCount: snapshot.entities.length - matched, unscheduledEntities: Object.freeze(tbd) });
 }
 export function findRowAtY(layout: TimelineLayoutModel, contentY: number): TimelineLayoutRow | null {
   const count = layout.rows.length;
@@ -239,23 +246,10 @@ const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
 };
 const snap = (v: number): number => Math.floor(v) + 0.5;
 const line = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, style: string, w = 1): void => { ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
-function tracePill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad); ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad); ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad); ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath();
-}
-function traceChamfer(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  const c = Math.min(8, h / 2, w / 3);
-  ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath();
-}
-function drawDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string, stroke: string): void {
-  ctx.save(); ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath();
-  ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
-}
-function drawFreezeHatch(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ink: string): void {
-  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = ink; ctx.lineWidth = 3.5;
-  for (let dx = -h; dx < w + h; dx += 11) { ctx.beginPath(); ctx.moveTo(x + dx, y + h); ctx.lineTo(x + dx + h, y); ctx.stroke(); }
-  ctx.restore();
-}
+const tracePill = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void => { const rad = Math.min(r, w / 2, h / 2); ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad); ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad); ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad); ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath(); };
+const traceChamfer = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void => { const c = Math.min(8, h / 2, w / 3); ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath(); };
+const drawDiamond = (ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string, stroke: string): void => { ctx.save(); ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); };
+const drawFreezeHatch = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ink: string): void => { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = ink; ctx.lineWidth = 3.5; for (let dx = -h; dx < w + h; dx += 11) { ctx.beginPath(); ctx.moveTo(x + dx, y + h); ctx.lineTo(x + dx + h, y); ctx.stroke(); } ctx.restore(); };
 const resolveDayWash = (facet: CalendarDayFacet | undefined, dow: number, pal: CanvasPalette): string | null =>
   facet?.workStatus === 'statutory-holiday' ? pal.holidayBg : facet?.workStatus === 'makeup-workday' ? pal.makeupBg : (facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6)) ? pal.weekendBg : null;
 const formatMd = (d: CivilDate | null | undefined): string => (d ? d.slice(5).replace('-', '/') : '');
@@ -290,26 +284,20 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
   };
   const buildBarLabel = (entity: ProjectedEntity, state: BarState, span: BarSpan): string => {
     const pfx = state === 'past' ? '✓ ' : '', st = statusTextOf(entity.displayStatus || entity.portalStatus || entity.title);
-    if (span.kind === 'tbd') return `未排期 · ${st}`;
-    if (span.kind === 'duration' && span.days !== null) return `${pfx}${st} · ${span.days}天`;
-    if (span.kind === 'milestone') return `${pfx}${st} · ${formatMd(entity.currentPlanDate ?? entity.originalPlanDate)}`;
-    if (span.kind === 'start-only') return `${pfx}${st} · 起 ${formatMd(entity.startDate)}`;
-    if (span.kind === 'unbounded') return `${pfx}${st} · 持续跟踪`;
-    return `${pfx}${entity.title}`;
+    return span.kind === 'tbd' ? `未排期 · ${st}` : span.kind === 'duration' && span.days !== null ? `${pfx}${st} · ${span.days}天`
+      : span.kind === 'milestone' ? `${pfx}${st} · ${formatMd(entity.currentPlanDate ?? entity.originalPlanDate)}`
+      : span.kind === 'start-only' ? `${pfx}${st} · 起 ${formatMd(entity.startDate)}` : span.kind === 'unbounded' ? `${pfx}${st} · 持续跟踪` : `${pfx}${entity.title}`;
   };
 
   const render: TimelineCanvasRenderer['render'] = (layout, snapshot, viewSpec, camera, themeMode, selectedId, hoveredId) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rawDpr = canvas.ownerDocument?.defaultView?.devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
-    const dpr = Math.max(1, Math.min(3, rawDpr || 1)), cssW = Math.max(1, Math.floor(camera.viewportWidth)), cssH = Math.max(1, Math.floor(camera.viewportHeight));
-    const targetW = Math.round(cssW * dpr), targetH = Math.round(cssH * dpr);
+    const dpr = Math.max(1, Math.min(3, rawDpr || 1)), cssW = Math.max(1, Math.floor(camera.viewportWidth)), cssH = Math.max(1, Math.floor(camera.viewportHeight)), targetW = Math.round(cssW * dpr), targetH = Math.round(cssH * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay);
-    const showDelivery = activeLayers.has('delivery'), showCode = activeLayers.has('code'), showCi = activeLayers.has('ci');
-    const showCalendar = activeLayers.has('calendar'), showPain = activeLayers.has('pain'), showPersonal = activeLayers.has('personal');
-    const bodyBottom = Math.max(TIMELINE_HEADER_HEIGHT, cssH - Math.max(0, camera.bottomSafePadding));
+    const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay), bodyBottom = Math.max(TIMELINE_HEADER_HEIGHT, cssH - Math.max(0, camera.bottomSafePadding));
+    const showDelivery = activeLayers.has('delivery'), showCode = activeLayers.has('code'), showCi = activeLayers.has('ci'), showCalendar = activeLayers.has('calendar'), showPain = activeLayers.has('pain'), showPersonal = activeLayers.has('personal');
     const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`, dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`, subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
     ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, cssW, cssH);
 
@@ -329,6 +317,8 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       if (lod === 'day' || (lod === 'week' && dow === 1) || (lod === 'month' && scratchDate.getUTCDate() === 1)) line(ctx, snap(x), TIMELINE_HEADER_HEIGHT, snap(x), cssH, pal.gridLine);
     }
     const activePains = cached.activePains, highlights = new Set(viewSpec.highlightEntityIds ?? []);
+    const isFlatMap = viewSpec.groupBy === 'flat', rowLine = isFlatMap ? (themeMode === 'dark' ? 'rgba(31, 39, 49, 0.55)' : 'rgba(226, 232, 240, 0.45)') : pal.gridLine;
+    const visibleAnchors = (selectedId || hoveredId) && snapshot.relations.length > 0 ? new Map<string, { x: number; y: number }>() : null;
     const { startIndex, endIndex } = getVisibleRowRange(layout, camera.scrollY, bodyBottom - TIMELINE_HEADER_HEIGHT);
     ctx.save(); ctx.beginPath(); ctx.rect(0, TIMELINE_HEADER_HEIGHT, cssW, Math.max(0, bodyBottom - TIMELINE_HEADER_HEIGHT)); ctx.clip();
     if (todayX >= 0 && todayX <= cssW) line(ctx, snap(todayX), TIMELINE_HEADER_HEIGHT, snap(todayX), bodyBottom, pal.todayLine, 1.25);
@@ -346,10 +336,11 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       if (isTbd) { ctx.fillStyle = pal.tbdRowBg; ctx.fillRect(0, rowY, cssW, row.height); }
       if (row.attentionTier === 'peak') { ctx.fillStyle = pal.peakWash; ctx.fillRect(0, rowY, cssW, row.height); ctx.fillStyle = pal.accent; tracePill(ctx, 4, rowY + 10, 3.5, Math.max(8, row.height - 20), 1.75); ctx.fill(); }
       if (entity.id === selectedId || isHovered) { ctx.fillStyle = entity.id === selectedId ? pal.rowSelected : pal.rowHover; ctx.fillRect(0, rowY, cssW, row.height); }
-      line(ctx, 0, snap(rowY + row.height - 1), cssW, snap(rowY + row.height - 1), pal.gridLine);
+      line(ctx, 0, snap(rowY + row.height - 1), cssW, snap(rowY + row.height - 1), rowLine);
 
       const span = computeBarSpan(entity, camera, todayDayMs), barTop = computeBarTop(row.height), barY = rowY + barTop;
       const barH = Math.min(BAR_H, Math.max(22, row.height - barTop - 3)), barX = span.x1, barW = Math.max(18, span.x2 - span.x1);
+      if (visibleAnchors && !isTbd) visibleAnchors.set(entity.id, { x: span.anchorX ?? (span.x1 + span.x2) / 2, y: barY + barH / 2 });
       const barState = classifyBarState(entity), bStyle = isTbd ? pal.bars.future : pal.bars[barState];
       const baseAlpha = (row.attentionTier === 'periphery' && !row.popOut && !isSelected && !isHovered) ? Math.max(0.62, row.attentionWeight ?? 0.72) : 1;
 
@@ -428,6 +419,25 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = subFont; ctx.fillStyle = isSelected || isHovered ? pal.accent : pal.muted; ctx.fillText(cueLabel, cueX + cueW / 2, barY + barH / 2); ctx.restore();
       }
       ctx.restore();
+    }
+    if (visibleAnchors && visibleAnchors.size > 1) {
+      const arcFocus = (hoveredId && hoveredId !== selectedId ? [hoveredId, selectedId] : [selectedId ?? hoveredId]).find((id) => id && visibleAnchors.has(id) && snapshot.relations.some((r) => (r.fromId === id && visibleAnchors.has(r.toId)) || (r.toId === id && visibleAnchors.has(r.fromId))));
+      if (arcFocus) {
+        const src = visibleAnchors.get(arcFocus)!, seen = new Set<string>();
+        ctx.save(); ctx.strokeStyle = themeMode === 'dark' ? 'rgba(69, 196, 171, 0.48)' : 'rgba(11, 122, 107, 0.42)'; ctx.fillStyle = pal.accent; ctx.lineWidth = 1.5;
+        for (const r of snapshot.relations) {
+          const peerId = r.fromId === arcFocus ? r.toId : r.toId === arcFocus ? r.fromId : null, dst = peerId && peerId !== arcFocus && !seen.has(peerId) ? visibleAnchors.get(peerId) : undefined;
+          if (!peerId || !dst) continue;
+          seen.add(peerId);
+          const dx = dst.x - src.x, dy = dst.y - src.y, bow = Math.min(54, Math.max(24, Math.abs(dy) * 0.25)), dir = src.x > cssW * 0.68 ? -1 : 1;
+          ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(src.x, src.y);
+          if (Math.abs(dx) > 28) ctx.bezierCurveTo(src.x + dx * 0.36, src.y, dst.x - dx * 0.36, dst.y, dst.x, dst.y);
+          else ctx.bezierCurveTo(src.x + dir * bow, src.y + dy * 0.2, dst.x + dir * bow, dst.y - dy * 0.2, dst.x, dst.y);
+          ctx.stroke(); ctx.setLineDash([]);
+          ctx.beginPath(); ctx.arc(src.x, src.y, 3, 0, Math.PI * 2); ctx.moveTo(dst.x + 3, dst.y); ctx.arc(dst.x, dst.y, 3, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
     }
     ctx.restore();
 

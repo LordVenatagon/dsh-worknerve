@@ -378,7 +378,7 @@ test('Layer 3 Atomic Native Tools + Unified /__worknerve/v2/* HTTP & Live Neural
     body: '{}'
   })).json();
   assert.equal(undoRes.ok, true);
-  assert.equal(undoRes.viewSpec.groupBy, 'space');
+  assert.equal(undoRes.viewSpec.groupBy, 'flat');
 
   // 6) Invoke `worknerve_link_session` (fail-closed on unknown entity, succeeds on REQ-501 + A5 promote)
   const badLink = await (await fetch(`${base}/tools/invoke`, {

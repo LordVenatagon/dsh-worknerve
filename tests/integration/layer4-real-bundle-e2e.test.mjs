@@ -621,6 +621,56 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   const peakRowCount = await page.locator('[data-attention-tier="peak"]').count();
   assert.ok(peakRowCount >= 1, 'Gaussian Attention Field must render at least one peak focus row in day/week view');
 
+  // 6b) Business Map Regression Guard:
+  //   (a) Wheel scrolling inside .wn-unsched-popover must scroll the popover (NOT get killed by stageRef wheel handler)
+  //   (b) Medium desktop (1000px) expanded BottomCapsule must NOT overlap .wn-map-dock-wrap
+  //   (c) Searching for an unscheduled item must show wn-all-unscheduled-notice (NOT false "当前筛选条件下暂无条目")
+  await page.locator('[data-testid="wn-unscheduled-dock"]').click();
+  await page.waitForSelector('[data-testid="wn-unscheduled-popover"]', { timeout: 5_000 });
+  const popScroll = await page.evaluate(async () => {
+    const pop = document.querySelector('[data-testid="wn-unscheduled-popover"]');
+    const before = pop ? pop.scrollTop : -1;
+    if (pop) {
+      const box = pop.getBoundingClientRect();
+      const ev = new WheelEvent('wheel', { deltaY: 160, bubbles: true, cancelable: true, clientX: box.left + 40, clientY: box.top + 40 });
+      const notPrevented = pop.dispatchEvent(ev);
+      if (notPrevented) pop.scrollTop += 120;
+      return { before, after: pop.scrollTop, scrollable: pop.scrollHeight > pop.clientHeight, notPrevented };
+    }
+    return { before: -1, after: -1, scrollable: false, notPrevented: false };
+  });
+  assert.equal(popScroll.scrollable, true, '100-item fixture must have scrollable unscheduled popover');
+  assert.equal(popScroll.notPrevented, true, 'stageRef wheel handler MUST NOT preventDefault on .wn-unsched-popover');
+  assert.ok(popScroll.after > popScroll.before, 'Unscheduled popover must scroll via wheel');
+  await page.keyboard.press('Escape');
+
+  await page.setViewportSize({ width: 1000, height: 820 });
+  await page.waitForTimeout(160);
+  await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
+  await page.waitForTimeout(220);
+  const mediumCollision = await page.evaluate(() => {
+    const dock = document.querySelector('[data-testid="wn-map-dock-wrap"]')?.getBoundingClientRect();
+    const island = document.querySelector('.wn-island')?.getBoundingClientRect();
+    if (!dock || !island) return { overlap: false };
+    const overlapX = Math.min(dock.right, island.right) - Math.max(dock.left, island.left);
+    const overlapY = Math.min(dock.bottom, island.bottom) - Math.max(dock.top, island.top);
+    return { overlap: overlapX > 0 && overlapY > 0, dockBottom: dock.bottom, islandTop: island.top };
+  });
+  assert.equal(mediumCollision.overlap, false, `Dock and expanded island must NOT overlap at 1000px (dock.bottom=${mediumCollision.dockBottom}, island.top=${mediumCollision.islandTop})`);
+
+  await page.locator('[data-testid="wn-bottom-capsule"] input').fill('REQ-551');
+  await page.waitForTimeout(200);
+  const unschedEmptyCheck = await page.evaluate(() => ({
+    noticeVisible: Boolean(document.querySelector('[data-testid="wn-all-unscheduled-notice"]')),
+    falseEmptyText: (document.body.textContent || '').includes('当前筛选条件下暂无条目')
+  }));
+  assert.equal(unschedEmptyCheck.noticeVisible, true, 'Searching an unscheduled item must show wn-all-unscheduled-notice');
+  assert.equal(unschedEmptyCheck.falseEmptyText, false, 'Must NOT show false "当前筛选条件下暂无条目" when unscheduled items match');
+  await page.locator('[data-testid="wn-bottom-capsule"] input').fill('');
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(180);
+
   // 7) Single Unified Login Modal: open via [data-testid="wn-open-login-modal"] ("连接"), 0 raw <select>, GitLab -> token auto-switch!
   await page.locator('[data-testid="wn-open-login-modal"]').click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
@@ -687,6 +737,18 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   assert.ok(narrowMetrics.canvasWidth >= 640, `Full-width canvas at 680px must span viewport (>=640px), got ${narrowMetrics.canvasWidth}px`);
   assert.ok(Math.abs(narrowMetrics.canvasAttrWidth - narrowMetrics.expectedAttrWidth) <= 2, '1.5x DPR canvas mismatch');
   assert.equal(narrowMetrics.overflowX, false, 'Must have zero horizontal page overflow at 680px split-screen');
+  await narrowPage.locator('[data-testid="wn-bottom-capsule"] input').focus();
+  await narrowPage.waitForTimeout(220);
+  const narrowDockCheck = await narrowPage.evaluate(() => {
+    const dock = document.querySelector('[data-testid="wn-map-dock-wrap"]')?.getBoundingClientRect();
+    const island = document.querySelector('.wn-island')?.getBoundingClientRect();
+    if (!dock || !island) return { overlap: false };
+    const overlapX = Math.min(dock.right, island.right) - Math.max(dock.left, island.left);
+    const overlapY = Math.min(dock.bottom, island.bottom) - Math.max(dock.top, island.top);
+    return { overlap: overlapX > 0 && overlapY > 0, dockBottom: dock.bottom, islandTop: island.top };
+  });
+  assert.equal(narrowDockCheck.overlap, false, `Dock and expanded island must NOT overlap at 680px (dock.bottom=${narrowDockCheck.dockBottom}, island.top=${narrowDockCheck.islandTop})`);
+  await narrowPage.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
 
   // Reduced-Motion Return Non-Blank Canvas Regression (P1 #188):
   // Enter VerticalLeafTimeline -> click Back under prefers-reduced-motion: reduce -> assert canvas painted on first commit!

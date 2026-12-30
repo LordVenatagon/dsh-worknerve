@@ -8,14 +8,14 @@ import { HierarchyTree } from './HierarchyTree.tsx';
 import { VerticalLeafTimeline } from './VerticalLeafTimeline.tsx';
 import { UnifiedLoginModal, type ConnectedSourceInventoryItem, type PlatformHint, type UnifiedGitOpsAction, type UnifiedGitOpsResult, type UnifiedLoginPrefill, type UnifiedLoginResult, type UnifiedLoginSubmitPayload, type UnifiedOssProbeResult, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult } from './UnifiedLoginModal.tsx';
 import { BottomCapsule } from './BottomCapsule.tsx';
-import { ColdStartDiscoveryCard, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
+import { ColdStartDiscoveryCard, MapWayfindingBar, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
 
 /** Layer 4 Track B: Zen Single-Bar Top Chrome + Full-Width Layered Hybrid Stage + Omni-Island Shell. */
 
 const RESTING_BOTTOM_SAFE_PADDING = 72;
 const ZOOM_PX: Readonly<Record<ViewZoomPreset, number>> = Object.freeze({ day: 48, week: 18, month: 7.5, quarter: 3.6 });
 const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[] = Object.freeze([{ preset: 'day', label: '日' }, { preset: 'week', label: '周' }, { preset: 'month', label: '月' }, { preset: 'quarter', label: '季' }]);
-const GROUP_OPTIONS: readonly CustomSelectOption<ViewGroupBy>[] = Object.freeze([{ value: 'space', label: '按业务空间' }, { value: 'risk', label: '按风险紧迫度' }, { value: 'release-train', label: '按交付批次' }, { value: 'owner', label: '按协作人' }]);
+const GROUP_OPTIONS: readonly CustomSelectOption<ViewGroupBy>[] = Object.freeze([{ value: 'flat', label: '自由地图（默认）' }, { value: 'risk', label: '按风险归类' }, { value: 'release-train', label: '按交付批次' }, { value: 'space', label: '按业务空间' }, { value: 'owner', label: '按协作人' }]);
 const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({ delivery: '交付', code: '代码', ci: '构建', calendar: '日历', pain: '风险预警', personal: '个人' });
 const LEGEND_ITEMS = Object.freeze([
   { label: '已完成', bg: 'var(--wn-bar-past-bg, #e3e9ef)', border: 'var(--wn-bar-past-border, #cfd8e3)' },
@@ -51,9 +51,7 @@ function formatToolTakeaway(query: string, res: Readonly<Record<string, unknown>
     : `未找到与「${query}」直接匹配的事项。`;
   return { text: pains.length > 0 ? `${head}\n风险提醒 ${pains.length} 项：${humanizeSummaryText(String(pains[0]?.summary ?? ''))}` : head, topEntityId };
 }
-function stripSourcePrefix(id: string): string {
-  return id.replace(/^(?:gitlab|jenkins|github|ical|portal):/i, '');
-}
+const stripSourcePrefix = (id: string): string => id.replace(/^(?:gitlab|jenkins|github|ical|portal):/i, '');
 function inferExpiredPrefill(src: SourceWatermark | undefined): UnifiedLoginPrefill | null {
   if (!src) return null;
   const k = `${src.kind} ${src.sourceId}`.toLowerCase();
@@ -86,8 +84,11 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const [liveSearch, setLiveSearch] = useState<string | null>(null), [clearSignal, setClearSignal] = useState(0);
   const [exitingLeaf, setExitingLeaf] = useState<ProjectedEntity | null>(null), [returningToStage, setReturningToStage] = useState(false);
   const [loginPrefill, setLoginPrefill] = useState<UnifiedLoginPrefill | null>(null);
-  const effectiveBottomSafePadding = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 118 : capsuleFocused ? 102 : RESTING_BOTTOM_SAFE_PADDING;
   const [camera, setCamera] = useState<TimelineCamera>(() => ({ centerDateMs: props.initialSnapshot?.evalTimeMs ?? Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'day'], scrollY: 0, viewportWidth: 1200, viewportHeight: 620, bottomSafePadding: RESTING_BOTTOM_SAFE_PADDING }));
+  const capsuleClearancePx = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 116 : capsuleFocused ? 98 : 64;
+  const dockStacked = !state.viewSpec.verticalLeafEntityId && !exitingLeaf && (state.snapshot?.entities.length ?? 0) > 0 && camera.viewportWidth <= 1140;
+  const baseBottomSafePadding = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 118 : capsuleFocused ? 102 : RESTING_BOTTOM_SAFE_PADDING;
+  const effectiveBottomSafePadding = dockStacked ? Math.max(baseBottomSafePadding, capsuleClearancePx + 46) : baseBottomSafePadding;
   const cameraRef = useRef(camera), prevCameraStateRef = useRef(camera);
   if (prevCameraStateRef.current !== camera) { prevCameraStateRef.current = camera; cameraRef.current = camera; }
   const latestRenderInputsRef = useRef<{ layout: ReturnType<typeof buildTimelineLayout> | null; snapshot: ProjectedWorkspaceSnapshot | null; viewSpec: ViewSpecV2; themeMode: 'dark' | 'light'; selectedEntityId: string | null; hoveredEntityId: string | null; activeLeaf: boolean }>({ layout: null, snapshot: null, viewSpec: state.viewSpec, themeMode: 'light', selectedEntityId: null, hoveredEntityId: null, activeLeaf: false });
@@ -227,16 +228,17 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   }, [animator, leafEntity, store]);
   const handleToggleLayer = useCallback((layerId: LayerId) => { const cur = state.viewSpec.activeLayers, next = cur.includes(layerId) ? cur.filter(id => id !== layerId) : [...cur, layerId]; if (next.length > 0) void store.updateViewSpec({ activeLayers: next }); }, [state.viewSpec.activeLayers, store]);
 
+  const syncZoomLod = useCallback((px: number) => { const lod = resolveTimelineLod(px); if (lod !== (store.getState().viewSpec.zoomPreset ?? 'day')) { prevZoomPresetRef.current = lod; void store.updateViewSpec({ zoomPreset: lod }); } }, [store]);
+  const cancelAnimatorAndSync = useCallback(() => { animator.cancel(); if (prevCameraStateRef.current.pxPerDay !== cameraRef.current.pxPerDay) setCamera(cameraRef.current); }, [animator]);
   useEffect(() => {
     const stage = stageRef.current; if (!stage || activeLeaf) return;
     const onWheel = (e: WheelEvent) => {
       if (!layout) return;
-      e.preventDefault(); animator.cancel(); setHoverCardPinned(false); setHoverCard(null); const prev = cameraRef.current;
+      if (e.target instanceof Element && e.target.closest('.wn-unsched-popover, [data-testid="wn-hover-detail-card"], [data-testid="wn-empty-state-cta"]')) return;
+      e.preventDefault(); cancelAnimatorAndSync(); setHoverCardPinned(false); setHoverCard(null); const prev = cameraRef.current;
       if (e.ctrlKey || e.metaKey) {
         const nextCam = zoomCameraAtPointer(prev, e.clientX - stage.getBoundingClientRect().left, e.deltaY < 0 ? 1.15 : 1 / 1.15);
-        scheduleHorizontalPaint(nextCam);
-        const nextLod = resolveTimelineLod(nextCam.pxPerDay);
-        if (nextLod !== (store.getState().viewSpec.zoomPreset ?? 'day')) { prevZoomPresetRef.current = nextLod; void store.updateViewSpec({ zoomPreset: nextLod }); }
+        cancelDragRaf(); cameraRef.current = nextCam; setCamera(nextCam); syncZoomLod(nextCam.pxPerDay);
       } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
         scheduleHorizontalPaint({ ...prev, centerDateMs: prev.centerDateMs + ((Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / prev.pxPerDay) * MS_PER_DAY });
       } else {
@@ -245,15 +247,15 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
       }
     };
     stage.addEventListener('wheel', onWheel, { passive: false }); return () => { stage.removeEventListener('wheel', onWheel); cancelDragRaf(); };
-  }, [activeLeaf, animator, cancelDragRaf, clampScrollY, layout, scheduleHorizontalPaint, store]);
+  }, [activeLeaf, cancelAnimatorAndSync, cancelDragRaf, clampScrollY, layout, scheduleHorizontalPaint, syncZoomLod]);
   useEffect(() => { if (layout) setCamera(() => { const b = cameraRef.current, c = clampScrollY(b.scrollY, layout.totalHeight, b.viewportHeight); return c === b.scrollY ? b : { ...b, scrollY: c }; }); }, [clampScrollY, layout?.totalHeight, camera.viewportHeight]);
 
   const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
-    animator.cancel(); const now = typeof performance !== 'undefined' ? performance.now() : Date.now(), c = cameraRef.current;
+    cancelAnimatorAndSync(); const now = typeof performance !== 'undefined' ? performance.now() : Date.now(), c = cameraRef.current;
     dragRef.current = { x: e.clientX, y: e.clientY, centerDateMs: c.centerDateMs, scrollY: c.scrollY, moved: false, lastX: e.clientX, lastY: e.clientY, lastT: now, vx: 0, vy: 0 };
     setIsDraggingCanvas(true); try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-  }, [animator]);
+  }, [cancelAnimatorAndSync]);
   const handleCanvasPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect(), localX = e.clientX - rect.left, localY = e.clientY - rect.top, drag = dragRef.current;
     if (drag && layout) {
@@ -309,12 +311,20 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   }, [basePath, fetchImpl]);
   const handleLiveSearch = useCallback((q: string) => { const t = q.trim(); setLiveSearch(t || null); }, []);
   const handleClearAllFilters = useCallback(() => { setLiveSearch(null); setClearSignal(n => n + 1); void store.updateViewSpec({ filterWorkModes: [], filterEpistemic: [], searchQuery: '', reason: '清除筛选' }); }, [store]);
-  const handleQueryFacts = useCallback(async (query: string) => {
-    const leafId = activeLeaf?.id;
-    const res = await store.invokeTool('worknerve_query_facts', leafId ? { entityId: leafId, searchQuery: query } : { searchQuery: query });
-    return formatToolTakeaway(query, res);
-  }, [activeLeaf?.id, store]);
+  const handleQueryFacts = useCallback(async (query: string) => formatToolTakeaway(query, await store.invokeTool('worknerve_query_facts', activeLeaf?.id ? { entityId: activeLeaf.id, searchQuery: query } : { searchQuery: query })), [activeLeaf?.id, store]);
   const handleJumpToday = useCallback(() => animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: store.getState().snapshot?.evalTimeMs ?? Date.now() }, 280), [animator, applyCamera, store]);
+  const handleStepZoom = useCallback((factor: number) => {
+    const next = zoomCameraAtPointer(cameraRef.current, cameraRef.current.viewportWidth / 2, factor);
+    animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: next.centerDateMs, pxPerDay: next.pxPerDay }, 200); syncZoomLod(next.pxPerDay);
+  }, [animator, applyCamera, syncZoomLod]);
+  const handleFitOverview = useCallback(() => {
+    const l = latestRenderInputsRef.current.layout, c = cameraRef.current, evalMs = store.getState().snapshot?.evalTimeMs ?? Date.now();
+    let minMs = Infinity, maxMs = -Infinity, pts = 0;
+    for (const r of l?.rows ?? []) if (r.kind === 'entity' && r.entity && r.entity.scheduleState !== 'tbd') for (const d of [r.entity.startDate, r.entity.currentPlanDate, r.entity.originalPlanDate]) { const ms = parseCivilDateMs(d); if (ms !== null) { if (ms < minMs) minMs = ms; if (ms > maxMs) maxMs = ms; pts++; } }
+    if (pts < 2) { minMs = Math.min(minMs, evalMs); maxMs = Math.max(maxMs, evalMs); }
+    const spanDays = Math.max(0, (maxMs - minMs) / MS_PER_DAY), targetPxPerDay = Math.max(3.6, Math.min(48, Math.max(120, c.viewportWidth - 180) / Math.max(5, spanDays + 4)));
+    animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: (minMs + maxMs) / 2, pxPerDay: targetPxPerDay }, 280); syncZoomLod(targetPxPerDay);
+  }, [animator, applyCamera, store, syncZoomLod]);
   const handleApplyViewSpec = useCallback((patch: Partial<ViewSpecV2>) => { if (patch.searchQuery === '') setLiveSearch(null); void store.updateViewSpec(patch); }, [store]);
   const handleUndoView = useCallback(() => { void store.undoViewSpec(); }, [store]);
   const handleLatchSession = useCallback((sid: string, eid: string) => store.latchSession(sid, eid, true), [store]);
@@ -356,6 +366,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             </span>
           ) : (
             <>
+              <span data-testid="wn-map-breadcrumb" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)', whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)', fontWeight: 400 }}>/</span><span>业务地图</span></span>
               <span style={{ fontSize: 12, color: 'var(--wn-text-muted, #94a3b8)', whiteSpace: 'nowrap' }}>{layout ? `共 ${layout.visibleEntities} 项` : '加载中…'}</span>
               {(activePainTotal > 0 || isAbnormalFiltered) && (
                 <button type="button" data-testid="wn-header-pain-toggle" onClick={() => void store.updateViewSpec(isAbnormalFiltered ? { filterEpistemic: [], reason: '恢复全部状态' } : { filterEpistemic: ['drifted', 'blind'], reason: '查看异常' })} style={{ border: 'none', borderRadius: 999, padding: '2px 8px', fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', background: isAbnormalFiltered ? 'var(--wn-pain-warning-bg, #fef3e2)' : 'transparent', color: 'var(--wn-pain-warning, #a14807)' }}>⚠ {activePainTotal} 异常</button>
@@ -387,8 +398,8 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         <OwnerDocumentPortal anchorRef={viewTriggerRef}>
           <div ref={viewPopoverRef} className="wn-pop-in" role="dialog" aria-label="视图设置" data-testid="wn-view-popover" style={{ position: 'fixed', top: viewMenuPos.top, left: viewMenuPos.left, width: 286, boxSizing: 'border-box', zIndex: 9900, padding: 14, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.12))', color: 'var(--wn-text-primary, #111827)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>分组</span>
-              <CustomSelect<ViewGroupBy> testId="wn-groupby-select" ariaLabel="时间轴分组维度" value={state.viewSpec.groupBy} options={GROUP_OPTIONS} onChange={groupBy => void store.updateViewSpec({ groupBy, reason: `切换分组:${groupBy}` })} />
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>排布</span>
+              <CustomSelect<ViewGroupBy> testId="wn-groupby-select" ariaLabel="业务地图排布方式" value={state.viewSpec.groupBy} options={GROUP_OPTIONS} onChange={groupBy => void store.updateViewSpec({ groupBy, reason: `切换排布:${groupBy}` })} />
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>缩放</span>
@@ -423,7 +434,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             bottomSafePadding={effectiveBottomSafePadding} spatialBackDepth={state.spatialBackStack.length} escapeDisabled={state.loginModalOpen || viewMenuOpen} />
         </div>
       ) : (
-        <div ref={stageRef} className={returningToStage ? 'wn-stage wn-stage-return' : 'wn-stage'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #f8fafb)' }}>
+        <div ref={stageRef} className={returningToStage ? 'wn-stage wn-stage-return' : 'wn-stage'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #f8fafb)', ['--wn-dock-bottom' as string]: `${capsuleClearancePx}px` }}>
           <canvas ref={canvasRef} data-testid="wn-timeline-canvas"
             onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerCancel}
             onPointerLeave={() => { if (!hoverCardPinned) scheduleHoverClear(); }} onDoubleClick={handleCanvasDoubleClick}
@@ -432,17 +443,24 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             <HierarchyTree rows={layout.rows} prefixY={layout.prefixY} totalHeight={layout.totalHeight} scrollY={camera.scrollY}
               viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)} bottomSafePadding={effectiveBottomSafePadding}
               topOffset={TIMELINE_HEADER_HEIGHT} totalEntities={state.snapshot?.entities.length ?? 0} activeLayers={effectiveViewSpec.activeLayers}
-              hideEmptyMessage={Boolean(state.snapshot && state.snapshot.entities.length === 0)}
+              hideEmptyMessage={Boolean(state.snapshot && state.snapshot.entities.length === 0) || Boolean(layout.unscheduledEntities.length > 0)}
               selectedEntityId={state.selectedEntityId} hoveredEntityId={state.hoveredEntityId}
               activePainCountByEntity={activePainCountByEntity} onToggleGroup={store.toggleGroup} onSelectEntity={store.selectEntity}
               onHoverEntity={handleTreeHoverEntity} onEnterVerticalLeaf={handleEnterVerticalLeaf} onScrollYChange={handleTreeScrollY} />
           ) : (
             <div style={{ position: 'absolute', top: TIMELINE_HEADER_HEIGHT + 16, left: 18, color: 'var(--wn-text-muted, #94a3b8)', pointerEvents: 'none' }}>{state.loading ? '加载工作台快照中…' : '暂无工作台数据'}</div>
           )}
+          {layout && layout.rows.length === 0 && layout.unscheduledEntities.length > 0 && (
+            <div data-testid="wn-all-unscheduled-notice" style={{ position: 'absolute', top: TIMELINE_HEADER_HEIGHT + 20, left: 18, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)', pointerEvents: 'none' }}>当前视图的 {layout.unscheduledEntities.length} 项均未排期，可点击左下角「未排期 · {layout.unscheduledEntities.length}」查看</div>
+          )}
           {state.snapshot && state.snapshot.entities.length === 0 && (
             <ColdStartDiscoveryCard discovery={state.discovery} rescanning={state.rescanning} calendarDayCount={state.snapshot.calendarDays.length}
               topOffset={TIMELINE_HEADER_HEIGHT} bottomSafePadding={effectiveBottomSafePadding}
               onConnectPlatform={(p) => openLoginModal('everyday', p)} onImportConfig={(p) => openLoginModal('maintainer', p)} onRescan={() => void handleSyncNow()} />
+          )}
+          {state.snapshot && state.snapshot.entities.length > 0 && (
+            <MapWayfindingBar pxPerDay={camera.pxPerDay} unscheduledEntities={layout?.unscheduledEntities ?? []} activePainCountByEntity={activePainCountByEntity}
+              onZoomIn={() => handleStepZoom(1.4)} onZoomOut={() => handleStepZoom(1 / 1.4)} onJumpToday={handleJumpToday} onFitAll={handleFitOverview} onOpenEntity={handleEnterVerticalLeaf} />
           )}
           {hoveredCardEntity && hoverCard && (
             <div className="wn-pop-in" data-testid="wn-hover-detail-card"

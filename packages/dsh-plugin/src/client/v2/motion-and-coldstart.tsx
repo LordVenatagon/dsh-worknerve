@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { ProjectedEntity } from '@worknerve/contracts/kernel';
 import { MS_PER_DAY, type TimelineCamera } from './timeline-engine.ts';
+import { formatStatusLabel } from './primitives.tsx';
 
 /**
  * Layer 4 Track B: Apple-Grade Physical Camera Motion + Role-Neutral Cold-Start Discovery Card.
@@ -205,6 +207,89 @@ export function ColdStartDiscoveryCard({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+export type MapWayfindingBarProps = Readonly<{
+  pxPerDay: number;
+  unscheduledEntities: readonly ProjectedEntity[];
+  activePainCountByEntity?: Readonly<Record<string, number>>;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onJumpToday: () => void;
+  onFitAll: () => void;
+  onOpenEntity: (entityId: string) => void;
+}>;
+
+const idChipStyle: React.CSSProperties = {
+  padding: '1px 5px', borderRadius: 5, fontSize: 10.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  background: 'var(--wn-bg-subtle, #edf1f5)', color: 'var(--wn-text-secondary, #526072)', flexShrink: 0
+};
+const painChipStyle: React.CSSProperties = {
+  padding: '1px 5px', borderRadius: 999, fontSize: 10.5, fontWeight: 600, flexShrink: 0,
+  background: 'var(--wn-pain-warning-bg, #fef3e2)', color: 'var(--wn-pain-warning, #a14807)'
+};
+
+export function MapWayfindingBar({
+  pxPerDay, unscheduledEntities, activePainCountByEntity, onZoomIn, onZoomOut, onJumpToday, onFitAll, onOpenEntity
+}: MapWayfindingBarProps): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const count = unscheduledEntities.length;
+  const zoomLabel = `${(pxPerDay / 48).toFixed(2).replace(/\.00$/, '.0')}×`;
+
+  useEffect(() => { if (count === 0 && open) setOpen(false); }, [count, open]);
+  useEffect(() => {
+    if (!open) return;
+    const doc = wrapRef.current?.ownerDocument ?? document;
+    const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node | null)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); setOpen(false); triggerRef.current?.focus(); } };
+    doc.addEventListener('mousedown', onDown, true); doc.addEventListener('keydown', onKey);
+    return () => { doc.removeEventListener('mousedown', onDown, true); doc.removeEventListener('keydown', onKey); };
+  }, [open]);
+
+  return (
+    <div ref={wrapRef} className="wn-map-dock-wrap" data-testid="wn-map-dock-wrap">
+      <div className="wn-map-dock" role="toolbar" aria-label="地图导航控制" data-testid="wn-map-wayfinding">
+        <button type="button" aria-label="缩小时间尺度" title="缩小时间尺度" data-testid="wn-map-zoom-out" onClick={onZoomOut}>−</button>
+        <span className="wn-map-zoom-val" data-testid="wn-map-zoom-readout">{zoomLabel}</span>
+        <button type="button" aria-label="放大时间尺度" title="放大时间尺度" data-testid="wn-map-zoom-in" onClick={onZoomIn}>+</button>
+        <span className="wn-map-dock-sep" aria-hidden="true" />
+        <button type="button" data-testid="wn-map-today" onClick={onJumpToday}>今天</button>
+        <button type="button" data-testid="wn-map-fit-all" onClick={onFitAll}>全景</button>
+      </div>
+      {count > 0 && (
+        <div className="wn-map-dock" style={{ padding: '0 3px' }}>
+          <button ref={triggerRef} type="button" data-testid="wn-unscheduled-dock" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+            <span>未排期 · {count} {open ? '▴' : '▾'}</span>
+          </button>
+        </div>
+      )}
+      {open && count > 0 && (
+        <div className="wn-unsched-popover wn-pop-in" role="dialog" aria-label="未排期事项" data-testid="wn-unscheduled-popover">
+          <div style={{ padding: '4px 9px 5px', fontSize: 11, fontWeight: 600, color: 'var(--wn-text-muted, #94a3b8)', borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
+            未排期事项 · {count} 项
+          </div>
+          {unscheduledEntities.map((entity) => {
+            const pains = activePainCountByEntity?.[entity.id] ?? 0;
+            const showPain = pains > 0 || entity.epistemicState === 'drifted';
+            return (
+              <button key={entity.id} type="button" className="wn-unsched-row" data-testid={`wn-unsched-item-${entity.id}`} onClick={() => { setOpen(false); onOpenEntity(entity.id); }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0 }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entity.title}</span>
+                  {showPain && <span style={painChipStyle}>⚠ {pains > 0 ? pains : '异常'}</span>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--wn-text-secondary, #526072)' }}>
+                  <span style={idChipStyle}>{entity.id}</span>
+                  <span>{formatStatusLabel(entity.displayStatus || entity.portalStatus)}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

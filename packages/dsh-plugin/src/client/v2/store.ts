@@ -12,7 +12,7 @@ import {
 
 export const WORKNERVE_V2_VIEW_MEMORY_KEY = 'worknerve.v2.viewMemory';
 const DEFAULT_BASE_PATH = '/__worknerve/v2', MAX_STACK_DEPTH = 30;
-export const DEFAULT_CLIENT_VIEW_SPEC_V2: ViewSpecV2 = Object.freeze({ version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'space', zoomPreset: 'day' });
+export const DEFAULT_CLIENT_VIEW_SPEC_V2: ViewSpecV2 = Object.freeze({ version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'flat', zoomPreset: 'day' });
 
 export type SpatialBackEntry = Readonly<{ verticalLeafEntityId: string | null; focusEntityId: string | null; scrollY: number; centerDateMs: number; pxPerDay: number }>;
 export type CameraAnchorSnapshot = Readonly<{ scrollY: number; centerDateMs: number; pxPerDay: number }>;

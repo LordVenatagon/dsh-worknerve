@@ -25,7 +25,7 @@ export type BottomCapsuleProps = Readonly<{
 type LocalLayoutIntent = Readonly<{ patch?: Partial<ViewSpecV2>; jumpToday?: boolean; takeaway: string }>;
 type TakeawayKind = 'spatial' | 'qa';
 
-const COMMAND_PREFIX_RE = /^(?:按|只看|回到|清除|重置|查看|发版|切到|切换|切至|日视图|周视图|月视图|季视图)/;
+const COMMAND_PREFIX_RE = /^(?:按|只看|回到|清除|重置|查看|发版|切到|切换|切至|日视图|周视图|月视图|季视图|自由地图|取消分组|恢复地图|平铺视图|业务地图)/;
 const QUESTION_GUARD_RE = /(?:[？?]\s*$|^(?:为什么|为何|怎么|哪些|什么|多少|是否|有没有|请问|帮我|告诉我))/;
 const NL_QUESTION_RE = /[？?]|(?:为什么|为何|怎么|哪些|什么|多少|分析|原因|对比|阻塞|延期|排期|帮我|告诉我|总结|进展)/;
 const SPATIAL_WHISPER_MS = 4500;
@@ -43,6 +43,7 @@ function extractSessionId(created: any): string | null {
 export function parseLocalLayoutIntent(query: string): LocalLayoutIntent | null {
   const q = query.trim();
   if (!q || QUESTION_GUARD_RE.test(q)) return null;
+  if (/^(?:自由地图|取消分组|恢复地图|平铺视图|业务地图)$/.test(q)) return { patch: { groupBy: 'flat', reason: q }, takeaway: '已恢复自由业务地图' };
   if (/^(?:按协作人|按负责人|按人)(?:分组|重排|排布|排序)?$/.test(q)) return { patch: { groupBy: 'owner', reason: q }, takeaway: '已按协作人重排' };
   if (/^(?:按风险)(?:紧迫度)?(?:分组|重排|排布|排序)?$/.test(q)) return { patch: { groupBy: 'risk', reason: q }, takeaway: '已按风险维度重排' };
   if (/^(?:按业务空间|按空间)(?:分组|重排|排布|排序)?$/.test(q)) return { patch: { groupBy: 'space', reason: q }, takeaway: '已按业务空间重排' };

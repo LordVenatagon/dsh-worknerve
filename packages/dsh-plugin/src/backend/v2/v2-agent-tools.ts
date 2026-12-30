@@ -16,12 +16,12 @@ import type { WorkNerveKernelV2 } from '@worknerve/core/structure';
 
 export const MAX_QUERY_FACTS_LIMIT = 50;
 export const MAX_VIEW_SPEC_UNDO_DEPTH = 30;
-export const DEFAULT_VIEW_SPEC_V2: ViewSpecV2 = Object.freeze({ version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'space' });
+export const DEFAULT_VIEW_SPEC_V2: ViewSpecV2 = Object.freeze({ version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'flat' });
 
 const LAYER_ID_SET = new Set<string>(LAYER_IDS);
 const WORK_MODE_SET = new Set<string>(WORK_MODES);
 const EPISTEMIC_SET = new Set<string>(['blind', 'drifted', 'unknown', 'clean']);
-const GROUP_BY_SET = new Set<string>(['space', 'risk', 'owner', 'release-train']);
+const GROUP_BY_SET = new Set<string>(['flat', 'space', 'risk', 'owner', 'release-train']);
 const ZOOM_PRESET_SET = new Set<string>(['day', 'week', 'month', 'quarter']);
 const CIVIL_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
@@ -321,7 +321,7 @@ const TOOL_DEFINITIONS: readonly WorkNerveV2ToolDefinition[] = Object.freeze([
   }),
   makeToolDef(WORKNERVE_V2_TOOL_NAMES[1], 'Validate and apply a ViewSpecV2 update with bounded Undo (max 30) and live SSE broadcast.', {
     activeLayers: { type: 'array', items: { type: 'string', enum: [...LAYER_IDS] } },
-    groupBy: { type: 'string', enum: ['space', 'risk', 'owner', 'release-train'] },
+    groupBy: { type: 'string', enum: ['flat', 'space', 'risk', 'owner', 'release-train'] },
     focusEntityId: { oneOf: [{ type: 'string' }, { type: 'null' }] }, zoomPreset: { type: 'string', enum: ['day', 'week', 'month', 'quarter'] },
     scrollToDate: { oneOf: [{ type: 'string' }, { type: 'null' }] }, filterWorkModes: { type: 'array', items: { type: 'string', enum: [...WORK_MODES] } },
     filterEpistemic: { type: 'array', items: { type: 'string', enum: ['blind', 'drifted', 'unknown', 'clean'] } },

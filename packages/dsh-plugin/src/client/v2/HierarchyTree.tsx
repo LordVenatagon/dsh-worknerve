@@ -14,6 +14,7 @@ export type HierarchyTreeRow = Readonly<{
   groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number;
   isUnscheduledGroup?: boolean; painCount?: number; isSelfParticipant?: boolean;
   attentionTier?: 'peak' | 'near' | 'periphery'; attentionWeight?: number; attentionReason?: string; popOut?: boolean;
+  urgencyLabel?: string; urgencyTone?: 'overdue' | 'today' | 'soon' | 'normal'; relationCount?: number; primaryPainText?: string;
 }>;
 export type HierarchyTreeProps = Readonly<{
   rows: readonly HierarchyTreeRow[]; prefixY: Float64Array; totalHeight: number; scrollY: number;
@@ -58,6 +59,7 @@ function formatGroupPillLabel(row: HierarchyTreeRow): string {
   if (row.isUnscheduledGroup) return count !== null ? `未排期 · ${count}` : '未排期';
   return count !== null ? `${row.label} · ${count}` : row.label;
 }
+const shortDate = (d: string): string => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? d.slice(5).replace('-', '/') : d);
 
 export const HierarchyTree = React.memo(function HierarchyTree({
   rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding, topOffset = 56,
@@ -73,10 +75,7 @@ export const HierarchyTree = React.memo(function HierarchyTree({
   const [focusedIndex, setFocusedIndex] = useState(0);
 
   const layerSet = useMemo(() => (activeLayers ? new Set(activeLayers) : null), [activeLayers]);
-  const showDelivery = !layerSet || layerSet.has('delivery');
-  const showCode = !layerSet || layerSet.has('code');
-  const showPain = !layerSet || layerSet.has('pain');
-  const showPersonal = Boolean(layerSet?.has('personal'));
+  const showDelivery = !layerSet || layerSet.has('delivery'), showCode = !layerSet || layerSet.has('code'), showPain = !layerSet || layerSet.has('pain'), showPersonal = Boolean(layerSet?.has('personal'));
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -189,12 +188,13 @@ export const HierarchyTree = React.memo(function HierarchyTree({
             : (entity.staleSource && !isHovered && !isSelected && !row.popOut ? 0.78 : 1);
           const latestRev = entity.scheduleRevisions.length > 0 ? entity.scheduleRevisions[entity.scheduleRevisions.length - 1] : null;
           const revFrom = entity.originalPlanDate ?? latestRev?.fromDate ?? '未排期', revTo = entity.currentPlanDate ?? latestRev?.toDate ?? '未排期';
-          const isRiskReason = row.attentionReason === '风险阻断' || row.attentionReason === '已超期';
-          const showReason = Boolean(isPeak && row.attentionReason && (showPain || row.attentionReason !== '风险阻断'));
+          const hasReschedule = Boolean(showDelivery && latestRev && revFrom !== revTo);
+          const relCount = row.relationCount ?? 0;
+          const painBadgeText = row.primaryPainText ? `${row.primaryPainText}${painCount > 1 ? ` +${painCount - 1}` : ''}` : `${painCount} 项异常`;
 
           return (
             <div key={row.id} className="wn-tree-row" role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id} data-attention-tier={tier} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}>
-              <div role="gridcell" style={{ height: 36, boxSizing: 'border-box', padding: '8px 18px 0', display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, pointerEvents: 'none', opacity: rowOpacity, transition: 'opacity 150ms ease' }}>
+              <div role="gridcell" style={{ height: 36, boxSizing: 'border-box', padding: '8px 18px 0', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden', pointerEvents: 'none', opacity: rowOpacity, transition: 'opacity 150ms ease' }}>
                 <button
                   type="button" data-testid="wn-row-title" title={entity.title}
                   onMouseEnter={() => onHoverEntity(entity.id)} onMouseLeave={() => onHoverEntity(null)}
@@ -207,7 +207,7 @@ export const HierarchyTree = React.memo(function HierarchyTree({
                     setFocusedIndex(absIndex); onEnterVerticalLeaf(entity.id);
                   }}
                   style={{
-                    pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(48vw, 440px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(44vw, 420px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                     border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: isPeak ? 15.5 : isPeriphery ? 13.5 : 14.5,
                     fontWeight: isPeak ? 660 : isPeriphery ? 550 : 600, lineHeight: '22px', textAlign: 'left',
                     color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)', cursor: 'pointer', userSelect: 'text'
@@ -220,31 +220,43 @@ export const HierarchyTree = React.memo(function HierarchyTree({
                 </span>
                 <WorkModeGlyph mode={entity.workMode} size={13} />
                 {showPersonal && row.isSelfParticipant ? (
-                  <span data-testid={`wn-self-tag-${entity.id}`} title="我参与的事项" style={{ fontSize: 10.5, fontWeight: 650, padding: '1px 6px', lineHeight: '16px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>我</span>
+                  <span data-testid={`wn-self-tag-${entity.id}`} title="我参与的事项" style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 650, padding: '1px 6px', lineHeight: '16px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>我</span>
                 ) : null}
                 {statusLabel ? (
-                  <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ fontSize: 12, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 112 }}>
+                  <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ flexShrink: 0, fontSize: 12, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 96 }}>
                     {statusLabel}
                   </span>
                 ) : null}
-                {showReason ? (
-                  <span data-testid={`wn-attention-reason-${entity.id}`} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: isRiskReason ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)', background: isRiskReason ? 'var(--wn-pain-warning-bg, #fef3e2)' : 'var(--wn-accent-soft, #e7f5f2)', border: isRiskReason ? '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 35%, transparent)' : '1px solid var(--wn-accent-line, #a7d9cf)' }}>
-                    {row.attentionReason}
-                  </span>
-                ) : null}
-                {showDelivery && isPeak && latestRev ? (
-                  <span data-testid={`wn-reschedule-chip-${entity.id}`} title={`排期调整（共 ${entity.scheduleRevisions.length} 次）：${revFrom} → ${revTo}`} style={{ fontSize: 11, fontWeight: 550, padding: '1px 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
-                    ⇄ {revFrom} → {revTo}
-                  </span>
-                ) : null}
-                {showCode && entity.advancedByCodeOrCi ? (
-                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
-                    进展已推进
+                {showDelivery && row.urgencyLabel ? (
+                  <span
+                    data-testid={`wn-urgency-badge-${entity.id}`} data-urgency={row.urgencyTone ?? 'normal'}
+                    style={row.urgencyTone === 'overdue'
+                      ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-danger, #c0392b)', background: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid color-mix(in srgb, var(--wn-pain-danger, #c0392b) 28%, transparent)' }
+                      : row.urgencyTone === 'today' || row.urgencyTone === 'soon'
+                        ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', border: '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 28%, transparent)' }
+                        : { flexShrink: 0, fontSize: 11.5, fontWeight: 450, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)' }}
+                  >
+                    {row.urgencyLabel}
                   </span>
                 ) : null}
                 {showPain && painCount > 0 ? (
-                  <span title={`${painCount} 项风险提醒`} style={{ fontSize: 11.5, fontWeight: 600, padding: '1px 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
-                    ⚠ {painCount} 项异常
+                  <span data-testid={`wn-pain-badge-${entity.id}`} title={`${painCount} 项风险提醒${row.primaryPainText ? `：${row.primaryPainText}` : ''}`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
+                    ⚠ {painBadgeText}
+                  </span>
+                ) : null}
+                {hasReschedule ? (
+                  <span data-testid={`wn-reschedule-chip-${entity.id}`} title={`排期调整（共 ${entity.scheduleRevisions.length} 次）：${revFrom} → ${revTo}`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 550, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)' }}>
+                    ⇄ {shortDate(revFrom)} → {shortDate(revTo)}
+                  </span>
+                ) : null}
+                {showCode && entity.advancedByCodeOrCi ? (
+                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
+                    进展已推进
+                  </span>
+                ) : null}
+                {relCount > 0 ? (
+                  <span data-testid={`wn-rel-count-${entity.id}`} title={`存在 ${relCount} 条关联关系`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 500, padding: '0 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', background: 'var(--wn-bg-subtle, #edf1f5)' }}>
+                    关联 {relCount}
                   </span>
                 ) : null}
               </div>
