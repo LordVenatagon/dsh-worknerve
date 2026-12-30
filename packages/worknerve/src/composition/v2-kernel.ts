@@ -18,6 +18,7 @@ import { openKernelV2Store } from '../infrastructure/sqlite-foundation.ts';
 import {
   KERNEL_V2_SNAPSHOT_INTERVAL_FACTS,
   type AppendFactsResult,
+  type AuthorChainState,
   type CompactOptions,
   type CompactResult,
   type DiagnosticEventInput,
@@ -44,6 +45,8 @@ export type WorkNerveKernelV2 = Readonly<{
   recordDiagnostic: (event: DiagnosticEventInput) => DiagnosticEvent;
   listDiagnostics: (limit?: number) => readonly DiagnosticEvent[];
   getHeadCommitSeq: () => number;
+  getAuthorState: (author: string) => AuthorChainState | undefined;
+  getNextAuthorSeq: (author: string) => number;
   close: () => void;
 }>;
 
@@ -56,7 +59,6 @@ export function openWorkNerveKernelV2(options: OpenWorkNerveKernelV2Options): Wo
   let foldState: KernelFoldState = createEmptyFoldState();
   let lastSnapshotCommitSeq = 0;
   let latestProjection: ProjectedWorkspaceSnapshot | null = null;
-  const authorNextSeq = new Map<string, number>();
   const deltaListeners = new Set<KernelV2DeltaListener>();
 
   const hydrateFromStore = (): void => {
@@ -101,17 +103,8 @@ export function openWorkNerveKernelV2(options: OpenWorkNerveKernelV2Options): Wo
     }
   };
 
-  const nextAuthorSeqFor = (author: string): number => {
-    const cached = authorNextSeq.get(author);
-    if (cached !== undefined) {
-      authorNextSeq.set(author, cached + 1);
-      return cached;
-    }
-    const existing = store.getAuthorState(author);
-    const next = (existing?.lastSeq ?? 0) + 1;
-    authorNextSeq.set(author, next + 1);
-    return next;
-  };
+  const getAuthorState = (author: string): AuthorChainState | undefined => store.getAuthorState(author);
+  const getNextAuthorSeq = (author: string): number => (store.getAuthorState(author)?.lastSeq ?? 0) + 1;
 
   const appendFacts = (inputs: readonly KernelFactInput[]): AppendFactsResult => {
     const started = nowMs();
@@ -147,7 +140,7 @@ export function openWorkNerveKernelV2(options: OpenWorkNerveKernelV2Options): Wo
         id: `corr:${correction.correctionId}`,
         author: cleanAuthor,
         authorKind: 'human',
-        authorSeq: nextAuthorSeqFor(cleanAuthor),
+        authorSeq: (existing?.lastSeq ?? 0) + 1,
         occHlc,
         kind: 'human.correction',
         payload: correction
@@ -221,6 +214,8 @@ export function openWorkNerveKernelV2(options: OpenWorkNerveKernelV2Options): Wo
     recordDiagnostic: (event) => store.recordDiagnostic(event),
     listDiagnostics: (limit) => store.listDiagnostics(limit),
     getHeadCommitSeq: () => store.getHeadCommitSeq(),
+    getAuthorState,
+    getNextAuthorSeq,
     close: () => {
       deltaListeners.clear();
       store.close();

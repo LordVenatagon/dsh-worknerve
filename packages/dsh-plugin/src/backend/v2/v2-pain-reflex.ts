@@ -302,7 +302,12 @@ export function attachPainReflexHooks(
           ...base,
           additionalContexts: [
             ...prevContexts,
-            { role: 'user', content: [{ type: 'text', text: injection.additionalContext }] }
+            {
+              id: `wn-reflex-${injection.digest.slice(0, 12)}-${Date.now().toString(36)}`,
+              role: 'user',
+              source: { kind: 'runtime-context' },
+              content: [{ type: 'text', text: injection.additionalContext }]
+            }
           ]
         };
       })();

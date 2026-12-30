@@ -89,6 +89,10 @@ if (wipeState) {
       }
     }
   }
+  const strayHomeStateDir = join(homedir(), 'worknerve-v2');
+  if (resolve(strayHomeStateDir) !== resolve(join(dshHome, 'worknerve-v2')) && existsSync(strayHomeStateDir)) {
+    rmSync(strayHomeStateDir, { recursive: true, force: true });
+  }
   const desktopPkg = join(dshHome, 'profiles/desktop/package.json');
   if (existsSync(desktopPkg)) {
     const pkg = JSON.parse(readFileSync(desktopPkg, 'utf8'));

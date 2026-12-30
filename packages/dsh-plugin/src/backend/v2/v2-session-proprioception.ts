@@ -22,6 +22,7 @@ export type SnapshotProvider = Readonly<{ getSnapshot: () => ProjectedWorkspaceS
 export type SessionProprioceptionDeps = Readonly<{
   kernel?: SnapshotProvider; getSnapshot?: () => ProjectedWorkspaceSnapshot;
   initialBindings?: readonly SessionBindingV2[]; onPersistBinding?: (binding: SessionBindingV2) => void;
+  onPersistBindings?: (bindings: readonly SessionBindingV2[]) => void;
   onRemoveBinding?: (sessionId: string) => void; nowMs?: () => number;
 }>;
 export type LatchSessionInput = Readonly<{
@@ -155,6 +156,11 @@ export function createSessionProprioceptionManager(deps: SessionProprioceptionDe
     }
   };
 
+  const persistSnapshotList = (): void => {
+    if (!deps.onPersistBindings) return;
+    try { deps.onPersistBindings(Object.freeze([...bindings.values()])); } catch { /* keep in-memory latch intact */ }
+  };
+
   const persistAndNotify = (
     binding: SessionBindingV2,
     type: Exclude<SessionBindingEvent['type'], 'unbound'>
@@ -162,6 +168,7 @@ export function createSessionProprioceptionManager(deps: SessionProprioceptionDe
     const frozen = Object.freeze({ ...binding });
     bindings.set(frozen.sessionId, frozen);
     try { deps.onPersistBinding?.(frozen); } catch { /* keep in-memory latch intact */ }
+    persistSnapshotList();
     notify(Object.freeze({ type, sessionId: frozen.sessionId, binding: frozen }));
     return frozen;
   };
@@ -281,6 +288,7 @@ export function createSessionProprioceptionManager(deps: SessionProprioceptionDe
     if (!bindings.has(sessionId)) return false;
     bindings.delete(sessionId);
     try { deps.onRemoveBinding?.(sessionId); } catch { /* ignore persistence failure */ }
+    persistSnapshotList();
     notify(Object.freeze({ type: 'unbound', sessionId, binding: null }));
     return true;
   };

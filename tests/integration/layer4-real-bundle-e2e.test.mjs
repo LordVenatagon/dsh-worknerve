@@ -476,7 +476,44 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   assert.equal(dshSessionMetrics.opened[0], dshSessionMetrics.created[0], 'promote must call uiWorkspace.openSession(sid)');
   assert.equal(dshSessionMetrics.selectedPanel, null, 'promote must deselect workbench panel after openSession');
 
-  // 6) Decision A2 (Full-Screen Vertical Leaf Timeline) + Decision A4 callout + crisp 1-click Back!
+  // 5b) Regression: BottomCapsule NL layout command "按负责人分组" switches groupBy -> 'owner' immediately
+  await capsuleInput.fill('按负责人分组');
+  await capsuleInput.press('Enter');
+  await page.waitForTimeout(150);
+  const ownerGroupCheck = await page.evaluate(async () => {
+    const res = await fetch('/__worknerve/v2/view-spec');
+    const json = await res.json();
+    const selectText = document.querySelector('[data-testid="wn-groupby-select"]')?.textContent ?? '';
+    return { serverGroupBy: json?.viewSpec?.groupBy, selectText };
+  });
+  assert.equal(ownerGroupCheck.serverGroupBy, 'owner', 'NL command "按负责人分组" must immediately set server viewSpec.groupBy to owner');
+  assert.ok(ownerGroupCheck.selectText.includes('按负责人'), `Expected groupby select to show 按负责人, got: ${ownerGroupCheck.selectText}`);
+
+  // 5c) Regression: Decision A1 — Last row of 100-item list is clickable (elementFromPoint hits row, NOT capsule) even with takeaway visible!
+  await page.waitForSelector('[data-testid="wn-capsule-takeaway"]', { timeout: 5_000 });
+  const lastRowHitCheck = await page.evaluate(async () => {
+    const tree = document.querySelector('[data-testid="wn-hierarchy-tree"]');
+    if (!tree) return { ok: false, reason: 'missing tree' };
+    tree.scrollTop = tree.scrollHeight;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const rows = [...tree.querySelectorAll('[data-row-kind="entity"]')];
+    const lastRow = rows.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).at(-1);
+    if (!lastRow) return { ok: false, reason: 'no entity rows' };
+    const r = lastRow.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + Math.min(80, r.width / 2), r.top + r.height / 2);
+    const capsule = document.querySelector('[data-testid="wn-bottom-capsule"]');
+    return {
+      ok: Boolean(hit && lastRow.contains(hit) && (!capsule || !capsule.contains(hit))),
+      hitInsideLast: Boolean(hit && lastRow.contains(hit)),
+      hitInsideCapsule: Boolean(hit && capsule && capsule.contains(hit)),
+      lastRowBottom: Math.round(r.bottom),
+      capsuleTop: capsule ? Math.round(capsule.getBoundingClientRect().top) : null
+    };
+  });
+  assert.equal(lastRowHitCheck.hitInsideLast, true, `Last row must be clickable above visible takeaway pill: ${JSON.stringify(lastRowHitCheck)}`);
+  assert.equal(lastRowHitCheck.hitInsideCapsule, false, `Last row center must NOT be intercepted by capsule: ${JSON.stringify(lastRowHitCheck)}`);
+
+  // 6) Decision A2 (Full-Screen Vertical Leaf Timeline) + Decision A4 callout + crisp 1-click Back + no yank-back!
   // Focus inside container, then press container-scoped Ctrl+F to bring our code-advanced entity into view!
   await page.locator('[data-testid="wn-v2-app"]').focus();
   await page.keyboard.press('Control+f');
@@ -493,14 +530,37 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await a4Callout.waitFor({ state: 'visible', timeout: 5_000 });
   const a4Text = await a4Callout.textContent();
   assert.ok(a4Text && a4Text.includes('门户尚未更新'), `Expected A4 callout text, got: ${a4Text}`);
+  // Persist verticalLeafEntityId on server (repro of stale server verticalLeafEntityId before Back)
+  await page.evaluate(async (id) => {
+    await fetch('/__worknerve/v2/view-spec', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ viewSpec: { verticalLeafEntityId: id } })
+    });
+  }, codeAdvancedEntity.id);
   await page.locator('[data-testid="wn-vertical-back"]').click();
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
+  await page.waitForTimeout(120);
+  // Regression: clicking "按风险分组" after Back must stay in overview and NEVER yank back into leaf view!
+  await page.locator('[data-testid="wn-chip-group-risk"]').click();
+  await page.waitForTimeout(150);
+  const leafCountAfterRisk = await page.locator('[data-testid="wn-vertical-leaf-timeline"]').count();
+  assert.equal(leafCountAfterRisk, 0, 'Clicking 按风险分组 after exiting VerticalLeafTimeline must stay in overview');
+  await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
 
-  // 7) Single Unified Login Modal: 0 raw <select>, strict 422 fail-closed error, 1% maintainer tab!
+  // 7) Single Unified Login Modal: 0 raw <select>, GitLab platform auto-switches authMode -> token, 1% maintainer tab!
   await page.getByRole('button', { name: /连接与维护/ }).click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
   const modalSelects = await page.evaluate(() => document.querySelectorAll('select').length);
   assert.equal(modalSelects, 0, 'UnifiedLoginModal MUST have 0 raw <select>');
+  await page.locator('[data-testid="wn-login-platform"]').click();
+  await page.getByRole('option', { name: 'GitLab' }).click();
+  const authModeLabelAfterGitLab = await page.locator('[data-testid="wn-login-authmode"]').textContent();
+  assert.ok(
+    authModeLabelAfterGitLab && authModeLabelAfterGitLab.includes('Token'),
+    `Switching platform to gitlab must auto-switch authMode to token, got: ${authModeLabelAfterGitLab}`
+  );
+  await page.locator('[data-testid="wn-probe-oss-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.getByRole('tab', { name: /企业配置/ }).click();
   await page.keyboard.press('Escape');
 

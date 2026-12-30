@@ -272,7 +272,14 @@ export function createKernelV2Store(database: KernelV2Database): KernelV2Store {
   );
   const loadSnapshotStmt = database.prepare('SELECT commit_seq, state_json FROM kernel_v2_snapshots ORDER BY commit_seq DESC LIMIT 1');
   const selectWatermarksStmt = database.prepare(
-    `SELECT commit_seq, payload_json, recorded_at_ms FROM kernel_v2_facts WHERE kind = 'source.watermark' ORDER BY commit_seq ASC`
+    `SELECT commit_seq, payload_json, recorded_at_ms FROM kernel_v2_facts
+     WHERE kind = 'source.watermark'
+       AND commit_seq NOT IN (
+         SELECT MAX(commit_seq) FROM kernel_v2_facts
+         WHERE kind = 'source.watermark'
+         GROUP BY COALESCE(NULLIF(json_extract(payload_json, '$.sourceId'), ''), 'unknown')
+       )
+     ORDER BY commit_seq ASC`
   );
   const upsertRollupStmt = database.prepare(
     `INSERT INTO kernel_v2_watermark_rollup (source_id, bucket_hour, health, last_observed_ms, sample_count) VALUES (?, ?, ?, ?, 1)

@@ -176,7 +176,7 @@ export function HierarchyTree({
       style={{
         position: 'relative', overflowY: 'auto', overflowX: 'hidden', height: '100%', outline: 'none',
         userSelect: 'text', background: 'var(--wn-bg-surface, #ffffff)',
-        borderRight: '1px solid var(--wn-border-hairline, #d4dce6)', color: 'var(--wn-text-primary, #0f172a)'
+        color: 'var(--wn-text-primary, #0f172a)'
       }}
     >
       <div style={{ position: 'relative', width: '100%', height: Math.max(totalHeight, 0) + safeBottom }}>
@@ -200,7 +200,7 @@ export function HierarchyTree({
                 data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'}
                 onClick={() => { setFocusedIndex(absIndex); onToggleGroup(gid); }}
                 style={{
-                  position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height,
+                  position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box',
                   display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px', cursor: 'pointer',
                   fontSize: 12, fontWeight: 600, background: 'var(--wn-bg-subtle, #eef2f7)',
                   borderBottom: '1px solid var(--wn-border-hairline, #d4dce6)',
@@ -235,7 +235,7 @@ export function HierarchyTree({
               onClick={() => { setFocusedIndex(absIndex); onSelectEntity(entity.id); }}
               onDoubleClick={() => onEnterVerticalLeaf(entity.id)}
               style={{
-                position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height,
+                position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box',
                 display: 'flex', alignItems: 'center', gap: 6, padding: '0 8px 0 16px', cursor: 'pointer',
                 borderBottom: '1px solid var(--wn-border-hairline, #d4dce6)',
                 background: isSelected ? 'var(--wn-accent-soft, rgba(29,78,216,0.12))' : isHovered ? 'var(--wn-bg-hover, #e5ebf3)' : 'transparent',

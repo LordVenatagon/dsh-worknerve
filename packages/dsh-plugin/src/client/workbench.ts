@@ -76,7 +76,13 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
 
       const disposeNativeSlots = registerNativeSessionSlots(
         ctx,
-        { getState: store.getState, subscribe: store.subscribe },
+        {
+          getState: store.getState,
+          subscribe: store.subscribe,
+          onConfirmRebind: (sessionId: string, entityId: string) => {
+            void store.rebindSession(sessionId, entityId);
+          }
+        },
         (entityId: string) => {
           store.selectEntity(entityId);
           void store.updateViewSpec({ focusEntityId: entityId });

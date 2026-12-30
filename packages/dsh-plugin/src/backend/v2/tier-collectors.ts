@@ -1,15 +1,7 @@
 import { basename } from 'node:path';
 import type {
-  CalendarDayFacet,
-  CalendarWorkStatus,
-  CivilDate,
-  ClaimFacet,
-  ExternalPrincipalRef,
-  KernelFactInput,
-  KernelFactKind,
-  KernelFactPayloadMap,
-  SourceWatermark,
-  WorkMode
+  CalendarDayFacet, CalendarWorkStatus, CivilDate, ClaimFacet, ExternalPrincipalRef,
+  KernelFactInput, KernelFactKind, KernelFactPayloadMap, SourceWatermark, WorkMode
 } from '@worknerve/contracts/kernel';
 import { execSilentCommand, type SilentExecOptions, type SilentExecResult } from './silent-exec.ts';
 
@@ -114,7 +106,7 @@ export type CollectL0LocalFactsResult = Readonly<{
 
 export async function collectL0LocalFacts(options: CollectL0LocalFactsOptions): Promise<CollectL0LocalFactsResult> {
   const run = options.exec ?? execSilentCommand;
-  const sourceId = options.sourceId ?? 'source:l0-local-git';
+  const sourceId = options.sourceId ?? 'l0-local-git';
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? 5 * 60_000;
   const emitter = createFactEmitter(sourceId, options.author ?? 'adapter:l0-local', nowMs, options.startAuthorSeq ?? 1);
@@ -335,43 +327,50 @@ export type ThinSyncResult = Readonly<{
   ok: boolean; notModified: boolean; etag?: string; facts: readonly KernelFactInput[]; watermark: SourceWatermark;
 }>;
 
-function earlySyncResponse(
-  res: Response, sourceId: string, kind: 't2-gitlab' | 't2-jenkins', label: string, nowMs: number, ttlMs: number, prevEtag?: string
-): ThinSyncResult | null {
-  const nextEtag = res.headers.get('etag') ?? prevEtag;
-  if (res.status === 304) {
-    const watermark: SourceWatermark = Object.freeze({
-      sourceId, kind, health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, httpStatus: 304
-    });
-    return Object.freeze({ ok: true, notModified: true, ...(nextEtag ? { etag: nextEtag } : {}), facts: [], watermark });
+function makeThinResult(
+  emitter: ReturnType<typeof createFactEmitter>,
+  ok: boolean, notModified: boolean, watermark: SourceWatermark, etag?: string
+): ThinSyncResult {
+  emitter.push('wm', 'source.watermark', watermark);
+  return Object.freeze({ ok, notModified, ...(etag ? { etag } : {}), facts: Object.freeze(emitter.facts), watermark });
+}
+
+async function fetchThinJson(
+  emitter: ReturnType<typeof createFactEmitter>,
+  opts: Readonly<{ sourceId: string; etag?: string; fetchImpl?: FetchLike }>,
+  endpoint: string, headers: Record<string, string>, kind: 't2-gitlab' | 't2-jenkins', label: string, nowMs: number, ttlMs: number
+): Promise<Readonly<{ early: ThinSyncResult } | { res: Response; body: unknown }>> {
+  const wm = (health: SourceWatermark['health'], httpStatus?: number, reason?: string): SourceWatermark => Object.freeze({
+    sourceId: opts.sourceId, kind, health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs,
+    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(reason ? { reason } : {})
+  });
+  let res: Response;
+  try {
+    res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(endpoint, { method: 'GET', headers, signal: AbortSignal.timeout(15_000) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { early: makeThinResult(emitter, false, false, wm('error', undefined, `${label} network error: ${msg.slice(0, 180)}`), opts.etag) };
   }
+  const nextEtag = res.headers.get('etag') ?? opts.etag;
+  if (res.status === 304) return { early: makeThinResult(emitter, true, true, wm('fresh', 304), nextEtag) };
   if (res.status === 401 || res.status === 403 || !res.ok) {
-    const watermark: SourceWatermark = Object.freeze({
-      sourceId, kind, health: res.status === 401 || res.status === 403 ? 'expired' : 'error',
-      observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, httpStatus: res.status, reason: `${label} HTTP ${res.status}`
-    });
-    return Object.freeze({ ok: false, notModified: false, ...(nextEtag ? { etag: nextEtag } : {}), facts: [], watermark });
+    const health = res.status === 401 || res.status === 403 ? 'expired' : 'error';
+    return { early: makeThinResult(emitter, false, false, wm(health, res.status, `${label} HTTP ${res.status}`), nextEtag) };
   }
-  return null;
+  try { return { res, body: await res.json() }; } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { early: makeThinResult(emitter, false, false, wm('error', res.status, `${label} invalid JSON: ${msg.slice(0, 180)}`), nextEtag) };
+  }
 }
 
 function finalizeThinSync(
-  emitter: ReturnType<typeof createFactEmitter>,
-  res: Response,
-  sourceId: string,
-  kind: 't2-gitlab' | 't2-jenkins',
-  nowMs: number,
-  ttlMs: number,
-  entityCount: number,
-  prevEtag?: string
+  emitter: ReturnType<typeof createFactEmitter>, res: Response, sourceId: string,
+  kind: 't2-gitlab' | 't2-jenkins', nowMs: number, ttlMs: number, entityCount: number, prevEtag?: string
 ): ThinSyncResult {
-  const nextEtag = res.headers.get('etag') ?? prevEtag;
   const watermark: SourceWatermark = Object.freeze({
-    sourceId, kind, health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(),
-    ttlMs, httpStatus: res.status, entityCount
+    sourceId, kind, health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, httpStatus: res.status, entityCount
   });
-  emitter.push('wm', 'source.watermark', watermark);
-  return Object.freeze({ ok: true, notModified: false, ...(nextEtag ? { etag: nextEtag } : {}), facts: Object.freeze(emitter.facts), watermark });
+  return makeThinResult(emitter, true, false, watermark, res.headers.get('etag') ?? prevEtag);
 }
 
 export type SyncThinGitLabOptions = Readonly<{
@@ -387,13 +386,11 @@ export async function syncThinGitLab(opts: SyncThinGitLabOptions): Promise<ThinS
   if (opts.token) headers['PRIVATE-TOKEN'] = opts.token;
   if (opts.etag) headers['If-None-Match'] = opts.etag;
 
-  const res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(endpoint, { method: 'GET', headers });
-  const early = earlySyncResponse(res, opts.sourceId, 't2-gitlab', 'GitLab', nowMs, ttlMs, opts.etag);
-  if (early) return early;
-
-  const rawItems = await res.json();
-  const items = Array.isArray(rawItems) ? rawItems : [];
   const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
+  const fetched = await fetchThinJson(emitter, opts, endpoint, headers, 't2-gitlab', 'GitLab', nowMs, ttlMs);
+  if ('early' in fetched) return fetched.early;
+  const { res, body: rawItems } = fetched;
+  const items = Array.isArray(rawItems) ? rawItems : [];
 
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue;
@@ -414,7 +411,7 @@ export async function syncThinGitLab(opts: SyncThinGitLabOptions): Promise<ThinS
     emitter.push(`mr-${iid}`, 'entity.claim', Object.freeze({
       entityId: linkedIssue ?? entityId, workMode: inferWorkMode(title), spaceId: opts.spaceId, title,
       sourceId: opts.sourceId, facet: 'vcs.merge', status: state === 'merged' ? 'merged' : state === 'closed' ? 'closed' : 'open',
-      observedMs: nowMs, scheduleState: 'tbd', startDate: null, plannedDate: null,
+      observedMs: nowMs,
       ...(participants.length > 0 ? { participants: Object.freeze(participants) } : {}),
       rawMetadata: Object.freeze({ mrIid: iid, commitSha: sha ?? null, projectPath: opts.projectPath })
     }));
@@ -444,15 +441,14 @@ export async function syncThinJenkins(opts: SyncThinJenkinsOptions): Promise<Thi
   if (opts.authHeader) headers.Authorization = opts.authHeader;
   if (opts.etag) headers['If-None-Match'] = opts.etag;
 
-  const res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(endpoint, { method: 'GET', headers });
-  const early = earlySyncResponse(res, opts.sourceId, 't2-jenkins', 'Jenkins', nowMs, ttlMs, opts.etag);
-  if (early) return early;
-
-  const body = (await res.json()) as Record<string, unknown>;
+  const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
+  const fetched = await fetchThinJson(emitter, opts, endpoint, headers, 't2-jenkins', 'Jenkins', nowMs, ttlMs);
+  if ('early' in fetched) return fetched.early;
+  const { res, body: rawBody } = fetched;
+  const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
   const builds = Array.isArray(body?.builds) ? body.builds : [];
   const jobName = typeof body?.name === 'string' ? body.name : opts.jobPath;
   const facet = opts.deployFacet ?? 'ci.deploy.sit';
-  const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
 
   for (const raw of builds) {
     if (!raw || typeof raw !== 'object') continue;
@@ -469,8 +465,7 @@ export async function syncThinJenkins(opts: SyncThinJenkinsOptions): Promise<Thi
     emitter.push(`build-${num}`, 'entity.claim', Object.freeze({
       entityId, workMode: 'release-train', spaceId: opts.spaceId, title: `${jobName} #${num}`,
       sourceId: opts.sourceId, facet, status: resultStr, sourceRevision: num,
-      observedMs: typeof b.timestamp === 'number' ? b.timestamp : nowMs, scheduleState: 'tbd',
-      startDate: null, plannedDate: null,
+      observedMs: typeof b.timestamp === 'number' ? b.timestamp : nowMs,
       rawMetadata: Object.freeze({ buildNumber: num, result: resultStr, commitSha: commitSha ?? null })
     }));
     if (commitSha) {

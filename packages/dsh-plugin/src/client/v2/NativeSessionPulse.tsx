@@ -25,7 +25,7 @@ export type NativeSessionStoreObject = Readonly<{
   getState: () => NativeSessionPulseState;
   subscribe?: (listener: () => void) => () => void;
   onJumpToEntity?: (entityId: string) => void;
-  onConfirmRebind?: (sessionId: string, observedBranch?: string) => void;
+  onConfirmRebind?: (sessionId: string, entityId: string) => void;
 }>;
 
 export type NativeSessionStoreAccessor = (() => NativeSessionPulseState) | NativeSessionStoreObject;
@@ -92,14 +92,19 @@ export function createNativeSessionHeaderAction(
     const dotColor = hasDanger ? '#ef4444' : activePains.length > 0 ? '#f59e0b' : '#10b981';
     const driftKey = `${binding.sessionId}:${binding.observedBranch ?? ''}`;
     const showDriftPrompt = Boolean(binding.branchDriftDetected) && driftDismissedKey !== driftKey;
+    const matchedBranchEntity = binding.observedBranch
+      ? state.snapshot?.entities.find(e => binding.observedBranch!.toLowerCase().includes(e.id.toLowerCase()))?.id
+      : undefined;
+    const rebindTarget = matchedBranchEntity ?? binding.observedBranch ?? binding.entityId;
 
     return (
       <div
         data-testid="wn-native-session-header-pulse"
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px', borderRadius: 999,
-          border: '1px solid var(--wn-border-hairline, rgba(148,163,184,0.32))',
-          background: 'var(--wn-bg-subtle, rgba(15,23,42,0.08))', fontSize: 12, lineHeight: '20px'
+          border: '1px solid var(--wn-border-hairline, rgba(148,163,184,0.28))',
+          background: 'var(--wn-bg-subtle, rgba(148,163,184,0.12))',
+          color: 'var(--wn-text-primary, inherit)', fontSize: 12, lineHeight: '20px'
         }}
       >
         <span
@@ -113,7 +118,7 @@ export function createNativeSessionHeaderAction(
             data-testid="wn-branch-drift-prompt"
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 6px', borderRadius: 6,
-              background: 'rgba(245, 158, 11, 0.16)', color: '#d97706', fontSize: 11
+              background: 'var(--wn-pain-warning-bg, rgba(245, 158, 11, 0.16))', color: 'var(--wn-pain-warning, #f59e0b)', fontSize: 11
             }}
           >
             <span>分支已切换，是否改绑？</span>
@@ -121,7 +126,7 @@ export function createNativeSessionHeaderAction(
               <button
                 type="button"
                 data-testid="wn-branch-drift-rebind"
-                onClick={() => storeAccessor.onConfirmRebind?.(binding.sessionId, binding.observedBranch)}
+                onClick={() => storeAccessor.onConfirmRebind?.(binding.sessionId, rebindTarget)}
                 style={{ border: 'none', background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, padding: 0 }}
               >
                 改绑
@@ -141,7 +146,7 @@ export function createNativeSessionHeaderAction(
           type="button"
           data-testid="wn-header-open-workbench"
           onClick={() => jumpToWorkbench(dshCtx, binding.entityId, storeAccessor, onJumpToEntity)}
-          style={{ border: 'none', background: 'transparent', color: 'var(--wn-accent, #1d4ed8)', cursor: 'pointer', fontSize: 12, padding: '0 2px', whiteSpace: 'nowrap' }}
+          style={{ border: 'none', background: 'transparent', color: 'var(--wn-accent, #60a5fa)', cursor: 'pointer', fontSize: 12, padding: '0 2px', whiteSpace: 'nowrap' }}
         >
           在工作台查看 ↗
         </button>
@@ -170,7 +175,8 @@ export function createNativeSessionPanelSection(
         style={{
           display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 10,
           border: '1px solid var(--wn-border-hairline, rgba(148,163,184,0.28))',
-          background: 'var(--wn-bg-subtle, rgba(15,23,42,0.04))', fontSize: 12.5, lineHeight: 1.45
+          background: 'var(--wn-bg-subtle, rgba(148,163,184,0.10))',
+          color: 'var(--wn-text-primary, inherit)', fontSize: 12.5, lineHeight: 1.45
         }}
       >
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
@@ -187,14 +193,14 @@ export function createNativeSessionPanelSection(
         {entity?.advancedByCodeOrCi && (
           <div
             data-testid="wn-panel-a4-note"
-            style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--wn-a4-advance-bg, rgba(13, 122, 111, 0.12))', color: 'var(--wn-a4-advance, #0d7a6f)', fontSize: 11.5 }}
+            style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--wn-a4-advance-bg, rgba(45, 212, 191, 0.14))', color: 'var(--wn-a4-advance, #2dd4bf)', fontSize: 11.5 }}
           >
             {entity.portalNotYetUpdatedNote ?? PORTAL_NOT_YET_UPDATED_NOTE}
           </div>
         )}
 
         {binding.branchDriftDetected && (
-          <div style={{ padding: '4px 8px', borderRadius: 6, background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', fontSize: 11.5 }}>
+          <div style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--wn-pain-warning-bg, rgba(245, 158, 11, 0.16))', color: 'var(--wn-pain-warning, #f59e0b)', fontSize: 11.5 }}>
             分支已切换（{binding.observedBranch ?? '新分支'}），当前仍锁存原事项，未自动改绑。
           </div>
         )}
@@ -202,7 +208,7 @@ export function createNativeSessionPanelSection(
         {activePains.length > 0 && (
           <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 3 }}>
             {activePains.slice(0, 3).map(pain => (
-              <li key={pain.painId} style={{ color: pain.severity === 'danger' ? '#ef4444' : '#d97706', fontSize: 12 }}>
+              <li key={pain.painId} style={{ color: pain.severity === 'danger' ? 'var(--wn-pain-danger, #f87171)' : 'var(--wn-pain-warning, #f59e0b)', fontSize: 12 }}>
                 {pain.summary}
               </li>
             ))}
@@ -215,8 +221,8 @@ export function createNativeSessionPanelSection(
           onClick={() => jumpToWorkbench(dshCtx, binding.entityId, storeAccessor, onJumpToEntity)}
           style={{
             alignSelf: 'flex-start', height: 26, padding: '0 10px', borderRadius: 7,
-            border: '1px solid var(--wn-accent, #1d4ed8)', background: 'var(--wn-accent-soft, rgba(29,78,216,0.12))',
-            color: 'var(--wn-accent, #1d4ed8)', fontSize: 12, cursor: 'pointer'
+            border: '1px solid var(--wn-accent, #60a5fa)', background: 'var(--wn-accent-soft, rgba(96,165,250,0.14))',
+            color: 'var(--wn-accent, #60a5fa)', fontSize: 12, cursor: 'pointer'
           }}
         >
           在工作台查看 ↗

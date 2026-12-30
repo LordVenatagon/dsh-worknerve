@@ -42,27 +42,22 @@ export type WorkNerveV2StoreOptions = Readonly<{
 }>;
 
 export type WorkNerveV2Store = Readonly<{
-  subscribe: (listener: () => void) => () => void;
-  getState: () => WorkNerveV2ClientState;
-  destroy: () => void;
-  refresh: () => Promise<void>;
-  pushSpatialBack: (entry: SpatialBackEntry) => void;
-  popSpatialBack: () => SpatialBackEntry | null;
+  subscribe: (listener: () => void) => () => void; getState: () => WorkNerveV2ClientState;
+  destroy: () => void; refresh: () => Promise<void>;
+  pushSpatialBack: (entry: SpatialBackEntry) => void; popSpatialBack: () => SpatialBackEntry | null;
   updateViewSpec: (patch: Partial<Omit<ViewSpecV2, 'version'>>) => Promise<ViewSpecV2>;
   undoViewSpec: () => Promise<ViewSpecV2>;
   enterVerticalLeaf: (entityId: string, cameraSnapshot: CameraAnchorSnapshot) => void;
   exitVerticalLeaf: () => SpatialBackEntry | null;
-  toggleGroup: (groupId: string) => void;
-  selectEntity: (id: string | null) => void;
-  hoverEntity: (id: string | null) => void;
-  setLoginModal: (open: boolean, tab?: 'everyday' | 'maintainer') => void;
-  setSearchOpen: (open: boolean) => void;
-  setLastTakeaway: (text: string | null) => void;
-  setLastToast: (text: string | null) => void;
+  toggleGroup: (groupId: string) => void; selectEntity: (id: string | null) => void; hoverEntity: (id: string | null) => void;
+  setLoginModal: (open: boolean, tab?: 'everyday' | 'maintainer') => void; setSearchOpen: (open: boolean) => void;
+  setLastTakeaway: (text: string | null) => void; setLastToast: (text: string | null) => void;
   ackPain: (entityId: string, painId: string) => Promise<Readonly<{ ok: boolean; error?: string }>>;
   invokeTool: (toolName: string, args?: Record<string, unknown>, sessionId?: string) => Promise<Readonly<Record<string, unknown>>>;
   submitLogin: (payload: Record<string, unknown>) => Promise<Readonly<Record<string, unknown>>>;
   promoteSession: (sessionId: string, entityId?: string | null) => Promise<Readonly<Record<string, unknown>>>;
+  rebindSession: (sessionId: string, entityId: string) => Promise<boolean>;
+  latchSession: (sessionId: string, entityId: string, ephemeralCapsule?: boolean) => Promise<boolean>;
 }>;
 
 type MutableStatePatch = { -readonly [K in keyof WorkNerveV2ClientState]?: WorkNerveV2ClientState[K] };
@@ -168,20 +163,24 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
 
   const listeners = new Set<() => void>();
   const localUndoStack: ViewSpecV2[] = [];
-  let destroyed = false;
-  let dataStream: EventSource | null = null;
-  let neuralStream: EventSource | null = null;
-  let dataOpen = false;
-  let neuralOpen = false;
+  let destroyed = false, dataOpen = false, neuralOpen = false, reconciledUndoOffset = 0;
+  let dataStream: EventSource | null = null, neuralStream: EventSource | null = null;
 
   const setState = (patch: MutableStatePatch): void => {
     if (destroyed) return;
     state = Object.freeze({ ...state, ...patch });
-    for (const listener of [...listeners]) {
-      try { listener(); } catch { /* isolate subscriber error */ }
-    }
+    for (const listener of [...listeners]) { try { listener(); } catch { /* isolate subscriber */ } }
   };
   const persistMemory = () => saveViewMemory(storage, state.viewSpec, state.collapsedGroups);
+  const adjustUndo = (rawDepth: number, rawCanUndo?: boolean) => {
+    const undoDepth = Math.max(0, rawDepth - reconciledUndoOffset);
+    return { undoDepth, canUndoView: undoDepth > 0 && rawCanUndo !== false };
+  };
+  const refreshSessions = () => requestJson('/sessions?includeEphemeral=1').then((sessRes) => {
+    if (!destroyed && sessRes.ok && Array.isArray(sessRes.data.sessions)) {
+      setState({ sessions: Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]) });
+    }
+  }).catch(() => {});
 
   async function requestJson(subPath: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
     if (!fetchFn) return { ok: false, status: 0, data: { ok: false, error: 'fetch is unavailable' } };
@@ -216,12 +215,15 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
       if (viewRes.ok && viewRes.data.viewSpec && typeof viewRes.data.viewSpec === 'object') {
         const serverSpec = normalizeViewSpec(viewRes.data.viewSpec as Partial<ViewSpecV2>, DEFAULT_CLIENT_VIEW_SPEC_V2);
         const serverUndoDepth = typeof viewRes.data.undoDepth === 'number' ? viewRes.data.undoDepth : 0;
-        if (serverUndoDepth === 0 && isDefaultViewSpec(serverSpec) && !isDefaultViewSpec(state.viewSpec)) {
+        if (serverUndoDepth === 0 && isDefaultViewSpec(serverSpec) && !isDefaultViewSpec(state.viewSpec)
+          && JSON.stringify(state.viewSpec) !== JSON.stringify(serverSpec)) {
           shouldPushLocalView = true;
+          reconciledUndoOffset = 1;
+          patch.canUndoView = false;
+          patch.undoDepth = 0;
         } else {
           patch.viewSpec = serverSpec;
-          if (typeof viewRes.data.canUndo === 'boolean') patch.canUndoView = viewRes.data.canUndo;
-          if (typeof viewRes.data.undoDepth === 'number') patch.undoDepth = viewRes.data.undoDepth;
+          Object.assign(patch, adjustUndo(serverUndoDepth, typeof viewRes.data.canUndo === 'boolean' ? viewRes.data.canUndo : undefined));
         }
       }
       if (sessRes.ok && Array.isArray(sessRes.data.sessions)) {
@@ -241,51 +243,48 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
   const connectStreams = (): void => {
     const EventSourceCtor = typeof globalThis !== 'undefined' ? globalThis.EventSource : undefined;
     if (destroyed || typeof EventSourceCtor !== 'function') return;
-    let hadSseError = false;
+    let dataStreamErrored = false, neuralStreamErrored = false;
     const syncConn = () => setState({ sseConnected: dataOpen || neuralOpen });
     const since = state.snapshot ? `?since=${state.snapshot.commitSeq}` : '';
     try {
       dataStream = new EventSourceCtor(`${basePath}/stream${since}`);
-      dataStream.onopen = () => {
-        const shouldRefresh = hadSseError;
-        hadSseError = false;
-        dataOpen = true;
-        syncConn();
-        if (shouldRefresh) void refresh();
-      };
-      dataStream.onerror = () => { hadSseError = true; dataOpen = false; syncConn(); };
+      dataStream.onopen = () => { const r = dataStreamErrored; dataStreamErrored = false; dataOpen = true; syncConn(); if (r) void refresh(); };
+      dataStream.onerror = () => { dataStreamErrored = true; dataOpen = false; syncConn(); };
+      dataStream.addEventListener('ready', (ev: Event) => {
+        if (destroyed) return;
+        try {
+          const p = JSON.parse((ev as MessageEvent<string>).data) as { headCommitSeq?: number };
+          if (typeof p.headCommitSeq === 'number' && p.headCommitSeq > (state.snapshot?.commitSeq ?? -1)) void refresh();
+        } catch { /* ignore malformed ready */ }
+      });
       dataStream.addEventListener('delta', (ev: Event) => {
         if (destroyed) return;
         try {
           const delta = JSON.parse((ev as MessageEvent<string>).data) as SseDeltaEnvelope;
           if (!state.snapshot || delta.fromCommitSeq > state.snapshot.commitSeq) { void refresh(); return; }
           setState({ snapshot: applySseDelta(state.snapshot, delta) });
-          if (delta.fromCommitSeq === 0) void refresh();
+          const nonEntityUpdate = delta.toCommitSeq > delta.fromCommitSeq
+            && delta.upsertedEntities.length === 0 && delta.removedEntityIds.length === 0;
+          if (delta.fromCommitSeq === 0 || nonEntityUpdate) void refresh();
         } catch { /* ignore malformed delta */ }
       });
     } catch { dataStream = null; }
     try {
       neuralStream = new EventSourceCtor(`${basePath}/neural-stream`);
-      neuralStream.onopen = () => {
-        const shouldRefresh = hadSseError;
-        hadSseError = false;
-        neuralOpen = true;
-        syncConn();
-        if (shouldRefresh) void refresh();
-      };
-      neuralStream.onerror = () => { hadSseError = true; neuralOpen = false; syncConn(); };
+      neuralStream.onopen = () => { const r = neuralStreamErrored; neuralStreamErrored = false; neuralOpen = true; syncConn(); if (r) void refresh(); };
+      neuralStream.onerror = () => { neuralStreamErrored = true; neuralOpen = false; syncConn(); };
       const applyNeuralViewSpec = (rawData: string, isReady: boolean) => {
         if (destroyed) return;
         try {
           const p = JSON.parse(rawData) as { viewSpec?: Partial<ViewSpecV2>; canUndo?: boolean; undoDepth?: number };
           if (!p.viewSpec) return;
           const nextSpec = normalizeViewSpec(p.viewSpec, DEFAULT_CLIENT_VIEW_SPEC_V2);
-          const nextUndoDepth = typeof p.undoDepth === 'number' ? p.undoDepth : state.undoDepth;
-          if (isReady && nextUndoDepth === 0 && isDefaultViewSpec(nextSpec) && !isDefaultViewSpec(state.viewSpec)) return;
+          const rawDepth = typeof p.undoDepth === 'number' ? p.undoDepth : state.undoDepth + reconciledUndoOffset;
+          if (isReady && rawDepth === 0 && isDefaultViewSpec(nextSpec) && !isDefaultViewSpec(state.viewSpec)) return;
+          const focusChanged = nextSpec.focusEntityId && nextSpec.focusEntityId !== state.viewSpec.focusEntityId;
           setState({
-            viewSpec: nextSpec,
-            canUndoView: typeof p.canUndo === 'boolean' ? p.canUndo : state.canUndoView,
-            undoDepth: nextUndoDepth
+            viewSpec: nextSpec, ...adjustUndo(rawDepth, typeof p.canUndo === 'boolean' ? p.canUndo : undefined),
+            ...(focusChanged ? { selectedEntityId: nextSpec.focusEntityId } : {})
           });
           persistMemory();
         } catch { /* ignore malformed view-spec */ }
@@ -296,8 +295,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
         if (destroyed) return;
         try {
           const p = JSON.parse((ev as MessageEvent<string>).data) as { type?: string; action?: string; sessionId?: string; binding?: SessionBindingV2 | null };
-          const removeId = (p.type === 'unbound' || p.action === 'unbind') ? p.sessionId : undefined;
-          setState({ sessions: upsertSessionList(state.sessions, p.binding, removeId) });
+          setState({ sessions: upsertSessionList(state.sessions, p.binding, (p.type === 'unbound' || p.action === 'unbind') ? p.sessionId : undefined) });
         } catch { /* ignore malformed session-binding */ }
       });
     } catch { neuralStream = null; }
@@ -337,21 +335,25 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
   };
 
   const exitVerticalLeaf = (): SpatialBackEntry | null => {
+    const hadLeaf = Boolean(state.viewSpec.verticalLeafEntityId);
     const popped = popSpatialBack();
-    if (popped) return popped;
-    if (state.viewSpec.verticalLeafEntityId) {
+    if (!popped && hadLeaf) {
       setState({ viewSpec: normalizeViewSpec({ verticalLeafEntityId: null }, state.viewSpec) });
       persistMemory();
     }
-    return null;
+    if (hadLeaf || popped) {
+      const nextLeaf = popped ? popped.verticalLeafEntityId : null;
+      void requestJson('/view-spec', { method: 'POST', body: JSON.stringify({ viewSpec: { verticalLeafEntityId: nextLeaf } }) }).catch(() => {});
+    }
+    return popped;
   };
 
   const syncServerViewSpec = (data: Record<string, unknown>): ViewSpecV2 => {
     const auth = normalizeViewSpec(data.viewSpec as Partial<ViewSpecV2>, DEFAULT_CLIENT_VIEW_SPEC_V2);
+    const rawDepth = typeof data.undoDepth === 'number' ? data.undoDepth : localUndoStack.length + reconciledUndoOffset;
     setState({
       viewSpec: auth,
-      canUndoView: typeof data.canUndo === 'boolean' ? data.canUndo : localUndoStack.length > 0,
-      undoDepth: typeof data.undoDepth === 'number' ? data.undoDepth : localUndoStack.length
+      ...adjustUndo(rawDepth, typeof data.canUndo === 'boolean' ? data.canUndo : undefined)
     });
     persistMemory();
     return auth;
@@ -425,23 +427,39 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
   };
 
   const promoteSession = async (sessionId: string, entityId?: string | null): Promise<Readonly<Record<string, unknown>>> => {
-    const res = await requestJson('/sessions/promote', {
-      method: 'POST',
-      body: JSON.stringify({ sessionId, ...(entityId ? { entityId } : {}) })
-    });
+    const res = await requestJson('/sessions/promote', { method: 'POST', body: JSON.stringify({ sessionId, ...(entityId ? { entityId } : {}) }) });
     if (res.ok) {
       const binding = res.data.binding && typeof res.data.binding === 'object' ? (res.data.binding as SessionBindingV2) : null;
-      setState({
-        ...(binding ? { sessions: upsertSessionList(state.sessions, binding) } : {}),
-        lastToast: '已转入 DSH 原生会话栏'
-      });
-      void requestJson('/sessions?includeEphemeral=1').then((sessRes) => {
-        if (!destroyed && sessRes.ok && Array.isArray(sessRes.data.sessions)) {
-          setState({ sessions: Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]) });
-        }
-      }).catch(() => {});
+      setState({ ...(binding ? { sessions: upsertSessionList(state.sessions, binding) } : {}), lastToast: binding ? '已转入 DSH 原生会话栏' : '已打开 DSH 原生会话（当前未绑定事项）' });
+      void refreshSessions();
     }
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
+  };
+
+  const rebindSession = async (sessionId: string, entityId: string): Promise<boolean> => {
+    const sid = sessionId.trim(), target = entityId.trim();
+    if (!sid || !target) return false;
+    const matched = state.snapshot?.entities.find((e) => e.id === target)?.id
+      ?? state.snapshot?.entities.find((e) => target.toLowerCase().includes(e.id.toLowerCase()))?.id;
+    const res = matched || !target.includes('/')
+      ? await requestJson('/sessions/bind', { method: 'POST', body: JSON.stringify({ sessionId: sid, entityId: matched ?? target }) })
+      : await requestJson('/sessions/latch', { method: 'POST', body: JSON.stringify({ sessionId: sid, branch: target }) });
+    if (res.ok) {
+      const binding = res.data.binding && typeof res.data.binding === 'object' ? (res.data.binding as SessionBindingV2) : null;
+      if (binding) setState({ sessions: upsertSessionList(state.sessions, binding), lastToast: `已改绑至 ${binding.entityId}` });
+      void refreshSessions();
+    }
+    return res.ok;
+  };
+
+  const latchSession = async (sessionId: string, entityId: string, ephemeralCapsule = true): Promise<boolean> => {
+    const sid = sessionId.trim(), eid = entityId.trim();
+    if (!sid || !eid) return false;
+    const res = await requestJson('/sessions/latch', { method: 'POST', body: JSON.stringify({ sessionId: sid, explicitEntityId: eid, ephemeralCapsule }) });
+    if (res.ok && res.data.binding && typeof res.data.binding === 'object') {
+      setState({ sessions: upsertSessionList(state.sessions, res.data.binding as SessionBindingV2) });
+    }
+    return res.ok;
   };
 
   if (options.enableSse === true || (options.enableSse !== false && typeof window !== 'undefined')) connectStreams();
@@ -465,6 +483,6 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     setSearchOpen: (open: boolean) => setState({ searchOpen: open }),
     setLastTakeaway: (text: string | null) => setState({ lastTakeaway: text }),
     setLastToast: (text: string | null) => setState({ lastToast: text }),
-    ackPain, invokeTool, submitLogin, promoteSession
+    ackPain, invokeTool, submitLogin, promoteSession, rebindSession, latchSession
   });
 }

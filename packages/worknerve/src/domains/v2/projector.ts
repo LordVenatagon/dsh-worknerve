@@ -110,22 +110,34 @@ function foldSingleFact(state: KernelFoldState, fact: KernelFactEnvelope): Kerne
     }
     case 'entity.claim': {
       const p = fact.payload as KernelFactEnvelope<'entity.claim'>['payload'];
-      const { ledger: claims } = recordEntityClaim(state.claims, p);
+      const { ledger: claims, accepted } = recordEntityClaim(state.claims, p);
+      if (!accepted) return state;
       let identities = state.identities;
       const prev = state.entities[p.entityId];
       const keys = new Set<string>(prev?.participantKeys ?? []);
       for (const ref of p.participants ?? []) { identities = observeExternalAccount(identities, ref); keys.add(makeExternalAccountKey(ref)); }
-      const isPortal = p.facet === 'portal.lifecycle';
-      const keepPrev = Boolean(prev?.hasPortalClaim && !isPortal);
-      const scheduleState = p.scheduleState ?? prev?.scheduleState;
+      const facetName = p.facet as string;
+      const isAuthoritative = facetName === 'portal.lifecycle' || facetName === 'calendar.plan';
+      const prevClaims = state.claims[p.entityId] as Record<string, unknown> | undefined;
+      const prevHasAuthoritative = Boolean(prev?.hasPortalClaim || prevClaims?.['portal.lifecycle'] || prevClaims?.['calendar.plan']);
+      const protectPrevFields = Boolean(
+        !isAuthoritative && prev && (
+          prevHasAuthoritative || prev.title.trim().length > 0 ||
+          prev.scheduleState === 'scheduled' || prev.startDate !== null || prev.plannedDate !== null
+        )
+      );
+      const keepPrevModeSpace = Boolean(prev && !isAuthoritative && prevHasAuthoritative);
+      const scheduleState = protectPrevFields ? prev!.scheduleState : (p.scheduleState ?? prev?.scheduleState);
       const nextEntity: FoldedEntityRecord = {
-        entityId: p.entityId, workMode: keepPrev ? prev!.workMode : p.workMode,
-        spaceId: keepPrev ? prev!.spaceId : p.spaceId, title: p.title?.trim() || prev?.title || p.entityId,
-        sourceId: isPortal || !prev?.hasPortalClaim ? p.sourceId : prev.sourceId,
-        hasPortalClaim: Boolean(prev?.hasPortalClaim || isPortal),
+        entityId: p.entityId,
+        workMode: keepPrevModeSpace ? prev!.workMode : p.workMode,
+        spaceId: keepPrevModeSpace ? prev!.spaceId : p.spaceId,
+        title: protectPrevFields ? (prev!.title.trim() ? prev!.title : (p.title?.trim() || p.entityId)) : (p.title?.trim() || prev?.title || p.entityId),
+        sourceId: protectPrevFields ? prev!.sourceId : (isAuthoritative || !prevHasAuthoritative ? p.sourceId : prev!.sourceId),
+        hasPortalClaim: Boolean(prevHasAuthoritative || isAuthoritative),
         ...(scheduleState !== undefined ? { scheduleState } : {}),
-        startDate: p.startDate !== undefined ? p.startDate : (prev?.startDate ?? null),
-        plannedDate: p.plannedDate !== undefined ? p.plannedDate : (prev?.plannedDate ?? null),
+        startDate: protectPrevFields ? prev!.startDate : (p.startDate !== undefined ? p.startDate : (prev?.startDate ?? null)),
+        plannedDate: protectPrevFields ? prev!.plannedDate : (p.plannedDate !== undefined ? p.plannedDate : (prev?.plannedDate ?? null)),
         participantKeys: [...keys], participantRoles: { ...(prev?.participantRoles ?? {}), ...(p.participantRoles ?? {}) }
       };
       return { ...state, claims, identities, entities: { ...state.entities, [p.entityId]: nextEntity } };

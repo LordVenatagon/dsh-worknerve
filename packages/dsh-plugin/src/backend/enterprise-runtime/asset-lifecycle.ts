@@ -489,16 +489,195 @@ export function buildEphemeralGitAuthContext(
   });
 }
 
+function skipQuotedOrComment(source: string, index: number): number {
+  const ch = source[index];
+  const next = source[index + 1];
+  if (ch === '/' && next === '/') {
+    const nl = source.indexOf('\n', index + 2);
+    return nl < 0 ? source.length : nl + 1;
+  }
+  if (ch === '/' && next === '*') {
+    const end = source.indexOf('*/', index + 2);
+    return end < 0 ? source.length : end + 2;
+  }
+  if (ch === '\'' || ch === '"' || ch === '`') {
+    let i = index + 1;
+    while (i < source.length) {
+      if (source[i] === '\\') { i += 2; continue; }
+      if (source[i] === ch) return i + 1;
+      i += 1;
+    }
+    return source.length;
+  }
+  return index;
+}
+
+function stripParamListTypes(paramText: string): string {
+  // paramText is the interior of `(...)` for a confirmed function/arrow parameter list.
+  let out = '';
+  let i = 0;
+  const len = paramText.length;
+  let brace = 0, angle = 0, paren = 0, bracket = 0;
+  while (i < len) {
+    const sk = skipQuotedOrComment(paramText, i);
+    if (sk > i) { out += paramText.slice(i, sk); i = sk; continue; }
+    const c = paramText[i];
+    if (brace === 0 && angle === 0 && paren === 0 && bracket === 0 && (c === ':' || (c === '?' && paramText.slice(i + 1).trimStart().startsWith(':')))) {
+      if (c === '?') i += 1;
+      while (i < len && /\s/.test(paramText[i])) i += 1;
+      i += 1; // skip ':'
+      let tBrace = 0, tAngle = 0, tParen = 0, tBracket = 0;
+      while (i < len) {
+        const tsk = skipQuotedOrComment(paramText, i);
+        if (tsk > i) { i = tsk; continue; }
+        const tc = paramText[i];
+        if (tBrace === 0 && tAngle === 0 && tParen === 0 && tBracket === 0 && (tc === ',' || tc === '=')) break;
+        if (tc === '=' && paramText[i + 1] === '>') { i += 2; continue; }
+        if (tc === '{') tBrace += 1; else if (tc === '}') tBrace -= 1;
+        else if (tc === '<') tAngle += 1; else if (tc === '>' && tAngle > 0) tAngle -= 1;
+        else if (tc === '(') tParen += 1; else if (tc === ')') tParen -= 1;
+        else if (tc === '[') tBracket += 1; else if (tc === ']') tBracket -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '{') brace += 1; else if (c === '}') brace -= 1;
+    else if (c === '<') angle += 1; else if (c === '>' && angle > 0) angle -= 1;
+    else if (c === '(') paren += 1; else if (c === ')') paren -= 1;
+    else if (c === '[') bracket += 1; else if (c === ']') bracket -= 1;
+    out += paramText[i++];
+  }
+  return out;
+}
+
+function stripBalancedFunctionSignatures(source: string): string {
+  const len = source.length;
+  let out = '';
+  let i = 0;
+  const openParenOutOffsets: number[] = [];
+  while (i < len) {
+    const skipped = skipQuotedOrComment(source, i);
+    if (skipped > i) {
+      out += source.slice(i, skipped);
+      i = skipped;
+      continue;
+    }
+    if (source[i] === '(') {
+      openParenOutOffsets.push(out.length);
+      out += '(';
+      i += 1;
+      continue;
+    }
+    if (source[i] !== ')') {
+      out += source[i++];
+      continue;
+    }
+    const matchingOpen = openParenOutOffsets.pop();
+    out += ')';
+    i += 1;
+    let j = i;
+    while (j < len && /\s/.test(source[j])) j += 1;
+
+    const isDirectFnBody = j < len && (source[j] === '{' || (source[j] === '=' && source[j + 1] === '>'));
+    if (isDirectFnBody) {
+      if (matchingOpen !== undefined) {
+        const beforeWord = /([A-Za-z0-9_$]+)\s*$/.exec(out.slice(0, matchingOpen))?.[1];
+        const isControlFlow = beforeWord !== undefined && /^(?:if|while|for|switch|with)$/.test(beforeWord);
+        if (!isControlFlow) {
+          const inner = out.slice(matchingOpen + 1, out.length - 1);
+          out = out.slice(0, matchingOpen + 1) + stripParamListTypes(inner) + ')';
+        }
+      }
+      continue;
+    }
+    if (j >= len || source[j] !== ':') continue;
+
+    let k = j + 1;
+    let brace = 0, angle = 0, paren = 0, bracket = 0;
+    let hasType = false;
+    let expectingOperand = true;
+    let matchedEnd = -1;
+
+    while (k < len) {
+      const sk = skipQuotedOrComment(source, k);
+      if (sk > k) {
+        if (brace === 0 && angle === 0 && paren === 0 && bracket === 0 && source[k] !== '/') {
+          hasType = true;
+          expectingOperand = false;
+        }
+        k = sk;
+        continue;
+      }
+      const c = source[k];
+      if (brace === 0 && angle === 0 && paren === 0 && bracket === 0) {
+        if (c === '=' && source[k + 1] === '>') {
+          if (hasType) matchedEnd = k;
+          break;
+        }
+        if (c === '{') {
+          if (hasType && !expectingOperand) { matchedEnd = k; break; }
+          brace = 1;
+          k += 1;
+          continue;
+        }
+        if (/\s/.test(c)) { k += 1; continue; }
+        if (c === '|' || c === '&') { expectingOperand = true; k += 1; continue; }
+        if (c === '<') { angle = 1; hasType = true; expectingOperand = false; k += 1; continue; }
+        if (c === '(') { paren = 1; hasType = true; expectingOperand = false; k += 1; continue; }
+        if (c === '[') { bracket = 1; hasType = true; expectingOperand = false; k += 1; continue; }
+        if (/[A-Za-z0-9_$.]/.test(c)) {
+          let wEnd = k + 1;
+          while (wEnd < len && /[A-Za-z0-9_$]/.test(source[wEnd])) wEnd += 1;
+          const word = source.slice(k, wEnd);
+          hasType = true;
+          expectingOperand = word === 'readonly' || word === 'keyof' || word === 'typeof' || word === 'asserts' || word === 'is';
+          k = wEnd;
+          continue;
+        }
+        break;
+      }
+      if (c === '=' && source[k + 1] === '>') { k += 2; continue; }
+      if (c === '{') brace += 1;
+      else if (c === '}') {
+        brace -= 1;
+        if (brace === 0 && angle === 0 && paren === 0 && bracket === 0) { hasType = true; expectingOperand = false; }
+      } else if (c === '<') angle += 1;
+      else if (c === '>') {
+        if (angle > 0) angle -= 1;
+        if (brace === 0 && angle === 0 && paren === 0 && bracket === 0) { hasType = true; expectingOperand = false; }
+      } else if (c === '(') paren += 1;
+      else if (c === ')') {
+        paren -= 1;
+        if (brace === 0 && angle === 0 && paren === 0 && bracket === 0) { hasType = true; expectingOperand = false; }
+      } else if (c === '[') bracket += 1;
+      else if (c === ']') {
+        bracket -= 1;
+        if (brace === 0 && angle === 0 && paren === 0 && bracket === 0) { hasType = true; expectingOperand = false; }
+      }
+      k += 1;
+    }
+
+    if (matchedEnd > j) {
+      if (matchingOpen !== undefined) {
+        const inner = out.slice(matchingOpen + 1, out.length - 1);
+        out = out.slice(0, matchingOpen + 1) + stripParamListTypes(inner) + ')';
+      }
+      out += ' ';
+      i = matchedEnd;
+    }
+  }
+  return out;
+}
+
 function stripLeanTsAnnotations(source: string): string {
   // Lightweight, zero-dependency type-erasure for lean everyday member installs
   // (full TypeScript compilation stays strictly isolated inside Workshop l2-hot-loader).
-  return source
+  const withoutBlocks = source
     .replace(/^\s*import\s+type\s+[^;\n]+;?\s*$/gm, '')
     .replace(/^\s*export\s+(?:type|interface)\s+[A-Za-z0-9_$]+[\s\S]*?(?:\n\}|;)\s*$/gm, '')
-    .replace(/^\s*(?:type|interface)\s+[A-Za-z0-9_$]+[\s\S]*?(?:\n\}|;)\s*$/gm, '')
+    .replace(/^\s*(?:type|interface)\s+[A-Za-z0-9_$]+[\s\S]*?(?:\n\}|;)\s*$/gm, '');
+  return stripBalancedFunctionSignatures(withoutBlocks)
     .replace(/(\b(?:const|let|var)\s+[A-Za-z0-9_$]+)\s*:\s*[^=;\n]+(?==)/g, '$1 ')
-    .replace(/([(,]\s*(?:\.\.\.)?[A-Za-z0-9_$]+)\??\s*:\s*[^=,)\n]+(?=[,)=])/g, '$1')
-    .replace(/(\))\s*:\s*[A-Za-z0-9_$<>\[\]|&.\s,?]+(?=\s*(?:=>|\{))/g, '$1')
     .replace(/\s+as\s+(?:const|[A-Za-z0-9_$<>\[\]|&.\s]+)(?=[,;)\]\n}])/g, '');
 }
 

@@ -7,7 +7,7 @@ import { ensureWorkNerveV2Styles, resolveDshThemeMode } from './tokens.ts';
 import { createWorkNerveV2Store, type WorkNerveV2Store } from './store.ts';
 import {
   MS_PER_DAY, TIMELINE_HEADER_HEIGHT, buildTimelineLayout, createTimelineCanvasRenderer,
-  hitTestTimelinePoint, zoomCameraAtPointer, type TimelineCamera, type TimelineCanvasRenderer
+  hitTestTimelinePoint, parseCivilDateMs, zoomCameraAtPointer, type TimelineCamera, type TimelineCanvasRenderer
 } from './timeline-engine.ts';
 import {
   ContainerSearchBar, CopyChip, CustomSelect, EpistemicPill, WorkModeGlyph, type CustomSelectOption
@@ -16,18 +16,17 @@ import { HierarchyTree } from './HierarchyTree.tsx';
 import { VerticalLeafTimeline } from './VerticalLeafTimeline.tsx';
 import {
   UnifiedLoginModal, type UnifiedGitOpsAction, type UnifiedGitOpsResult, type UnifiedLoginResult,
-  type UnifiedLoginSubmitPayload, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult
+  type UnifiedLoginSubmitPayload, type UnifiedOssProbeResult, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult
 } from './UnifiedLoginModal.tsx';
 import { BottomCapsule } from './BottomCapsule.tsx';
 
 /**
  * Layer 4 Track C: Top-Level React 19 TSX WorkNerve v2 Workbench Shell (ADR-0008 v2).
- * Composes unified tokens, reactive store, hybrid DOM tree + Canvas 2D timeline,
- * Decision A2 full-screen vertical leaf timeline, Decision A1+A5 frosted bottom capsule,
- * container-scoped Ctrl+F search, persistent filter badge, and UnifiedLoginModal.
+ * Hybrid DOM tree + Canvas 2D timeline, Decision A2 leaf view, Decision A1+A5 capsule, UnifiedLoginModal.
  */
 
-const BOTTOM_SAFE_PADDING = 108;
+const BASE_BOTTOM_SAFE_PADDING = 116;
+const EXPANDED_BOTTOM_SAFE_PADDING = 196;
 const ZOOM_PX: Readonly<Record<ViewZoomPreset, number>> = Object.freeze({ day: 42, week: 18, month: 7.5, quarter: 3.6 });
 const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[] = Object.freeze([
   { preset: 'day', label: '日' }, { preset: 'week', label: '周' }, { preset: 'month', label: '月' }, { preset: 'quarter', label: '季' }
@@ -41,14 +40,9 @@ const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({
 });
 
 export type WorkNerveV2AppProps = Readonly<{
-  store?: WorkNerveV2Store;
-  dshCtx?: any;
-  basePath?: string;
-  themeId?: string | null;
-  initialSnapshot?: ProjectedWorkspaceSnapshot;
-  initialViewSpec?: ViewSpecV2;
-  fetchImpl?: typeof fetch;
-  enableSse?: boolean;
+  store?: WorkNerveV2Store; dshCtx?: any; basePath?: string; themeId?: string | null;
+  initialSnapshot?: ProjectedWorkspaceSnapshot; initialViewSpec?: ViewSpecV2;
+  fetchImpl?: typeof fetch; enableSse?: boolean;
 }>;
 
 function formatToolTakeaway(query: string, res: Readonly<Record<string, unknown>>): string {
@@ -99,13 +93,28 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<TimelineCanvasRenderer | null>(null);
   const dragRef = useRef<{ x: number; y: number; centerDateMs: number; scrollY: number; moved: boolean } | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverCardPinned, setHoverCardPinned] = useState(false);
+  const [scanningL0, setScanningL0] = useState(false);
+  const effectiveBottomSafePadding = state.lastTakeaway ? EXPANDED_BOTTOM_SAFE_PADDING : BASE_BOTTOM_SAFE_PADDING;
   const [camera, setCamera] = useState<TimelineCamera>(() => ({
     centerDateMs: Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'week'],
-    scrollY: 0, viewportWidth: 960, viewportHeight: 540, bottomSafePadding: BOTTOM_SAFE_PADDING
+    scrollY: 0, viewportWidth: 960, viewportHeight: 540, bottomSafePadding: BASE_BOTTOM_SAFE_PADDING
   }));
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
+  }, []);
+  const scheduleHoverClear = useCallback(() => {
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => { hoverTimerRef.current = null; setHoverPos(null); store.hoverEntity(null); }, 200);
+  }, [clearHoverTimer, store]);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+  useEffect(() => {
+    setCamera(prev => (prev.bottomSafePadding === effectiveBottomSafePadding ? prev : { ...prev, bottomSafePadding: effectiveBottomSafePadding }));
+  }, [effectiveBottomSafePadding]);
 
   const themeMode = useMemo(() => {
     if (typeof themeId === 'string') return resolveDshThemeMode(themeId);
@@ -127,12 +136,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        store.setSearchOpen(true);
-      }
-    };
+    const onKeyDown = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); store.setSearchOpen(true); } };
     el.addEventListener('keydown', onKeyDown);
     return () => el.removeEventListener('keydown', onKeyDown);
   }, [store]);
@@ -140,23 +144,47 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const layout = useMemo(() => (state.snapshot ? buildTimelineLayout(state.snapshot, state.viewSpec, state.collapsedGroups) : null), [state.snapshot, state.viewSpec, state.collapsedGroups]);
   const activePainCountByEntity = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const pain of state.snapshot?.pains ?? []) {
-      if (!pain.presentationMuted && pain.entityId) counts[pain.entityId] = (counts[pain.entityId] ?? 0) + 1;
-    }
+    for (const pain of state.snapshot?.pains ?? []) if (!pain.presentationMuted && pain.entityId) counts[pain.entityId] = (counts[pain.entityId] ?? 0) + 1;
     return counts;
   }, [state.snapshot]);
   const staleSources = useMemo(() => (state.snapshot?.sources ?? []).filter(s => s.health !== 'fresh'), [state.snapshot]);
-  const leafEntity = useMemo<ProjectedEntity | null>(() => {
-    const id = state.viewSpec.verticalLeafEntityId;
-    return id && state.snapshot ? (state.snapshot.entities.find(e => e.id === id) ?? null) : null;
-  }, [state.snapshot, state.viewSpec.verticalLeafEntityId]);
+  const leafEntity = useMemo<ProjectedEntity | null>(
+    () => (state.viewSpec.verticalLeafEntityId && state.snapshot ? (state.snapshot.entities.find(e => e.id === state.viewSpec.verticalLeafEntityId) ?? null) : null),
+    [state.snapshot, state.viewSpec.verticalLeafEntityId]
+  );
   const hoveredEntity = useMemo<ProjectedEntity | null>(
     () => (state.hoveredEntityId && state.snapshot ? (state.snapshot.entities.find(e => e.id === state.hoveredEntityId) ?? null) : null),
     [state.hoveredEntityId, state.snapshot]
   );
 
   const clampScrollY = useCallback((rawY: number, totalHeight: number, viewportHeight: number) =>
-    Math.max(0, Math.min(Math.max(0, totalHeight + BOTTOM_SAFE_PADDING - Math.max(120, viewportHeight - TIMELINE_HEADER_HEIGHT)), rawY)), []);
+    Math.max(0, Math.min(Math.max(0, totalHeight + effectiveBottomSafePadding - Math.max(120, viewportHeight - TIMELINE_HEADER_HEIGHT)), rawY)),
+    [effectiveBottomSafePadding]);
+
+  useEffect(() => {
+    const ms = parseCivilDateMs(state.viewSpec.scrollToDate);
+    if (ms !== null) setCamera(prev => ({ ...prev, centerDateMs: ms }));
+  }, [state.viewSpec.scrollToDate]);
+
+  const focusTargetId = state.selectedEntityId ?? state.viewSpec.focusEntityId ?? null;
+  useEffect(() => {
+    if (!focusTargetId || !layout) return;
+    const row = layout.rows.find(r => r.kind === 'entity' && r.entity?.id === focusTargetId);
+    if (!row?.entity) return;
+    const dateMs = parseCivilDateMs(row.entity.currentPlanDate ?? row.entity.startDate);
+    setCamera(prev => {
+      const safeVisH = Math.max(60, prev.viewportHeight - TIMELINE_HEADER_HEIGHT - effectiveBottomSafePadding);
+      let nextScrollY = prev.scrollY;
+      if (row.topY < prev.scrollY) nextScrollY = clampScrollY(row.topY, layout.totalHeight, prev.viewportHeight);
+      else if (row.topY + row.height > prev.scrollY + safeVisH) nextScrollY = clampScrollY(row.topY + row.height - safeVisH, layout.totalHeight, prev.viewportHeight);
+      let nextCenter = prev.centerDateMs;
+      if (dateMs !== null) {
+        const halfSpanMs = ((prev.viewportWidth / 2) / prev.pxPerDay) * MS_PER_DAY;
+        if (dateMs < prev.centerDateMs - halfSpanMs * 0.85 || dateMs > prev.centerDateMs + halfSpanMs * 0.85) nextCenter = dateMs;
+      }
+      return nextScrollY === prev.scrollY && nextCenter === prev.centerDateMs ? prev : { ...prev, scrollY: nextScrollY, centerDateMs: nextCenter };
+    });
+  }, [focusTargetId, layout, effectiveBottomSafePadding, clampScrollY]);
 
   useEffect(() => {
     const wrap = canvasWrapRef.current;
@@ -194,17 +222,13 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     setHoverCardPinned(false);
     store.enterVerticalLeaf(entityId, { scrollY: camera.scrollY, centerDateMs: camera.centerDateMs, pxPerDay: camera.pxPerDay });
   }, [camera.centerDateMs, camera.pxPerDay, camera.scrollY, store]);
-
   const handleExitVerticalLeaf = useCallback(() => {
-    const restored = store.exitVerticalLeaf();
-    if (restored) {
-      setCamera(prev => ({ ...prev, scrollY: restored.scrollY, centerDateMs: restored.centerDateMs, pxPerDay: restored.pxPerDay }));
-    }
+    const r = store.exitVerticalLeaf();
+    if (r) setCamera(prev => ({ ...prev, scrollY: r.scrollY, centerDateMs: r.centerDateMs, pxPerDay: r.pxPerDay }));
   }, [store]);
-
   const handleToggleLayer = useCallback((layerId: LayerId) => {
-    const current = state.viewSpec.activeLayers;
-    const next = current.includes(layerId) ? current.filter(id => id !== layerId) : [...current, layerId];
+    const cur = state.viewSpec.activeLayers;
+    const next = cur.includes(layerId) ? cur.filter(id => id !== layerId) : [...cur, layerId];
     if (next.length > 0) void store.updateViewSpec({ activeLayers: next });
   }, [state.viewSpec.activeLayers, store]);
 
@@ -213,16 +237,14 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     if (!canvas || leafEntity) return;
     const onWheel = (e: WheelEvent) => {
       if (!layout) return;
-      const px = e.clientX - canvas.getBoundingClientRect().left;
+      e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
+        const px = e.clientX - canvas.getBoundingClientRect().left;
         setCamera(prev => zoomCameraAtPointer(prev, px, e.deltaY < 0 ? 1.15 : 1 / 1.15));
       } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        e.preventDefault();
         const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
         setCamera(prev => ({ ...prev, centerDateMs: prev.centerDateMs + (delta / prev.pxPerDay) * MS_PER_DAY }));
       } else {
-        e.preventDefault();
         setCamera(prev => ({ ...prev, scrollY: clampScrollY(prev.scrollY + e.deltaY, layout.totalHeight, prev.viewportHeight) }));
       }
     };
@@ -232,10 +254,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
   useEffect(() => {
     if (!layout) return;
-    setCamera(prev => {
-      const clamped = clampScrollY(prev.scrollY, layout.totalHeight, prev.viewportHeight);
-      return clamped === prev.scrollY ? prev : { ...prev, scrollY: clamped };
-    });
+    setCamera(prev => { const c = clampScrollY(prev.scrollY, layout.totalHeight, prev.viewportHeight); return c === prev.scrollY ? prev : { ...prev, scrollY: c }; });
   }, [clampScrollY, layout?.totalHeight, camera.viewportHeight]);
 
   const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -246,32 +265,22 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
   const handleCanvasPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const localX = e.clientX - rect.left;
-    const localY = e.clientY - rect.top;
+    const localX = e.clientX - rect.left, localY = e.clientY - rect.top;
     const drag = dragRef.current;
     if (drag && layout) {
-      const dx = e.clientX - drag.x;
-      const dy = e.clientY - drag.y;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true;
-      if (drag.moved) {
-        setCamera(prev => ({
-          ...prev,
-          centerDateMs: drag.centerDateMs - (dx / prev.pxPerDay) * MS_PER_DAY,
-          scrollY: clampScrollY(drag.scrollY - dy, layout.totalHeight, prev.viewportHeight)
-        }));
-      }
+      if (drag.moved) setCamera(prev => ({ ...prev, centerDateMs: drag.centerDateMs - (dx / prev.pxPerDay) * MS_PER_DAY, scrollY: clampScrollY(drag.scrollY - dy, layout.totalHeight, prev.viewportHeight) }));
       return;
     }
     if (!layout || !state.snapshot) return;
-    const hit = hitTestTimelinePoint(layout, state.snapshot, camera, localX, localY);
-    const nextId = hit.entity?.id ?? null;
-    if (nextId !== state.hoveredEntityId) store.hoverEntity(nextId);
-    if (nextId) setHoverPos({ x: localX, y: localY });
-  }, [camera, clampScrollY, layout, state.hoveredEntityId, state.snapshot, store]);
+    const nextId = hitTestTimelinePoint(layout, state.snapshot, camera, localX, localY).entity?.id ?? null;
+    if (nextId) { clearHoverTimer(); if (nextId !== state.hoveredEntityId) { store.hoverEntity(nextId); setHoverPos({ x: localX, y: localY }); } }
+    else if (state.hoveredEntityId && !hoverCardPinned) scheduleHoverClear();
+  }, [camera, clampScrollY, clearHoverTimer, hoverCardPinned, layout, scheduleHoverClear, state.hoveredEntityId, state.snapshot, store]);
 
   const handleCanvasPointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    dragRef.current = null;
+    const drag = dragRef.current; dragRef.current = null;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     if (!drag || drag.moved || !layout || !state.snapshot) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -291,14 +300,25 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     const fn = fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
     if (!fn) return { ok: false, reason: 'fetch unavailable' };
     const res = await fn(`${basePath.replace(/\/+$/, '')}${path}`, { headers: { 'content-type': 'application/json' }, ...init });
-    const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    return { ...parsed, status: res.status };
+    return { ...((await res.json().catch(() => ({}))) as Record<string, unknown>), status: res.status };
   }, [basePath, fetchImpl]);
 
-  const handleQueryFacts = useCallback(async (query: string): Promise<string> => {
-    const res = await store.invokeTool('worknerve_query_facts', { searchQuery: query });
-    return formatToolTakeaway(query, res);
-  }, [store]);
+  const handleQueryFacts = useCallback(async (query: string) => formatToolTakeaway(query, await store.invokeTool('worknerve_query_facts', { searchQuery: query })), [store]);
+
+  const handleScanLocalGit = useCallback(async () => {
+    if (scanningL0) return;
+    setScanningL0(true);
+    try {
+      const res = await store.invokeTool('worknerve_sync_source', { sourceId: 'l0-local-git', includeCalendarDays: true });
+      await store.refresh();
+      if (res.ok === false) store.setLastToast(`扫描失败：${String(res.error ?? res.message ?? '未知错误')}`);
+      else {
+        const count = Number(res.ingestedFacts ?? res.entityCount ?? store.getState().snapshot?.entities.length ?? 0);
+        store.setLastToast(count > 0 ? `已扫描本机 Git，同步 ${count} 条动态` : '已完成本机 Git 扫描，未发现新仓库或动态');
+      }
+    } catch (err) { store.setLastToast(`扫描异常：${err instanceof Error ? err.message : String(err)}`); }
+    finally { setScanningL0(false); }
+  }, [scanningL0, store]);
 
   const hoverCardWidth = Math.min(300, Math.max(200, camera.viewportWidth - 24));
 
@@ -368,7 +388,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           <VerticalLeafTimeline entity={leafEntity} snapshot={state.snapshot} onBack={handleExitVerticalLeaf}
             onAckPain={(entityId, painId) => void store.ackPain(entityId, painId)} onSelectRelated={handleEnterVerticalLeaf}
-            bottomSafePadding={BOTTOM_SAFE_PADDING} escapeDisabled={state.loginModalOpen} />
+            bottomSafePadding={effectiveBottomSafePadding} spatialBackDepth={state.spatialBackStack.length} escapeDisabled={state.loginModalOpen} />
         </div>
       ) : (
         <div className="wn-split-body">
@@ -380,7 +400,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
               {layout ? (
                 <HierarchyTree rows={layout.rows} prefixY={layout.prefixY} totalHeight={layout.totalHeight} scrollY={camera.scrollY}
-                  viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)} bottomSafePadding={BOTTOM_SAFE_PADDING}
+                  viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)} bottomSafePadding={effectiveBottomSafePadding}
                   totalEntities={state.snapshot?.entities.length ?? 0} selectedEntityId={state.selectedEntityId} hoveredEntityId={state.hoveredEntityId}
                   activePainCountByEntity={activePainCountByEntity} onToggleGroup={store.toggleGroup} onSelectEntity={store.selectEntity}
                   onHoverEntity={store.hoverEntity} onEnterVerticalLeaf={handleEnterVerticalLeaf}
@@ -391,41 +411,33 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             </div>
           </div>
           <div ref={canvasWrapRef} className="wn-canvas-pane">
-            <canvas
-              ref={canvasRef}
-              data-testid="wn-timeline-canvas"
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handleCanvasPointerMove}
-              onPointerUp={handleCanvasPointerUp}
-              onPointerLeave={() => { if (!hoverCardPinned) { setHoverPos(null); store.hoverEntity(null); } }}
-              onDoubleClick={handleCanvasDoubleClick}
-              style={{ display: 'block', width: '100%', height: '100%', cursor: dragRef.current?.moved ? 'grabbing' : 'grab' }}
-            />
+            <canvas ref={canvasRef} data-testid="wn-timeline-canvas"
+              onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp}
+              onPointerLeave={() => { if (!hoverCardPinned) scheduleHoverClear(); }} onDoubleClick={handleCanvasDoubleClick}
+              style={{ display: 'block', width: '100%', height: '100%', cursor: dragRef.current?.moved ? 'grabbing' : 'grab' }} />
             {state.snapshot && state.snapshot.entities.length === 0 && (
-              <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${TIMELINE_HEADER_HEIGHT}px 16px ${BOTTOM_SAFE_PADDING}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
+              <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${TIMELINE_HEADER_HEIGHT}px 16px ${effectiveBottomSafePadding}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
                 <div style={{ pointerEvents: 'auto', textAlign: 'center', padding: '16px 20px', borderRadius: 12, background: 'var(--wn-bg-elevated)', border: '1px solid var(--wn-border-hairline)', boxShadow: 'var(--wn-shadow-popover)', display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 380 }}>
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>尚未扫描到需求动态 · 立即扫描本机 Git / 连接平台</div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                    <button type="button" style={btnStyle(true)} onClick={() => { void store.invokeTool('worknerve_sync_source', { sourceId: 'l0-local-git' }).then(() => store.refresh()); }}>扫描本机 Git</button>
+                    <button type="button" data-testid="wn-scan-local-git" disabled={scanningL0} style={{ ...btnStyle(true), opacity: scanningL0 ? 0.65 : 1, cursor: scanningL0 ? 'wait' : 'pointer' }} onClick={() => void handleScanLocalGit()}>{scanningL0 ? '正在扫描本机 Git…' : '扫描本机 Git'}</button>
                     <button type="button" style={btnStyle(false)} onClick={() => store.setLoginModal(true, 'everyday')}>连接平台</button>
                   </div>
                 </div>
               </div>
             )}
             {hoveredEntity && hoverPos && (
-              <div
-                data-testid="wn-hover-detail-card"
-                onMouseEnter={() => setHoverCardPinned(true)}
-                onMouseLeave={() => { setHoverCardPinned(false); setHoverPos(null); store.hoverEntity(null); }}
+              <div data-testid="wn-hover-detail-card"
+                onMouseEnter={() => { clearHoverTimer(); setHoverCardPinned(true); }}
+                onMouseLeave={() => { setHoverCardPinned(false); scheduleHoverClear(); }}
                 style={{
-                  position: 'absolute',
+                  position: 'absolute', boxSizing: 'border-box',
                   left: Math.max(12, Math.min(hoverPos.x + 14, camera.viewportWidth - hoverCardWidth - 12)),
-                  top: Math.max(TIMELINE_HEADER_HEIGHT + 8, Math.min(hoverPos.y + 12, camera.viewportHeight - BOTTOM_SAFE_PADDING - 220)),
+                  top: Math.max(TIMELINE_HEADER_HEIGHT + 8, Math.min(hoverPos.y + 12, camera.viewportHeight - effectiveBottomSafePadding - 220)),
                   width: hoverCardWidth, padding: '10px 12px', borderRadius: 10, zIndex: 40, pointerEvents: 'auto',
                   background: 'var(--wn-bg-elevated)', border: '1px solid var(--wn-border-strong)',
                   boxShadow: 'var(--wn-shadow-popover)', display: 'flex', flexDirection: 'column', gap: 6
-                }}
-              >
+                }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <WorkModeGlyph mode={hoveredEntity.workMode} />
                   <strong style={{ flex: 1, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hoveredEntity.title}</strong>
@@ -443,9 +455,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
                     {hoveredEntity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'}
                   </div>
                 )}
-                <button type="button" style={{ ...btnStyle(true), alignSelf: 'flex-start' }} onClick={() => handleEnterVerticalLeaf(hoveredEntity.id)}>
-                  查看纵向动态 ↳
-                </button>
+                <button type="button" style={{ ...btnStyle(true), alignSelf: 'flex-start' }} onClick={() => handleEnterVerticalLeaf(hoveredEntity.id)}>查看纵向动态 ↳</button>
               </div>
             )}
           </div>
@@ -458,6 +468,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         onApplyViewSpec={patch => void store.updateViewSpec(patch)} onUndoView={() => void store.undoViewSpec()}
         onJumpToday={() => setCamera(prev => ({ ...prev, centerDateMs: Date.now() }))}
         onQueryFacts={handleQueryFacts}
+        onLatchSession={(sid, eid) => store.latchSession(sid, eid, true)}
         onPromoteSession={async (sid, eid) => { await store.promoteSession(sid, eid ?? state.selectedEntityId); }}
         onSetTakeaway={store.setLastTakeaway}
       />
@@ -466,6 +477,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         open={state.loginModalOpen} initialTab={state.loginModalTab} sources={state.snapshot?.sources ?? []}
         anchorRef={containerRef} onClose={() => store.setLoginModal(false)}
         onSubmitLogin={async (payload: UnifiedLoginSubmitPayload) => (await store.submitLogin(payload as unknown as Record<string, unknown>)) as unknown as UnifiedLoginResult}
+        onProbeOss={async (url, hint) => (await fetchJson('/sources/probe-oss', { method: 'POST', body: JSON.stringify({ url, platformHint: hint }) })) as unknown as UnifiedOssProbeResult}
         onDryRunPortal={async payload => (await fetchJson('/portal/dry-run', { method: 'POST', body: JSON.stringify(payload) })) as unknown as UnifiedPortalDryRunResult}
         onGitOpsAction={async (action: UnifiedGitOpsAction, payload) => (await fetchJson(`/gitops/${action}`, { method: 'POST', body: JSON.stringify(payload ?? {}) })) as unknown as UnifiedGitOpsResult}
         onExportProfile={async () => (await fetchJson('/profile/export', { method: 'GET' })) as unknown as UnifiedProfileExportResult}

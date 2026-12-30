@@ -14,6 +14,7 @@ export type VerticalLeafTimelineProps = Readonly<{
   onAckPain?: (entityId: string, painId: string) => void;
   onSelectRelated?: (entityId: string) => void;
   bottomSafePadding?: number;
+  spatialBackDepth?: number;
   escapeDisabled?: boolean;
 }>;
 
@@ -45,7 +46,7 @@ function formatUtc(ms: number): string {
 }
 
 export function VerticalLeafTimeline({
-  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 108, escapeDisabled = false
+  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 108, spatialBackDepth = 1, escapeDisabled = false
 }: VerticalLeafTimelineProps): React.JSX.Element {
   useEffect(() => {
     if (escapeDisabled) return;
@@ -137,7 +138,7 @@ export function VerticalLeafTimeline({
             color: 'var(--wn-text-primary, #0f172a)'
           }}
         >
-          ← 返回总览时间轴
+          {spatialBackDepth > 1 ? '← 返回上一级' : '← 返回总览时间轴'}
         </button>
         <WorkModeGlyph mode={entity.workMode} size={16} />
         <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, flex: 1, minWidth: 180 }}>{entity.title}</h2>

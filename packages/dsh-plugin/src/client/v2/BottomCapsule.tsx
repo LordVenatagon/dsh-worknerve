@@ -21,6 +21,7 @@ export type BottomCapsuleProps = Readonly<{
   onJumpToday: () => void;
   onQueryFacts: (query: string) => Promise<string>;
   onPromoteSession: (sessionId: string, entityId?: string | null) => Promise<void>;
+  onLatchSession?: (sessionId: string, entityId: string) => Promise<boolean> | void;
   onSetTakeaway: (text: string | null) => void;
 }>;
 
@@ -63,6 +64,41 @@ function extractSessionId(created: any): string | null {
   if (typeof created === 'string' && created.trim()) return created.trim();
   const id = created && typeof created === 'object' ? (created.id ?? created.sessionId) : null;
   return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
+type LocalLayoutIntent = Readonly<{
+  patch?: Partial<ViewSpecV2>;
+  jumpToday?: boolean;
+  takeaway: string;
+}>;
+
+export function parseLocalLayoutIntent(query: string): LocalLayoutIntent | null {
+  const q = query.trim();
+  if (!q) return null;
+  if (/按负责人|按人/.test(q)) return { patch: { groupBy: 'owner', reason: q }, takeaway: '已按负责人维度重排工作台时间轴。' };
+  if (/按风险/.test(q)) return { patch: { groupBy: 'risk', reason: q }, takeaway: '已按风险维度重排工作台时间轴。' };
+  if (/按空间/.test(q)) return { patch: { groupBy: 'space', reason: q }, takeaway: '已按空间维度重排工作台时间轴。' };
+  if (/按发版|发版列车/.test(q)) return { patch: { groupBy: 'release-train', reason: q }, takeaway: '已按发版列车维度重排工作台时间轴。' };
+  if (/只看异常|只看痛点|只看偏离/.test(q)) return { patch: { filterEpistemic: ['drifted', 'blind'], reason: q }, takeaway: '已筛选仅显示偏离与盲区事项。' };
+  if (/只看需求/.test(q)) return { patch: { filterWorkModes: ['requirement'], reason: q }, takeaway: '已筛选仅显示需求事项。' };
+  if (/只看故障|只看待办|只看缺陷/.test(q)) return { patch: { filterWorkModes: ['incident-or-todo'], reason: q }, takeaway: '已筛选仅显示故障与待办事项。' };
+  if (/只看技术债/.test(q)) return { patch: { filterWorkModes: ['tech-debt'], reason: q }, takeaway: '已筛选仅显示技术债事项。' };
+  if (/清除筛选|查看全部|重置筛选/.test(q)) {
+    return { patch: { filterWorkModes: [], filterEpistemic: [], searchQuery: '', reason: q }, takeaway: '已清除筛选条件，恢复显示全部事项。' };
+  }
+  if (/回到今天/.test(q)) return { jumpToday: true, takeaway: '时间轴视口已定位至今日基线。' };
+  return null;
+}
+
+function extractPromptReply(res: unknown): string | null {
+  if (typeof res === 'string' && res.trim()) return res.trim();
+  if (res && typeof res === 'object') {
+    const rec = res as Record<string, unknown>;
+    for (const key of ['summary', 'reply', 'text', 'content', 'message']) {
+      if (typeof rec[key] === 'string' && (rec[key] as string).trim()) return (rec[key] as string).trim();
+    }
+  }
+  return null;
 }
 
 async function openEphemeralDshSession(dshCtx: any, _selectedEntityId: string | null): Promise<EphemeralSessionHandle> {
@@ -121,7 +157,7 @@ function chipStyle(active: boolean): React.CSSProperties {
 export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
   const {
     dshCtx, viewSpec, canUndoView, selectedEntityId, lastTakeaway,
-    onApplyViewSpec, onUndoView, onJumpToday, onQueryFacts, onPromoteSession, onSetTakeaway
+    onApplyViewSpec, onUndoView, onJumpToday, onQueryFacts, onPromoteSession, onLatchSession, onSetTakeaway
   } = props;
 
   const [inputValue, setInputValue] = useState('');
@@ -129,13 +165,11 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
   const [promoting, setPromoting] = useState(false);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const handleRef = useRef<EphemeralSessionHandle | null>(null);
-  const promotedRef = useRef(false);
 
   useEffect(() => {
     return () => {
-      if (!promotedRef.current) {
-        try { handleRef.current?.release?.(); } catch { /* ignore */ }
-      }
+      try { handleRef.current?.release?.(); } catch { /* ignore */ }
+      handleRef.current = null;
     };
   }, []);
 
@@ -151,28 +185,43 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
     event?.preventDefault();
     const query = inputValue.trim();
     if (!query || busy) return;
-    setBusy(true);
     setInputValue('');
+    const intent = parseLocalLayoutIntent(query);
+    if (intent) {
+      if (intent.jumpToday) onJumpToday();
+      if (intent.patch) onApplyViewSpec(intent.patch);
+      onSetTakeaway(clampTakeawayLines(intent.takeaway, 3));
+      return;
+    }
+    setBusy(true);
     try {
       const session = await ensureEphemeralSession();
-      if (session.prompt) {
-        void Promise.resolve(session.prompt(query, 'queue')).catch(() => {});
+      if (selectedEntityId && onLatchSession) {
+        await Promise.resolve(onLatchSession(session.sessionId, selectedEntityId)).catch(() => {});
       }
-      const answer = await onQueryFacts(query);
-      onSetTakeaway(clampTakeawayLines(answer || `已处理查询：${query}`, 3));
+      let liveReply: string | null = null;
+      if (session.prompt) {
+        try { liveReply = extractPromptReply(await Promise.resolve(session.prompt(query, 'queue'))); }
+        catch { /* fall back to local fact query */ }
+      }
+      if (liveReply) {
+        onSetTakeaway(clampTakeawayLines(liveReply, 3));
+      } else {
+        const answer = await onQueryFacts(query);
+        onSetTakeaway(clampTakeawayLines(answer || `已处理查询：${query}`, 3));
+      }
     } catch (err) {
       onSetTakeaway(clampTakeawayLines(`查询失败：${err instanceof Error ? err.message : String(err)}`, 2));
     } finally {
       setBusy(false);
     }
-  }, [busy, ensureEphemeralSession, inputValue, onQueryFacts, onSetTakeaway]);
+  }, [busy, ensureEphemeralSession, inputValue, onApplyViewSpec, onJumpToday, onLatchSession, onQueryFacts, onSetTakeaway, selectedEntityId]);
 
   const handlePromote = useCallback(async () => {
     if (promoting) return;
     setPromoting(true);
     try {
       const session = await ensureEphemeralSession();
-      promotedRef.current = true;
       await onPromoteSession(session.sessionId, selectedEntityId);
       // Decision A5: open native session via uiWorkspace.openSession BEFORE deselecting panel.
       try {
@@ -183,8 +232,10 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
         }
         dshCtx?.layout?.selectPanel?.(null);
       } catch { /* standalone mode */ }
+      try { handleRef.current?.release?.(); } catch { /* ignore */ }
+      handleRef.current = null;
+      setEphemeralSessionId(null);
     } catch (err) {
-      promotedRef.current = false;
       onSetTakeaway(clampTakeawayLines(`转入原生会话失败：${err instanceof Error ? err.message : String(err)}`, 2));
     } finally {
       setPromoting(false);

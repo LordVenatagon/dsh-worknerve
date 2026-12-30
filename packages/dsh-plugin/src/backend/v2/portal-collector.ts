@@ -367,10 +367,24 @@ export async function collectPortalFacts(
       headers['content-type'] = headers['content-type'] ?? 'application/json';
     }
 
-    const res = await (options.fetchImpl ?? ((u, init) => fetch(u, init)))(url, {
-      method: endpointMethod, headers,
-      ...(endpointMethod === 'POST' && config.endpoint.body !== undefined ? { body: JSON.stringify(config.endpoint.body) } : {})
-    });
+    let res: Response;
+    try {
+      res = await (options.fetchImpl ?? ((u, init) => fetch(u, init)))(url, {
+        method: endpointMethod, headers, signal: AbortSignal.timeout(15_000),
+        ...(endpointMethod === 'POST' && config.endpoint.body !== undefined ? { body: JSON.stringify(config.endpoint.body) } : {})
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const watermark: SourceWatermark = Object.freeze({
+        sourceId: config.sourceId, kind: 't3-portal', health: 'error', observedMs: nowMs,
+        watermarkAt: new Date(nowMs).toISOString(), ttlMs, reason: `Portal network error: ${msg.slice(0, 180)}`
+      });
+      return Object.freeze({
+        ok: false, notModified: false, preservePriorCache: true, ...(nextEtag ? { etag: nextEtag } : {}),
+        facts: Object.freeze([makeWatermarkFact(author, seq++, nowMs, watermark)]),
+        watermark, unmappedStatuses: Object.freeze([])
+      });
+    }
     httpStatus = res.status;
     nextEtag = res.headers.get('etag') ?? options.etag;
 
@@ -381,7 +395,7 @@ export async function collectPortalFacts(
       });
       return Object.freeze({
         ok: true, notModified: true, preservePriorCache: true, ...(nextEtag ? { etag: nextEtag } : {}),
-        facts: Object.freeze([]), watermark, unmappedStatuses: Object.freeze([])
+        facts: Object.freeze([makeWatermarkFact(author, seq++, nowMs, watermark)]), watermark, unmappedStatuses: Object.freeze([])
       });
     }
     if (res.status === 401 || res.status === 403 || !res.ok) {

@@ -66,7 +66,7 @@ import {
 } from './workshop-plugin/workshop-workspace-scope.ts';
 
 export const name = '@worknerve/dsh-workshop-plugin';
-export const inject = ['worknerveEnterprise'];
+export const inject: readonly string[] = [];
 
 export type WorkshopCdpExplorerApi = Readonly<{
   detectLocalBrowserExecutable: typeof detectLocalBrowserExecutable;
@@ -239,10 +239,34 @@ export function createWorkshopExtension(explicitPackageRootDir?: string): Worksh
 }
 
 export async function apply(ctx: any): Promise<void> {
-  const runtime = ctx?.worknerveEnterprise;
-  if (!runtime || typeof runtime.activateWorkshop !== 'function') {
+  const activate = async (targetCtx: any): Promise<void> => {
+    let runtime: any;
+    try {
+      runtime = typeof targetCtx?.get === 'function'
+        ? targetCtx.get('worknerveEnterprise')
+        : targetCtx?.worknerveEnterprise;
+    } catch {
+      runtime = undefined;
+    }
+    if (!runtime || typeof runtime.activateWorkshop !== 'function') {
+      return;
+    }
+    const extension = createWorkshopExtension();
+    await runtime.activateWorkshop(targetCtx, extension);
+  };
+
+  if (typeof ctx?.inject === 'function') {
+    const scope = ctx.inject(['worknerveEnterprise'], (entCtx: any) => {
+      void activate(entCtx);
+    });
+    if (typeof ctx?.effect === 'function') {
+      const dispose = typeof scope === 'function'
+        ? scope
+        : (scope && typeof scope.dispose === 'function' ? () => scope.dispose() : undefined);
+      if (dispose) ctx.effect(() => dispose);
+    }
     return;
   }
-  const extension = createWorkshopExtension();
-  await runtime.activateWorkshop(ctx, extension);
+
+  await activate(ctx);
 }
