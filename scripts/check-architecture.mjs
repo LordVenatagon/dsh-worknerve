@@ -63,10 +63,12 @@ const coreRuntimeExports = new Set([
   'analyzeSetupIntent', 'buildSetupAssemblyInput', 'buildSetupIntentLlmPrompt',
   'DEFAULT_MAX_CONTEXT_CHARS', 'truncateContextText', 'resolveTargetLabelFromSnapshot', 'formatSnapshotContextForTarget', 'formatPortfolioOverviewContext',
   'MAX_LINKS_PER_SESSION', 'sameBusinessTarget', 'canResolveTargetInSnapshot', 'scoreSessionAgainstSnapshot', 'createSessionBindingTransition',
-  'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext'
+  'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext',
+  'openWorkNerveKernelV2'
 ]);
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
+  'KernelV2DeltaListener', 'OpenWorkNerveKernelV2Options', 'WorkNerveKernelV2',
   'BusinessCapabilitiesReport', 'BusinessEvidenceResult', 'BusinessTraverseEdge', 'BusinessTraverseNode',
   'BusinessTraverseOptions', 'BusinessTraverseResult', 'InstallWithRollbackResult',
   'SubmitBusinessFeedbackInput', 'SubmitBusinessFeedbackResult',

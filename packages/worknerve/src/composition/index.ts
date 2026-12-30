@@ -1947,3 +1947,9 @@ export {
   type UnifiedBusinessQueryOptions,
   type UnifiedBusinessQueryResult
 } from './unified-business-context.ts';
+export {
+  openWorkNerveKernelV2,
+  type KernelV2DeltaListener,
+  type OpenWorkNerveKernelV2Options,
+  type WorkNerveKernelV2
+} from './v2-kernel.ts';

@@ -50,6 +50,9 @@
     "externalImports": {
       "node:sqlite": {
         "source": "worknerve/src/infrastructure/sqlite-foundation.ts"
+      },
+      "node:crypto": {
+        "source": "worknerve/src/infrastructure/v2/kernel-store.ts"
       }
     }
   }

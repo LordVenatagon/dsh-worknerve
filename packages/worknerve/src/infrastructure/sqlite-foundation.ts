@@ -4,6 +4,7 @@ import { createDeltaStore } from './delta-store.ts';
 import { createReq050Store } from './req050-store.ts';
 import { createNextGenStore } from './nextgen-store.ts';
 import { createAdapterFoundationStore } from './adapter-foundation-store.ts';
+import { createKernelV2Store, type KernelV2Store } from './v2/kernel-store.ts';
 import type { InstancePolicy } from './adapter-installation.ts';
 import type { RiskDomainPort } from '@worknerve/contracts/risk';
 
@@ -268,6 +269,38 @@ export function openAdapterFoundationStore(businessDbPath: string, credentialDbP
       if (lease.isTransaction) lease.exec('ROLLBACK');
     } catch { /* ignore */ }
     try { lease.close(); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+// WorkNerve v2 Layer 1 SQLite WAL Fact Store (ADR-0007 / ADR-0008 v2).
+// Node 24.22.3 parity: WAL, NORMAL sync, 5000ms busy_timeout, incremental auto-vacuum,
+// enforced FKs, and NO permanent `.writer` exclusive lease lock.
+export function openKernelV2Store(path: string): KernelV2Store {
+  const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
+  const Database = native.Database ?? native.DatabaseSync;
+  const database = new Database(path, {
+    allowExtension: false,
+    enableDoubleQuotedStringLiterals: false,
+    enableForeignKeyConstraints: true
+  });
+  try {
+    database.exec('PRAGMA auto_vacuum=INCREMENTAL');
+    database.exec('PRAGMA foreign_keys=ON');
+    database.exec('PRAGMA busy_timeout=5000');
+    const journalMode = database.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode;
+    database.exec('PRAGMA synchronous=NORMAL');
+    const foreignKeys = database.prepare('PRAGMA foreign_keys').get()?.foreign_keys;
+    const synchronous = database.prepare('PRAGMA synchronous').get()?.synchronous;
+    const busyTimeout = database.prepare('PRAGMA busy_timeout').get()?.timeout;
+    const expectedJournal = path === ':memory:' ? 'memory' : 'wal';
+    if (foreignKeys !== 1 || journalMode !== expectedJournal ||
+        synchronous !== 1 || busyTimeout !== 5000) {
+      throw new Error('Kernel v2 store requires WAL, NORMAL synchronous writes, incremental vacuum, foreign keys and 5000ms busy timeout');
+    }
+    return createKernelV2Store(database);
+  } catch (error) {
+    database.close();
     throw error;
   }
 }

@@ -44,6 +44,11 @@
       "types": "./src/adapter-sdk.ts",
       "worknerve-source": "./src/adapter-sdk.ts",
       "default": "./dist/adapter-sdk.js"
+    },
+    "./kernel": {
+      "types": "./src/kernel.ts",
+      "worknerve-source": "./src/kernel.ts",
+      "default": "./dist/kernel.js"
     }
   },
   "scripts": {
