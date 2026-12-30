@@ -464,7 +464,10 @@ export async function startSimulatedIntranet(options = {}) {
   const gitlabServer = createServer((req, res) => {
     stats.gitlabCalls += 1;
     if (req.headers['private-token'] !== credentials.gitlabToken) {
-      sendJson(res, 401, { message: '401 Unauthorized' });
+      sendJson(res, 401, { message: '401 Unauthorized' }, {
+        'x-gitlab-meta': '{"correlation_id":"sim-intranet-gitlab"}',
+        'www-authenticate': 'Bearer realm="GitLab"'
+      });
       return;
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -626,6 +629,7 @@ export async function startSimulatedIntranet(options = {}) {
       sendJson(res, 200, [
         {
           iid: 108,
+          state: 'merged',
           title: 'feat(TODO-801): 支付对账精度修复',
           source_branch: 'feat/REQ-501-reconcile',
           target_branch: 'main',
@@ -633,6 +637,31 @@ export async function startSimulatedIntranet(options = {}) {
           squash_commit_sha: 'sha-squash-108',
           sha: 'sha-head-108',
           merged_at: '2026-12-24T09:00:00Z',
+          author: { username: 'zhou' }
+        }
+      ]);
+      return;
+    }
+    const isSettleProjectPath = prefix =>
+      url.pathname === `/api/v4/projects/settle/${prefix}` ||
+      url.pathname === `/api/v4/projects/finance%2Fsettle%2Fsettle-batch/${prefix}` ||
+      url.pathname === `/api/v4/projects/102/${prefix}`;
+    if (isSettleProjectPath('repository/branches')) {
+      sendJson(res, 200, [
+        { name: 'feat/REQ-502-channel-params', commit: { id: 'sha-br-502' } },
+        { name: 'main', commit: { id: 'sha-main-002' } }
+      ]);
+      return;
+    }
+    if (isSettleProjectPath('merge_requests')) {
+      sendJson(res, 200, [
+        {
+          iid: 204,
+          state: 'opened',
+          title: 'feat(REQ-502): 结算渠道参数批量优化',
+          source_branch: 'feat/REQ-502-channel-params',
+          target_branch: 'main',
+          sha: 'sha-head-204',
           author: { username: 'zhou' }
         }
       ]);
