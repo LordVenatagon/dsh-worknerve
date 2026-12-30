@@ -558,6 +558,9 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.locator('[data-testid="wn-row-title"]').first().click();
 
   await page.waitForSelector('[data-testid="wn-vertical-back"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="wn-vertical-ruler"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="wn-vertical-track"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-testid="wn-vertical-strands"]', { timeout: 5_000 });
   const a4Callout = page.locator('[data-testid="wn-a4-callout"]');
   await a4Callout.waitFor({ state: 'visible', timeout: 5_000 });
   const a4Text = await a4Callout.textContent();
@@ -582,6 +585,8 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   const leafCountAfterRisk = await page.locator('[data-testid="wn-vertical-leaf-timeline"]').count();
   assert.equal(leafCountAfterRisk, 0, 'Clicking 按风险分组 after exiting VerticalLeafTimeline must stay in overview');
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
+  const peakRowCount = await page.locator('[data-attention-tier="peak"]').count();
+  assert.ok(peakRowCount >= 1, 'Gaussian Attention Field must render at least one peak focus row in day/week view');
 
   // 7) Single Unified Login Modal: open via [data-testid="wn-open-login-modal"] ("连接"), 0 raw <select>, GitLab -> token auto-switch!
   await page.locator('[data-testid="wn-open-login-modal"]').click();
@@ -596,14 +601,32 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
     `Switching platform to gitlab must auto-switch authMode to token, got: ${authModeLabelAfterGitLab}`
   );
   await page.locator('[data-testid="wn-probe-oss-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
-  await page.getByRole('tab', { name: /企业配置/ }).click();
+  await page.getByRole('tab', { name: /团队配置/ }).click();
   await page.keyboard.press('Escape');
 
-  // 8) DSH light/dark theme switching
+  // 8) DSH light/dark theme switching (must sync BOTH CSS attribute AND Canvas 2D pixel brightness!)
   await page.evaluate(() => window.__SET_DSH_THEME__('light'));
-  await page.waitForTimeout(100);
-  const themeAttr = await page.locator('.wn-v2-root').first().getAttribute('data-wn-theme');
-  assert.equal(themeAttr, 'light');
+  await page.waitForTimeout(160);
+  const lightCheck = await page.evaluate(() => {
+    const themeAttr = document.querySelector('.wn-v2-root')?.getAttribute('data-wn-theme');
+    const c = document.querySelector('canvas');
+    const ctx = c?.getContext('2d');
+    const px = ctx ? ctx.getImageData(12, 12, 1, 1).data : [0, 0, 0];
+    return { themeAttr, luma: px[0] + px[1] + px[2] };
+  });
+  assert.equal(lightCheck.themeAttr, 'light');
+  assert.ok(lightCheck.luma > 600, `Light mode Canvas 2D header must be bright, got luma=${lightCheck.luma}`);
+  await page.evaluate(() => window.__SET_DSH_THEME__('dark'));
+  await page.waitForTimeout(160);
+  const darkCheck = await page.evaluate(() => {
+    const themeAttr = document.querySelector('.wn-v2-root')?.getAttribute('data-wn-theme');
+    const c = document.querySelector('canvas');
+    const ctx = c?.getContext('2d');
+    const px = ctx ? ctx.getImageData(12, 12, 1, 1).data : [255, 255, 255];
+    return { themeAttr, luma: px[0] + px[1] + px[2] };
+  });
+  assert.equal(darkCheck.themeAttr, 'dark');
+  assert.ok(darkCheck.luma < 150, `Dark mode Canvas 2D header must be dark (zero split-brain!), got luma=${darkCheck.luma}`);
 
   await context.close();
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PROBE_AUTH_MODES, classifyProbeAuthChannel,
   type AuthModeChannel, type ProbeAuthMode, type SourceHealth, type SourceWatermark
@@ -34,11 +34,8 @@ export type UnifiedOssProbeResult = Readonly<{
 }>;
 
 export type UnifiedLoginModalProps = Readonly<{
-  open: boolean;
-  initialTab?: 'everyday' | 'maintainer';
-  sources?: readonly SourceWatermark[];
-  anchorRef?: React.RefObject<HTMLElement | null>;
-  onClose: () => void;
+  open: boolean; initialTab?: 'everyday' | 'maintainer'; sources?: readonly SourceWatermark[];
+  anchorRef?: React.RefObject<HTMLElement | null>; onClose: () => void;
   onSubmitLogin: (payload: UnifiedLoginSubmitPayload) => Promise<UnifiedLoginResult>;
   onProbeOss?: (url: string, platformHint: PlatformHint) => Promise<UnifiedOssProbeResult>;
   onDryRunPortal?: (payload: { config: Record<string, unknown>; sampleJson: unknown }) => Promise<UnifiedPortalDryRunResult>;
@@ -47,52 +44,41 @@ export type UnifiedLoginModalProps = Readonly<{
 }>;
 
 const PLATFORM_OPTIONS: readonly CustomSelectOption<PlatformHint>[] = Object.freeze([
-  { value: 'portal', label: '企业门户 (Portal)' },
-  { value: 'gitlab', label: 'GitLab' },
-  { value: 'github', label: 'GitHub' },
-  { value: 'jenkins', label: 'Jenkins' },
-  { value: 'ical', label: 'iCalendar 日历' }
+  { value: 'portal', label: '业务门户 / 项目系统' }, { value: 'ical', label: '日历订阅 (iCal)' },
+  { value: 'gitlab', label: 'GitLab' }, { value: 'github', label: 'GitHub' }, { value: 'jenkins', label: 'Jenkins' }
 ]);
 
 const GITOPS_SOURCE_OPTIONS: readonly CustomSelectOption<GitOpsSourceKind>[] = Object.freeze([
-  { value: 'git', label: 'Git 仓库 (交互凭据)' },
-  { value: 'http-json', label: '内网 HTTP 配置/Tarball' },
-  { value: 'local-file', label: '离线本地单包' },
-  { value: 'deploy-token', label: '只读 Deploy Token' }
+  { value: 'http-json', label: '团队配置链接' }, { value: 'local-file', label: '本地配置文件' },
+  { value: 'git', label: 'Git 仓库' }, { value: 'deploy-token', label: '只读访问令牌' }
 ]);
 
+const GITOPS_ACTION_LABELS: Readonly<Record<UnifiedGitOpsAction, string>> = Object.freeze({
+  subscribe: '订阅', 'check-update': '检查更新', update: '应用更新', rollback: '安全回退'
+});
+
+const SECRET_PLACEHOLDERS: Readonly<Record<ProbeAuthMode, string>> = Object.freeze({
+  'username-password': '请输入登录密码', form: '请输入登录密码', 'multi-field': '请输入登录密码', otp: '请输入登录密码',
+  token: '请输入访问令牌（Token）', bearer: '请输入访问令牌（Bearer）', basic: '请输入账号与密码（用户名:密码）',
+  'browser-session': '请粘贴会话凭据（Cookie）', 'custom-header': '请输入请求头密钥值', qr: ''
+});
+
 const PLATFORM_DEFAULT_AUTH_MODE: Readonly<Record<PlatformHint, ProbeAuthMode>> = Object.freeze({
-  portal: 'username-password',
-  gitlab: 'token',
-  github: 'token',
-  jenkins: 'basic',
-  ical: 'bearer'
+  portal: 'username-password', gitlab: 'token', github: 'token', jenkins: 'basic', ical: 'bearer'
 });
 
 const AUTH_MODE_LABELS: Readonly<Record<ProbeAuthMode, string>> = Object.freeze({
-  token: '访问令牌 (Token)',
-  basic: '基础认证 (Basic)',
-  bearer: '持有者令牌 (Bearer)',
-  'browser-session': '浏览器会话 (Cookie)',
-  'custom-header': '自定义请求头',
-  'username-password': '账号密码',
-  'multi-field': '多字段表单',
-  form: '门户表单登录',
-  otp: '动态口令 (OTP)',
-  qr: '扫码登录（浏览器）'
+  token: '访问令牌 (Token)', basic: '基础认证 (Basic)', bearer: '持有者令牌 (Bearer)',
+  'browser-session': '浏览器会话 (Cookie)', 'custom-header': '自定义请求头', 'username-password': '账号密码',
+  'multi-field': '多字段表单', form: '门户表单登录', otp: '动态口令 (OTP)', qr: '扫码登录（浏览器）'
 });
 
-const CHANNEL_LABELS: Readonly<Record<AuthModeChannel, string>> = Object.freeze({
-  'static-api': '静态接口凭据',
-  'portal-interactive': '交互门户会话'
+const CHANNEL_HINTS: Readonly<Record<AuthModeChannel, string>> = Object.freeze({
+  'static-api': '通过接口凭据自动同步', 'portal-interactive': '通过网页登录会话同步'
 });
 
 const SOURCE_HEALTH_LABELS: Readonly<Record<SourceHealth, string>> = Object.freeze({
-  fresh: '正常',
-  expired: '已过期',
-  'schema-drift': '结构漂移',
-  error: '连接异常',
-  offline: '离线'
+  fresh: '正常', expired: '已过期', 'schema-drift': '结构漂移', error: '连接异常', offline: '离线'
 });
 
 const AUTH_MODE_OPTIONS: readonly CustomSelectOption<ProbeAuthMode>[] = Object.freeze(
@@ -104,6 +90,14 @@ function parseHost(rawUrl: string): string {
   if (!s) return '';
   try { return (s.includes('://') ? new URL(s) : new URL(`https://${s}`)).host.toLowerCase(); }
   catch { return s.replace(/^https?:\/\//i, '').split('/')[0] ?? ''; }
+}
+
+function formatProbeMessage(info: NonNullable<UnifiedOssProbeResult['reachability']> | UnifiedOssProbeResult): string {
+  const ms = typeof info.latencyMs === 'number' ? `（${info.latencyMs}ms）` : '';
+  if (!info.reachable) return `连通探测未通过：${info.reason ?? '服务不可达'}${ms}`;
+  if (info.httpStatus === 401 || info.httpStatus === 403) return `服务可达 · 待验证凭据${ms}`;
+  if (typeof info.httpStatus !== 'number' || (info.httpStatus >= 200 && info.httpStatus < 400)) return `连通正常${ms}`;
+  return `服务可达（状态 ${info.httpStatus}）${ms}`;
 }
 
 const INPUT_STYLE: React.CSSProperties = {
@@ -137,12 +131,14 @@ export function UnifiedLoginModal({
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<UnifiedOssProbeResult | null>(null);
 
-  const [gitopsKind, setGitopsKind] = useState<GitOpsSourceKind>('git');
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const [gitopsKind, setGitopsKind] = useState<GitOpsSourceKind>('http-json');
   const [gitopsUrl, setGitopsUrl] = useState('');
   const [gitopsRef, setGitopsRef] = useState('main');
   const [deployToken, setDeployToken] = useState('');
   const [gitopsBusy, setGitopsBusy] = useState(false);
   const [gitopsStatus, setGitopsStatus] = useState<string | null>(null);
+  const [showAdvancedDryRun, setShowAdvancedDryRun] = useState(false);
   const [dryRunConfigText, setDryRunConfigText] = useState(
     '{"sourceId":"portal","baseUrl":"https://portal.example.com","spaceId":"sp-default","endpoint":{"method":"GET","path":"/api/items"},"itemsPath":"data.items","fieldMap":{"id":"id","title":"title","status":"status"},"statusMap":{"DONE":"done"}}'
   );
@@ -150,13 +146,14 @@ export function UnifiedLoginModal({
   const [dryRunResult, setDryRunResult] = useState<UnifiedPortalDryRunResult | null>(null);
   const [exportedProfileJson, setExportedProfileJson] = useState<string | null>(null);
 
-  useEffect(() => { if (open) { setTab(initialTab); setLoginFeedback(null); setProbeResult(null); } }, [open, initialTab]);
+  useEffect(() => { if (open) { setTab(initialTab); setLoginFeedback(null); setProbeResult(null); setShowAdvancedDryRun(false); } }, [open, initialTab]);
   useEffect(() => {
     if (!open) return;
+    const win = modalRef.current?.ownerDocument?.defaultView ?? anchorRef?.current?.ownerDocument?.defaultView ?? window;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    win.addEventListener('keydown', onKey);
+    return () => win.removeEventListener('keydown', onKey);
+  }, [open, onClose, anchorRef]);
 
   const channel = useMemo(() => classifyProbeAuthChannel(authMode, platformHint), [authMode, platformHint]);
   const staleSources = useMemo(() => sources.filter((s) => s.health !== 'fresh'), [sources]);
@@ -219,12 +216,12 @@ export function UnifiedLoginModal({
     try {
       const res = await onGitOpsAction(action, {
         sourceKind: gitopsKind, urlOrPath: gitopsUrl.trim(),
-        ...(gitopsRef.trim() ? { ref: gitopsRef.trim() } : {}),
+        ...(gitopsKind === 'git' && gitopsRef.trim() ? { ref: gitopsRef.trim() } : {}),
         ...(deployToken.trim() ? { deployToken: deployToken.trim() } : {})
       });
       setGitopsStatus(
         res.ok
-          ? `成功：${res.summary ?? res.message ?? action}`
+          ? `成功：${res.summary ?? res.message ?? GITOPS_ACTION_LABELS[action]}`
           : `失败：${res.reason ?? res.summary ?? res.message ?? '请检查配置'}`
       );
     } catch (err) {
@@ -254,6 +251,7 @@ export function UnifiedLoginModal({
   return (
     <OwnerDocumentPortal anchorRef={anchorRef}>
       <div
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-label="连接与维护"
@@ -271,7 +269,7 @@ export function UnifiedLoginModal({
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
             <div role="tablist" style={{ display: 'flex', gap: 6 }}>
-              {([['everyday', '日常工作台连接'], ['maintainer', '企业配置 · GitOps 维护']] as const).map(([id, text]) => (
+              {([['everyday', '连接工作平台'], ['maintainer', '团队配置同步']] as const).map(([id, text]) => (
                 <button
                   key={id}
                   type="button"
@@ -281,8 +279,8 @@ export function UnifiedLoginModal({
                   onClick={() => setTab(id)}
                   style={{
                     padding: '6px 12px', borderRadius: 7, fontSize: 12, fontWeight: 600, cursor: 'pointer',
-                    border: tab === id ? '1px solid var(--wn-accent, #1d4ed8)' : '1px solid transparent',
-                    background: tab === id ? 'var(--wn-accent-soft, rgba(29,78,216,0.12))' : 'transparent',
+                    border: tab === id ? '1px solid var(--wn-accent, #0b7a6b)' : '1px solid transparent',
+                    background: tab === id ? 'var(--wn-accent-soft, #e7f5f2)' : 'transparent',
                     color: 'var(--wn-text-primary, #0f172a)'
                   }}
                 >
@@ -307,14 +305,14 @@ export function UnifiedLoginModal({
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                 <CustomSelect label="平台类型" testId="wn-login-platform" value={platformHint} options={PLATFORM_OPTIONS} onChange={handlePlatformChange} />
                 <CustomSelect label="认证方式" testId="wn-login-authmode" value={authMode} options={AUTH_MODE_OPTIONS} onChange={setAuthMode} />
-                <span data-testid="wn-login-channel" style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)' }}>通道：{CHANNEL_LABELS[channel]}</span>
+                <span data-testid="wn-login-channel" style={{ fontSize: 11, color: 'var(--wn-text-muted, #64748b)' }}>{CHANNEL_HINTS[channel]}</span>
                 {isOssPlatform && onProbeOss ? (
                   <button
                     type="button"
                     data-testid="wn-probe-oss-btn"
                     disabled={probing}
                     onClick={() => void runProbeOss()}
-                    style={{ ...BTN_STYLE, borderColor: 'var(--wn-accent, #1d4ed8)', background: 'var(--wn-accent-soft, rgba(29,78,216,0.12))', cursor: probing ? 'wait' : 'pointer' }}
+                    style={{ ...BTN_STYLE, borderColor: 'var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)', cursor: probing ? 'wait' : 'pointer' }}
                   >
                     {probing ? '探测中…' : '1秒连通性探测'}
                   </button>
@@ -330,14 +328,12 @@ export function UnifiedLoginModal({
                     color: probeInfo.reachable ? 'var(--wn-a4-advance, #0d7a6f)' : 'var(--wn-pain-danger, #be123c)'
                   }}
                 >
-                  {probeInfo.reachable
-                    ? `连通正常${typeof probeInfo.httpStatus === 'number' ? ` · HTTP ${probeInfo.httpStatus}` : ''}${typeof probeInfo.latencyMs === 'number' ? ` · ${probeInfo.latencyMs}ms` : ''}`
-                    : `连通探测未通过：${probeInfo.reason ?? '服务不可达'}${typeof probeInfo.latencyMs === 'number' ? ` · ${probeInfo.latencyMs}ms` : ''}`}
+                  {formatProbeMessage(probeInfo)}
                 </div>
               ) : null}
               {authMode === 'custom-header' ? <input type="text" value={headerName} onChange={(e) => setHeaderName(e.target.value)} placeholder="Header 名称 (如 X-API-Key)" style={INPUT_STYLE} /> : null}
               {needsUser ? <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名 / 账号" autoComplete="username" style={INPUT_STYLE} /> : null}
-              {authMode !== 'qr' ? <input type="password" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder={authMode === 'browser-session' ? '可选：现有 Session Cookie' : '密码 / Token / 密钥（提交后立即清空）'} autoComplete="off" style={INPUT_STYLE} /> : (
+              {authMode !== 'qr' ? <input type="password" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder={SECRET_PLACEHOLDERS[authMode] || '请输入凭据'} autoComplete="off" style={INPUT_STYLE} /> : (
                 <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted, #526277)', padding: '6px 8px', borderRadius: 6, background: 'var(--wn-bg-subtle, #eef2f7)' }}>
                   扫码登录需在桌面可见浏览器中完成，完成后可切换至“浏览器会话 (Cookie)”导入凭据。
                 </div>
@@ -356,12 +352,12 @@ export function UnifiedLoginModal({
                 >
                   {loginFeedback.ok
                     ? `连接成功${loginFeedback.storedHosts?.length ? `（已保存主机：${loginFeedback.storedHosts.join(', ')}）` : ''}`
-                    : `HTTP ${loginFeedback.status ?? 422} 认证未通过：${loginFeedback.reason ?? loginFeedback.message ?? '未能捕获有效凭据'}${loginFeedback.requiresVisibleBrowser ? ' · 需要可见浏览器完成登录' : ''}`}
+                    : `认证未通过：${loginFeedback.reason ?? loginFeedback.message ?? '未能捕获有效凭据'}${loginFeedback.requiresVisibleBrowser ? ' · 需要可见浏览器完成登录' : ''}`}
                 </div>
               ) : null}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
                 <button type="button" onClick={onClose} style={BTN_STYLE}>取消</button>
-                <button type="submit" disabled={submitting} data-testid="wn-login-submit" style={{ ...BTN_STYLE, border: 'none', background: 'var(--wn-accent, #1d4ed8)', color: '#fff', fontWeight: 600 }}>
+                <button type="submit" disabled={submitting} data-testid="wn-login-submit" style={{ ...BTN_STYLE, border: 'none', background: 'var(--wn-accent-active, #0b7a6b)', color: '#fff', fontWeight: 600 }}>
                   {submitting ? '验证中…' : '提交连接'}
                 </button>
               </div>
@@ -369,13 +365,13 @@ export function UnifiedLoginModal({
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={CARD_STYLE}>
-                <strong style={{ fontSize: 12 }}>单企业配置槽位 (GitOps · Decision A3)</strong>
+                <strong style={{ fontSize: 12 }}>团队共享配置</strong>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <CustomSelect label="分发源" testId="wn-gitops-kind" value={gitopsKind} options={GITOPS_SOURCE_OPTIONS} onChange={setGitopsKind} />
-                  <input type="text" value={gitopsRef} onChange={(e) => setGitopsRef(e.target.value)} placeholder="Tag / Ref" style={{ ...INPUT_STYLE, width: 130 }} />
+                  <CustomSelect label="配置来源" testId="wn-gitops-kind" value={gitopsKind} options={GITOPS_SOURCE_OPTIONS} onChange={setGitopsKind} />
+                  {gitopsKind === 'git' ? <input type="text" value={gitopsRef} onChange={(e) => setGitopsRef(e.target.value)} placeholder="分支（默认 main）" style={{ ...INPUT_STYLE, width: 140 }} /> : null}
                 </div>
-                <input type="text" value={gitopsUrl} onChange={(e) => setGitopsUrl(e.target.value)} placeholder="企业配置仓库 URL / 内网 JSON / 本地路径" style={INPUT_STYLE} />
-                {gitopsKind === 'deploy-token' ? <input type="password" value={deployToken} onChange={(e) => setDeployToken(e.target.value)} placeholder="只读 Deploy Token（提交后立即清空）" autoComplete="off" style={INPUT_STYLE} /> : null}
+                <input type="text" value={gitopsUrl} onChange={(e) => setGitopsUrl(e.target.value)} placeholder={gitopsKind === 'local-file' ? '本地配置文件路径' : gitopsKind === 'http-json' ? '团队配置链接（https://...）' : '团队仓库地址'} style={INPUT_STYLE} />
+                {gitopsKind === 'deploy-token' ? <input type="password" value={deployToken} onChange={(e) => setDeployToken(e.target.value)} placeholder="只读访问令牌（提交后立即清空）" autoComplete="off" style={INPUT_STYLE} /> : null}
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {([['subscribe', '订阅'], ['check-update', '检查更新'], ['update', '应用更新'], ['rollback', '安全回退']] as const).map(([act, text]) => (
                     <button key={act} type="button" disabled={gitopsBusy} onClick={() => void runGitOps(act)} style={{ ...BTN_STYLE, opacity: gitopsBusy ? 0.6 : 1, cursor: gitopsBusy ? 'wait' : 'pointer' }}>{text}</button>
@@ -385,31 +381,43 @@ export function UnifiedLoginModal({
               </div>
 
               <div style={CARD_STYLE}>
-                <strong style={{ fontSize: 12 }}>门户映射 Dry-Run 预检</strong>
-                <textarea rows={2} value={dryRunConfigText} onChange={(e) => setDryRunConfigText(e.target.value)} aria-label="门户配置 JSON" style={{ ...INPUT_STYLE, height: 'auto', padding: 6, fontFamily: 'monospace' }} />
-                <textarea rows={2} value={dryRunSampleText} onChange={(e) => setDryRunSampleText(e.target.value)} aria-label="门户样本 JSON" style={{ ...INPUT_STYLE, height: 'auto', padding: 6, fontFamily: 'monospace' }} />
-                <div>
-                  <button type="button" data-testid="wn-portal-dryrun-btn" onClick={() => void runDryRun()} style={{ ...BTN_STYLE, borderColor: 'var(--wn-accent, #1d4ed8)', background: 'var(--wn-accent-soft, rgba(29,78,216,0.12))' }}>执行 Dry-Run</button>
-                </div>
-                {dryRunResult ? (
-                  <div data-testid="wn-dryrun-result" style={{ fontSize: 11, color: 'var(--wn-text-secondary, #334155)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div>状态：{dryRunResult.ok ? '通过' : `拦截 (${dryRunResult.driftKind ?? 'error'})`} · 条目 {dryRunResult.itemCount ?? 0}</div>
-                    {(dryRunResult.reason ?? dryRunResult.message) ? <div>说明：{dryRunResult.reason ?? dryRunResult.message}</div> : null}
-                    {dryRunResult.unmappedStatuses?.length ? (
-                      <div data-testid="wn-dryrun-unmapped" style={{ color: 'var(--wn-pain-warning, #a15206)', fontWeight: 600 }}>
-                        未映射状态 (unmappedStatuses)：{dryRunResult.unmappedStatuses.join(', ')}
+                <button
+                  type="button"
+                  data-testid="wn-toggle-advanced-dryrun"
+                  aria-expanded={showAdvancedDryRun}
+                  onClick={() => setShowAdvancedDryRun((v) => !v)}
+                  style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #334155)', cursor: 'pointer' }}
+                >
+                  {showAdvancedDryRun ? '收起字段映射预检 ▾' : '高级：自定义平台字段映射预检 ▸'}
+                </button>
+                {showAdvancedDryRun ? (
+                  <>
+                    <textarea rows={2} value={dryRunConfigText} onChange={(e) => setDryRunConfigText(e.target.value)} aria-label="平台字段配置 JSON" style={{ ...INPUT_STYLE, height: 'auto', padding: 6, fontFamily: 'monospace' }} />
+                    <textarea rows={2} value={dryRunSampleText} onChange={(e) => setDryRunSampleText(e.target.value)} aria-label="平台数据样本 JSON" style={{ ...INPUT_STYLE, height: 'auto', padding: 6, fontFamily: 'monospace' }} />
+                    <div>
+                      <button type="button" data-testid="wn-portal-dryrun-btn" onClick={() => void runDryRun()} style={{ ...BTN_STYLE, borderColor: 'var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)' }}>预检字段映射</button>
+                    </div>
+                    {dryRunResult ? (
+                      <div data-testid="wn-dryrun-result" style={{ fontSize: 11, color: 'var(--wn-text-secondary, #334155)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div>状态：{dryRunResult.ok ? '通过' : (dryRunResult.driftKind === 'schema-drift' ? '字段结构已变更' : '预检未通过')} · 条目 {dryRunResult.itemCount ?? 0}</div>
+                        {(dryRunResult.reason ?? dryRunResult.message) ? <div>说明：{dryRunResult.reason ?? dryRunResult.message}</div> : null}
+                        {dryRunResult.unmappedStatuses?.length ? (
+                          <div data-testid="wn-dryrun-unmapped" style={{ color: 'var(--wn-pain-warning, #a15206)', fontWeight: 600 }}>
+                            发现未识别的状态值：{dryRunResult.unmappedStatuses.join(', ')}
+                          </div>
+                        ) : null}
+                        {dryRunResult.driftReport ? (
+                          <div data-testid="wn-dryrun-drift-report" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span>漂移诊断报告</span>
+                              <CopyChip value={dryRunResult.driftReport} label="复制漂移报告" />
+                            </div>
+                            <pre style={{ margin: 0, maxHeight: 90, overflow: 'auto', padding: 6, borderRadius: 6, fontSize: 10.5, background: 'var(--wn-bg-subtle, #eef2f7)' }}>{dryRunResult.driftReport}</pre>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
-                    {dryRunResult.driftReport ? (
-                      <div data-testid="wn-dryrun-drift-report" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span>漂移诊断报告</span>
-                          <CopyChip value={dryRunResult.driftReport} label="复制漂移报告" />
-                        </div>
-                        <pre style={{ margin: 0, maxHeight: 90, overflow: 'auto', padding: 6, borderRadius: 6, fontSize: 10.5, background: 'var(--wn-bg-subtle, #eef2f7)' }}>{dryRunResult.driftReport}</pre>
-                      </div>
-                    ) : null}
-                  </div>
+                  </>
                 ) : null}
               </div>
 

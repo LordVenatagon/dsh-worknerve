@@ -1,296 +1,452 @@
-import React, { useEffect, useMemo } from 'react';
-import type { ClaimFacet, ProjectedEntity, ProjectedWorkspaceSnapshot, RelationEdgePayload } from '@worknerve/contracts/kernel';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { CalendarDayFacet, ClaimFacet, CivilDate, ProjectedEntity, ProjectedWorkspaceSnapshot, RelationEdgePayload } from '@worknerve/contracts/kernel';
 import { CopyChip, EpistemicPill, WorkModeGlyph, formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
+import { MS_PER_DAY, parseCivilDateMs } from './timeline-engine.ts';
 
-/**
- * Layer 4 Track B — Decision A2 Full-Screen Vertical Leaf Timeline.
- * Focused vertical reading view with Escape/button back, Decision A4 callout, claims, revisions, M:N relations & pains.
- */
-
+/** Layer 4 Track B — Decision A2 Spatial Vertical Leaf Timeline (`横向按时间刻度，纵向按发生顺序`). */
 export type VerticalLeafTimelineProps = Readonly<{
-  entity: ProjectedEntity;
-  snapshot: ProjectedWorkspaceSnapshot;
-  onBack: () => void;
-  onAckPain?: (entityId: string, painId: string) => void;
-  onSelectRelated?: (entityId: string) => void;
-  bottomSafePadding?: number;
-  spatialBackDepth?: number;
-  escapeDisabled?: boolean;
+  entity: ProjectedEntity; snapshot: ProjectedWorkspaceSnapshot; onBack: () => void;
+  onAckPain?: (entityId: string, painId: string) => void; onSelectRelated?: (entityId: string) => void;
+  bottomSafePadding?: number; spatialBackDepth?: number; escapeDisabled?: boolean;
 }>;
-
 type TimelineFacetKey = ClaimFacet | 'calendar.plan';
+type EventTone = 'pass' | 'active' | 'blocked' | 'fail' | 'waiting' | 'note';
+type TimelineEventItem = Readonly<{
+  key: string; sortMs: number; plotMs: number; civilDate: CivilDate; timeText: string; dateOnly: boolean;
+  tone: EventTone; badge: string; shortPill: string; title: string; sourceLabel: string; note?: string; priority: number;
+}>;
+type StrandGroup = Readonly<{ items: readonly TimelineEventItem[]; pin: TimelineEventItem; pinX: number; startX: number; width: number }>;
 
-const FACET_ORDER: readonly TimelineFacetKey[] = Object.freeze([
-  'portal.lifecycle', 'calendar.plan', 'vcs.merge', 'ci.deploy.sit', 'ci.deploy.uat', 'ci.deploy.prod', 'human.note'
-]);
-
-const FACET_LABELS: Readonly<Record<TimelineFacetKey, string>> = Object.freeze({
-  'portal.lifecycle': '门户生命周期',
-  'calendar.plan': '日历排期计划',
-  'vcs.merge': '代码合并 (VCS)',
-  'ci.deploy.sit': 'CI 部署 · SIT',
-  'ci.deploy.uat': 'CI 部署 · UAT',
-  'ci.deploy.prod': 'CI 部署 · PROD',
-  'human.note': '人工注记'
-});
-
-const ROLE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const FACET_ORDER: readonly TimelineFacetKey[] = ['portal.lifecycle', 'calendar.plan', 'vcs.merge', 'ci.deploy.sit', 'ci.deploy.uat', 'ci.deploy.prod', 'human.note'];
+const FACET_LABELS: Readonly<Record<TimelineFacetKey, string>> = {
+  'portal.lifecycle': '门户状态', 'calendar.plan': '排期计划', 'vcs.merge': '代码合入',
+  'ci.deploy.sit': '测试环境发布', 'ci.deploy.uat': '预发环境发布', 'ci.deploy.prod': '正式环境发布', 'human.note': '人工备注'
+};
+const FACET_SHORT: Readonly<Record<TimelineFacetKey, string>> = {
+  'portal.lifecycle': '门户更新', 'calendar.plan': '排期计划', 'vcs.merge': '代码合入',
+  'ci.deploy.sit': '测试/构建', 'ci.deploy.uat': '预发验证', 'ci.deploy.prod': '正式发布', 'human.note': '人工备注'
+};
+const ROLE_LABELS: Readonly<Record<string, string>> = {
   owner: '负责人', assignee: '经办人', reviewer: '评审人', 'release-manager': '发布经理',
   contributor: '参与人', maintainer: '维护者', author: '作者', reporter: '报告人', dev: '开发', qa: '测试', pm: '产品', ci: '构建'
-});
-const RELATION_KIND_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  implements: '实现', merges: '合入', deploys: '部署', blocks: '阻塞', 'depends-on': '依赖', 'anchors-release': '锚定发版'
-});
+};
+const REL_LABELS: Readonly<Record<string, string>> = { implements: '实现', merges: '合入', deploys: '部署', blocks: '阻塞', 'depends-on': '依赖', 'anchors-release': '锚定发版' };
+const REV_SRC_LABELS: Readonly<Record<string, string>> = { 'portal-audit': '门户变更记录', 'poll-inferred': '同步比对发现', 'human-confirmed': '人工确认' };
+const HEALTH_LABELS: Readonly<Record<string, string>> = { fresh: '正常', expired: '凭据已过期', 'schema-drift': '字段结构变化', error: '同步异常', offline: '暂未连接' };
+const FAIL_SET = new Set(['failed', 'failure', 'error', 'blocked', 'rejected', '构建失败', '已阻塞', '未通过']);
+const PASS_SET = new Set(['released', 'done', 'completed', 'closed', 'success', 'passed', 'verified', 'finished', 'merged', 'code-merged', 'code_merged', '已完成', '已合入', '通过']);
+const ACTIVE_SET = new Set(['developing', 'testing', 'verifying', 'in-progress', 'in_progress', 'active', 'running', 'reviewing', 'implementing', '进行中', '开发中', '测试中']);
 
-type TimelineEventItem = Readonly<{
-  key: string; sortMs: number; timeLabel: string; category: 'claim' | 'schedule';
-  badge: string; title: string; meta: string; note?: string;
-}>;
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+const dayOrdinal = (d: CivilDate): number => Math.floor((parseCivilDateMs(d) ?? 0) / MS_PER_DAY);
+const formatMd = (d: CivilDate): string => d.slice(5).replace('-', '/');
+const estimatePillW = (text: string): number => Math.ceil([...text].reduce((s, ch) => s + (ch.charCodeAt(0) > 127 ? 11.2 : 6.6), 0)) + 16;
 
-function formatUtc(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '—';
-  try { return new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'; }
-  catch { return String(ms); }
+function msToCivilDate(ms: number, tz: string): CivilDate {
+  if (!Number.isFinite(ms) || ms <= 0) return '1970-01-01';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
+    const y = parts.find((p) => p.type === 'year')?.value, m = parts.find((p) => p.type === 'month')?.value, d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}` as CivilDate;
+  } catch { /* fallback to UTC */ }
+  return new Date(ms).toISOString().slice(0, 10) as CivilDate;
+}
+
+function msToClock(ms: number, tz: string): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '--:--';
+  try { return new Intl.DateTimeFormat('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms)); }
+  catch { return new Date(ms).toISOString().slice(11, 16); }
+}
+
+function toPlotMs(civil: CivilDate, clock: string, dateOnly: boolean): number {
+  const base = parseCivilDateMs(civil) ?? 0;
+  if (dateOnly) return base + 12 * 3_600_000;
+  const [h, m] = clock.split(':').map(Number);
+  return base + ((Number.isFinite(h) ? h : 12) * 60 + (Number.isFinite(m) ? m : 0)) * 60_000;
+}
+
+function humanizeSource(sourceId: string, kindMap: ReadonlyMap<string, string>): string {
+  const k = (kindMap.get(sourceId) ?? sourceId).toLowerCase();
+  if (k.includes('portal') || k.includes('jira') || k.includes('tapd') || k.includes('feishu') || k.includes('linear')) return '项目门户';
+  if (k.includes('gitlab') || k.includes('github') || k.includes('git') || k.includes('vcs')) return '代码仓库';
+  if (k.includes('ci') || k.includes('jenkins') || k.includes('pipeline') || k.includes('deploy')) return '构建流水线';
+  if (k.includes('calendar') || k.includes('schedule')) return '工作日历';
+  if (k.includes('human') || k.includes('manual') || k.includes('note')) return '人工记录';
+  if (k.includes('synthetic') || k.includes('demo') || k.includes('mock')) return '演练数据';
+  return '外部数据源';
+}
+
+function resolveEventTone(facet: TimelineFacetKey | 'schedule', status: string): EventTone {
+  if (facet === 'human.note') return 'note';
+  if (facet === 'schedule') return 'blocked';
+  const low = status.trim().toLowerCase();
+  if (FAIL_SET.has(low)) return 'fail';
+  if (PASS_SET.has(low) || facet === 'ci.deploy.prod') return 'pass';
+  if (ACTIVE_SET.has(low) || facet === 'vcs.merge' || facet === 'ci.deploy.sit' || facet === 'ci.deploy.uat') return 'active';
+  return 'waiting';
+}
+
+function formatPainSummary(raw: string): string {
+  return raw
+    .replace(/\(([a-z0-9._-]+):\s*([^)]+)\)/gi, (_, facet: string, st: string) => `（${FACET_LABELS[facet as TimelineFacetKey] ?? '交付环节'}：${formatStatusLabel(st)}）`)
+    .replace(/\s*\[anchored=([^,\]]+),\s*fanout=(\d+)\]/gi, (_, _a: string, n: string) => `（波及 ${n} 项关联）`)
+    .replace(/\(fail-closed drifted\)/gi, '（已保护性标记偏离）');
+}
+
+function formatPainEvidence(raw: string, kindMap: ReadonlyMap<string, string>): string {
+  const s = raw.trim();
+  if (!s) return '';
+  if (s === 'van-gelder=ambiguous') return '依赖关系存在环路冲突，已保护性标记为偏离';
+  if (!/(?:^|,\s*)(?:source|facet|status|plannedDate|currentPlanDate|releaseStatus|today|health)=/.test(s)) return s;
+  const fanout = s.match(/\[anchored=([^,\]]+),\s*fanout=(\d+)\]/i);
+  const parts: string[] = [];
+  for (const seg of s.replace(/\s*\[anchored=[^\]]+\]/gi, '').split(',').map((p) => p.trim()).filter(Boolean)) {
+    const eq = seg.indexOf('=');
+    if (eq <= 0) { parts.push(seg); continue; }
+    const k = seg.slice(0, eq).trim(), v = seg.slice(eq + 1).trim();
+    if (k === 'source') parts.push(`数据来源：${humanizeSource(v, kindMap)}`);
+    else if (k === 'facet') parts.push(`环节：${FACET_LABELS[v as TimelineFacetKey] ?? '交付环节'}`);
+    else if (k === 'status') parts.push(`状态：${formatStatusLabel(v)}`);
+    else if (k === 'plannedDate') parts.push(`计划日期：${v}`);
+    else if (k === 'releaseStatus') parts.push(v === 'freeze' ? '封网窗口' : v === 'release-window' ? '发布窗口' : '常规窗口');
+    else if (k === 'currentPlanDate') parts.push(`当前排期：${v}`);
+    else if (k === 'today') parts.push(`基准日：${v}`);
+    else if (k === 'health') parts.push(`连接状态：${HEALTH_LABELS[v.toLowerCase()] ?? '需检查'}`);
+  }
+  if (fanout) parts.push(`影响 ${fanout[2]} 项关联`);
+  return parts.length > 0 ? parts.join(' · ') : s;
+}
+
+/** 4f55310 rail.ts: Pool adjacent overlapping items around their mean, preserving order and bounds. */
+function packHorizontal(items: readonly Readonly<{ id: string; x: number; width: number; priority?: number }>[], totalW: number, gap = 8, pad = 10): Map<string, number> {
+  const placed = new Map<string, number>();
+  let remaining = totalW - pad * 2 + gap, offset = pad;
+  const eps = Number.EPSILON * totalW * Math.max(1, items.length);
+  const visible = [...items].filter((i) => i.x >= 0 && i.x <= totalW && i.width > 0).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    .filter((i) => (i.width + gap > remaining + eps ? false : ((remaining = Math.max(0, remaining - (i.width + gap))), true)))
+    .sort((a, b) => a.x - b.x);
+  const blocks: { start: number; count: number; mean: number }[] = [];
+  const centers = visible.map((item, idx) => {
+    const at = offset + item.width / 2; offset += item.width + gap;
+    const cur = { start: idx, count: 1, mean: item.x - at };
+    while (blocks.length && blocks[blocks.length - 1]!.mean > cur.mean) {
+      const prev = blocks.pop()!; cur.start = prev.start;
+      cur.mean = (prev.mean * prev.count + cur.mean * cur.count) / (prev.count + cur.count); cur.count += prev.count;
+    }
+    blocks.push(cur); return at;
+  });
+  for (const b of blocks) { const shift = clamp(b.mean, 0, remaining); for (let i = b.start; i < b.start + b.count; i++) placed.set(visible[i]!.id, centers[i]! + shift); }
+  return placed;
 }
 
 export function VerticalLeafTimeline({
-  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 108, spatialBackDepth = 1, escapeDisabled = false
+  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 96, spatialBackDepth = 1, escapeDisabled = false
 }: VerticalLeafTimelineProps): React.JSX.Element {
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const [paneWidth, setPaneWidth] = useState(860);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+
+  useEffect(() => { setSelectedKey(null); }, [entity.id]);
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const sync = () => { const w = Math.round(el.getBoundingClientRect().width); if (w >= 160) setPaneWidth((p) => (Math.abs(p - w) < 2 ? p : w)); };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   useEffect(() => {
     if (escapeDisabled) return;
+    const win = sectionRef.current?.ownerDocument?.defaultView ?? window;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
-      if (tag !== 'input' && tag !== 'textarea' && e.key === 'Escape') { e.preventDefault(); onBack(); }
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName?.toLowerCase();
+      if (tag !== 'input' && tag !== 'textarea' && !el?.isContentEditable && e.key === 'Escape') { e.preventDefault(); onBack(); }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    win.addEventListener('keydown', onKeyDown);
+    return () => win.removeEventListener('keydown', onKeyDown);
   }, [escapeDisabled, onBack]);
 
-  const entityMap = useMemo(() => new Map(snapshot.entities.map((i) => [i.id, i])), [snapshot.entities]);
+  const tz = snapshot.businessTimeZone || 'Asia/Shanghai';
+  const todayCivil = useMemo(() => msToCivilDate(snapshot.evalTimeMs || Date.now(), tz), [snapshot.evalTimeMs, tz]);
+  const entityMap = useMemo(() => new Map(snapshot.entities.map((e) => [e.id, e])), [snapshot.entities]);
   const peopleMap = useMemo(() => new Map(snapshot.people.map((p) => [p.personId, p])), [snapshot.people]);
-  const calendarMap = useMemo(() => new Map(snapshot.calendarDays.map((d) => [d.civilDate, d])), [snapshot.calendarDays]);
+  const calendarMap = useMemo(() => new Map<CivilDate, CalendarDayFacet>(snapshot.calendarDays.map((d) => [d.civilDate, d])), [snapshot.calendarDays]);
+  const sourceKindMap = useMemo(() => new Map(snapshot.sources.map((s) => [s.sourceId, s.kind])), [snapshot.sources]);
 
   const timelineEvents = useMemo<readonly TimelineEventItem[]>(() => {
     const items: TimelineEventItem[] = [];
     for (const facet of FACET_ORDER) {
       if (facet === 'calendar.plan') {
-        if (entity.startDate || entity.currentPlanDate) {
-          const planDay = entity.currentPlanDate ? calendarMap.get(entity.currentPlanDate) : undefined;
-          const tag = planDay?.releaseStatus === 'freeze' ? ' · 封网窗口' : planDay?.workStatus === 'makeup-workday' ? ' · 调休补班' : '';
+        const planDate = entity.currentPlanDate ?? entity.startDate;
+        if (planDate) {
+          const dayInfo = calendarMap.get(planDate);
+          const tag = dayInfo?.releaseStatus === 'freeze' ? ' · 封网窗口' : dayInfo?.workStatus === 'makeup-workday' ? ' · 调休补班' : '';
           const range = [entity.startDate ? `开始 ${entity.startDate}` : null, entity.currentPlanDate ? `计划 ${entity.currentPlanDate}` : null].filter(Boolean).join(' → ');
-          const dateStr = entity.currentPlanDate ?? entity.startDate ?? '';
-          const sortMs = dateStr ? (Date.parse(`${dateStr}T00:00:00Z`) || 0) : 0;
+          const plotMs = toPlotMs(planDate, '12:00', true);
           items.push({
-            key: 'claim:calendar.plan', sortMs, timeLabel: dateStr || '未排期', category: 'claim',
-            badge: FACET_LABELS['calendar.plan'], title: `${range}${tag}`,
-            meta: `排期态: ${formatScheduleStateLabel(entity.scheduleState)} · 来源: ${entity.sourceId}`
+            key: 'claim:calendar.plan', sortMs: plotMs, plotMs, civilDate: planDate, timeText: '计划', dateOnly: true,
+            tone: dayInfo?.releaseStatus === 'freeze' ? 'blocked' : 'waiting', badge: FACET_LABELS['calendar.plan'],
+            shortPill: FACET_SHORT['calendar.plan'], title: `${range}${tag}`, sourceLabel: humanizeSource(entity.sourceId, sourceKindMap),
+            note: `排期状态：${formatScheduleStateLabel(entity.scheduleState)}`, priority: 1
           });
         }
         continue;
       }
       const claim = entity.claims[facet];
       if (!claim) continue;
+      const ms = Number.isFinite(claim.observedMs) && claim.observedMs > 0 ? claim.observedMs : snapshot.evalTimeMs;
+      const civilDate = msToCivilDate(ms, tz), timeText = msToClock(ms, tz), tone = resolveEventTone(facet, claim.status);
       items.push({
-        key: `claim:${facet}`, sortMs: claim.observedMs, timeLabel: formatUtc(claim.observedMs), category: 'claim',
-        badge: FACET_LABELS[facet], title: formatStatusLabel(claim.status), meta: `来源: ${claim.sourceId}`,
-        ...(claim.note ? { note: claim.note } : {})
+        key: `claim:${facet}`, sortMs: ms, plotMs: toPlotMs(civilDate, timeText, false), civilDate, timeText, dateOnly: false,
+        tone, badge: FACET_LABELS[facet], shortPill: `${FACET_SHORT[facet]}·${formatStatusLabel(claim.status)}`,
+        title: formatStatusLabel(claim.status), sourceLabel: humanizeSource(claim.sourceId, sourceKindMap),
+        ...(claim.note ? { note: claim.note } : {}), priority: tone === 'fail' ? 5 : facet.startsWith('ci.') ? 4 : facet === 'vcs.merge' ? 3 : 2
       });
     }
     entity.scheduleRevisions.forEach((rev, i) => {
-      const sortMs = Date.parse(rev.revisedAt);
+      const parsed = Date.parse(rev.revisedAt), dateOnly = !rev.revisedAt.includes('T') && !rev.revisedAt.includes(':');
+      const ms = Number.isFinite(parsed) ? parsed : (parseCivilDateMs(rev.toDate ?? rev.fromDate) ?? snapshot.evalTimeMs) + 12 * 3_600_000;
+      const civilDate = msToCivilDate(ms, tz), timeText = dateOnly ? '计划' : msToClock(ms, tz);
       items.push({
-        key: `sched:${i}:${rev.revisedAt}`, sortMs: Number.isFinite(sortMs) ? sortMs : 0, timeLabel: rev.revisedAt,
-        category: 'schedule', badge: '排期变更',
-        title: `${rev.fromDate ?? '未排期'} → ${rev.toDate ?? '未排期'}`,
-        meta: `依据: ${rev.source}`, ...(rev.reason ? { note: rev.reason } : {})
+        key: `sched:${i}:${rev.revisedAt}`, sortMs: ms, plotMs: toPlotMs(civilDate, timeText, dateOnly), civilDate, timeText, dateOnly,
+        tone: 'blocked', badge: '排期调整', shortPill: '排期变更', title: `${rev.fromDate ?? '未排期'} → ${rev.toDate ?? '未排期'}`,
+        sourceLabel: REV_SRC_LABELS[rev.source] ?? '排期记录', ...(rev.reason ? { note: rev.reason } : {}), priority: 4
       });
     });
-    return items.sort((a, b) => a.sortMs - b.sortMs);
-  }, [entity, calendarMap]);
+    return items.sort((a, b) => a.sortMs - b.sortMs || a.key.localeCompare(b.key));
+  }, [entity, calendarMap, sourceKindMap, snapshot.evalTimeMs, tz]);
 
-  const relatedEdges = useMemo<readonly RelationEdgePayload[]>(
-    () => snapshot.relations.filter((r) => r.fromId === entity.id || r.toId === entity.id),
-    [snapshot.relations, entity.id]
-  );
+  const activeKey = useMemo(() => {
+    if (selectedKey && timelineEvents.some((e) => e.key === selectedKey)) return selectedKey;
+    return timelineEvents.find((e) => e.tone === 'fail')?.key ?? timelineEvents[timelineEvents.length - 1]?.key ?? null;
+  }, [selectedKey, timelineEvents]);
 
-  const entityPains = useMemo(() => {
-    const idSet = new Set(entity.painIds);
-    return snapshot.pains.filter((p) => p.entityId === entity.id || idSet.has(p.painId));
-  }, [snapshot.pains, entity.id, entity.painIds]);
+  const relatedEdges = useMemo<readonly RelationEdgePayload[]>(() => snapshot.relations.filter((r) => r.fromId === entity.id || r.toId === entity.id), [snapshot.relations, entity.id]);
+  const entityPains = useMemo(() => { const ids = new Set(entity.painIds); return snapshot.pains.filter((p) => p.entityId === entity.id || ids.has(p.painId)); }, [snapshot.pains, entity.id, entity.painIds]);
 
-  const safeBottom = Math.max(96, bottomSafePadding);
+  const { dayCells, spanStartMs, totalSpanMs, xPx } = useMemo(() => {
+    const dates: number[] = [];
+    for (const ev of timelineEvents) { const d = parseCivilDateMs(ev.civilDate); if (d !== null) dates.push(d); }
+    for (const d of [entity.startDate, entity.originalPlanDate, entity.currentPlanDate]) { const ms = parseCivilDateMs(d); if (ms !== null) dates.push(ms); }
+    const todayMs = parseCivilDateMs(todayCivil) ?? Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY;
+    if (dates.length === 0) dates.push(todayMs);
+    let minDay = Math.min(...dates) - MS_PER_DAY, maxDay = Math.max(...dates) + MS_PER_DAY;
+    if (todayMs >= minDay - 2 * MS_PER_DAY && todayMs <= maxDay + 2 * MS_PER_DAY) { minDay = Math.min(minDay, todayMs - MS_PER_DAY); maxDay = Math.max(maxDay, todayMs + MS_PER_DAY); }
+    let count = Math.round((maxDay - minDay) / MS_PER_DAY) + 1;
+    if (count < 4) { const extra = 4 - count; minDay -= Math.floor(extra / 2) * MS_PER_DAY; maxDay += Math.ceil(extra / 2) * MS_PER_DAY; count = 4; }
+    if (count > 45) { minDay = maxDay - 44 * MS_PER_DAY; count = 45; }
+    const cells = Array.from({ length: count }, (_, i) => {
+      const dayMs = minDay + i * MS_PER_DAY, civil = new Date(dayMs).toISOString().slice(0, 10) as CivilDate;
+      return { civil, dayMs, dow: new Date(dayMs).getUTCDay(), facet: calendarMap.get(civil) };
+    });
+    const span = count * MS_PER_DAY;
+    return { dayCells: cells, spanStartMs: minDay, totalSpanMs: span, xPx: (ms: number) => clamp(((ms - minDay) / span) * paneWidth, 14, Math.max(14, paneWidth - 14)) };
+  }, [timelineEvents, entity.startDate, entity.originalPlanDate, entity.currentPlanDate, todayCivil, calendarMap, paneWidth]);
+
+  const durationBar = useMemo(() => {
+    const sMs = parseCivilDateMs(entity.startDate ?? entity.originalPlanDate), eMs = parseCivilDateMs(entity.currentPlanDate ?? entity.startDate);
+    if (sMs === null && eMs === null) return null;
+    const lo = Math.min(sMs ?? eMs!, eMs ?? sMs!), hi = Math.max(sMs ?? eMs!, eMs ?? sMs!) + MS_PER_DAY;
+    const left = clamp(((lo - spanStartMs) / totalSpanMs) * paneWidth, 4, paneWidth - 12);
+    const right = clamp(((hi - spanStartMs) / totalSpanMs) * paneWidth, left + 16, paneWidth - 4);
+    const hasDanger = entityPains.some((p) => !p.presentationMuted && p.severity === 'danger');
+    const bg = hasDanger ? 'color-mix(in srgb, var(--wn-pain-danger) 14%, var(--wn-bg-page))' : entity.advancedByCodeOrCi ? 'var(--wn-accent-soft)' : 'color-mix(in srgb, var(--wn-pain-warning) 14%, var(--wn-bg-page))';
+    const border = hasDanger ? 'color-mix(in srgb, var(--wn-pain-danger) 36%, transparent)' : entity.advancedByCodeOrCi ? 'var(--wn-accent-line)' : 'color-mix(in srgb, var(--wn-pain-warning) 34%, transparent)';
+    return { left, width: Math.max(16, right - left), bg, border };
+  }, [entity, entityPains, spanStartMs, totalSpanMs, paneWidth]);
+
+  const trackPills = useMemo(() => {
+    const cands = timelineEvents.map((ev) => ({ ev, x: xPx(ev.plotMs), width: estimatePillW(ev.shortPill), priority: ev.key === activeKey ? 10 : ev.priority }));
+    const packed = packHorizontal(cands.map((c) => ({ id: c.ev.key, x: c.x, width: c.width, priority: c.priority })), paneWidth, 6, 12);
+    return cands.filter((c) => packed.has(c.ev.key)).map((c) => ({ ...c, pillX: packed.get(c.ev.key)! }));
+  }, [timelineEvents, xPx, activeKey, paneWidth]);
+
+  const strands = useMemo<readonly StrandGroup[]>(() => {
+    if (timelineEvents.length === 0) return [];
+    const groups: TimelineEventItem[][] = [];
+    for (const ev of timelineEvents) {
+      if (!groups.length || groups[groups.length - 1]![0]!.civilDate !== ev.civilDate) groups.push([]);
+      groups[groups.length - 1]!.push(ev);
+    }
+    const slots = Math.max(1, Math.floor((paneWidth - 24) / 260));
+    while (groups.length > slots) {
+      let bestGap = Infinity, pos = 1;
+      for (let i = 1; i < groups.length; i++) {
+        const a = groups[i - 1]!, b = groups[i]!;
+        const dist = Math.max(1, dayOrdinal(b[0]!.civilDate) - dayOrdinal(a[a.length - 1]!.civilDate)) * (a.length + b.length);
+        if (dist < bestGap) { bestGap = dist; pos = i; }
+      }
+      groups[pos - 1]!.push(...groups.splice(pos, 1)[0]!);
+    }
+    const pad = paneWidth < 480 ? 8 : 16, gap = 10;
+    const colSlot = (paneWidth - 2 * pad + gap) / Math.max(1, groups.length);
+    const colWidth = Math.max(160, Math.min(groups.length === 1 ? 520 : 356, colSlot - gap, paneWidth - 2 * pad));
+    const pinned = groups.map((items, idx) => {
+      const pin = items.find((m) => m.key === activeKey) ?? items.find((m) => m.priority >= 4) ?? items[0]!;
+      return { id: `${idx}:${pin.key}`, items, pin, pinX: xPx(pin.plotMs) };
+    });
+    const packed = colWidth + gap < colSlot ? packHorizontal(pinned.map((p) => ({ id: p.id, x: p.pinX, width: colWidth })), paneWidth, gap, pad) : null;
+    return pinned.map((p, idx) => {
+      const rawStart = packed && packed.size === pinned.length ? packed.get(p.id)! - colWidth / 2 : pad + idx * colSlot;
+      return { items: p.items, pin: p.pin, pinX: p.pinX, startX: clamp(rawStart, pad, Math.max(pad, paneWidth - pad - colWidth)), width: colWidth };
+    });
+  }, [timelineEvents, paneWidth, activeKey, xPx]);
+
+  const safeBottom = Math.max(88, bottomSafePadding);
+  const labelStep = Math.max(1, Math.ceil((dayCells.length * 66) / Math.max(160, paneWidth)));
+  const todayIdx = dayCells.findIndex((c) => c.civil === todayCivil), cellW = paneWidth / Math.max(1, dayCells.length);
 
   return (
-    <section
-      data-testid="wn-vertical-leaf-timeline"
-      aria-label={`纵向时间线：${entity.title}`}
-      style={{
-        display: 'flex', flexDirection: 'column', height: '100%', width: '100%', overflow: 'hidden',
-        background: 'var(--wn-bg-canvas, #f8fafb)', color: 'var(--wn-text-primary, #111827)', userSelect: 'text'
-      }}
-    >
-      <header
-        style={{
-          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 18px',
-          borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-bg-page, #ffffff)'
-        }}
-      >
-        <button
-          type="button"
-          data-testid="wn-vertical-back"
-          onClick={onBack}
-          style={{
-            padding: '5px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
-            border: '1px solid var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)',
-            color: 'var(--wn-accent, #0b7a6b)'
-          }}
-        >
+    <section ref={sectionRef} data-testid="wn-vertical-leaf-timeline" className="wn-vleaf" aria-label={`纵向时间线：${entity.title}`}>
+      <aside className="wn-vleaf-aside">
+        <button type="button" data-testid="wn-vertical-back" className="wn-vleaf-back" onClick={onBack}>
           {spatialBackDepth > 1 ? '← 返回上一级' : '← 返回总览时间轴'}
         </button>
-        <WorkModeGlyph mode={entity.workMode} size={16} />
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650, flex: 1, minWidth: 180, color: 'var(--wn-text-primary, #111827)' }}>{entity.title}</h2>
-        <CopyChip value={entity.id} label={entity.id} title={`复制条目编号 ${entity.id}`} />
-        <EpistemicPill state={entity.epistemicState} staleSource={entity.staleSource} />
-      </header>
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: `18px 22px ${safeBottom}px` }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
+            <span style={{ paddingTop: 2 }}><WorkModeGlyph mode={entity.workMode} size={15} /></span>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 680, lineHeight: 1.35, color: 'var(--wn-text-primary)', overflowWrap: 'anywhere' }}>{entity.title}</h2>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <CopyChip value={entity.id} label={entity.id} title={`复制条目编号 ${entity.id}`} />
+            <EpistemicPill state={entity.epistemicState} staleSource={entity.staleSource} />
+          </div>
+        </div>
+
+        <dl className="wn-vleaf-meta">
+          <dt>当前进度</dt><dd style={{ fontWeight: 600, color: 'var(--wn-accent)' }}>{formatStatusLabel(entity.displayStatus)}</dd>
+          <dt>门户状态</dt><dd style={{ fontWeight: 550 }}>{formatStatusLabel(entity.portalStatus)}</dd>
+          <dt>当前排期</dt><dd>{entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)}</dd>
+          {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? (<><dt>原排期</dt><dd style={{ fontWeight: 600, color: 'var(--wn-pain-warning)' }}>{entity.originalPlanDate}</dd></>) : null}
+          {entity.participants.length > 0 ? (<><dt>参与人</dt><dd style={{ color: 'var(--wn-text-body)' }}>{entity.participants.map((p) => `${peopleMap.get(p.personId)?.displayName ?? p.personId}(${ROLE_LABELS[p.role] ?? '参与人'})`).join('、')}</dd></>) : null}
+        </dl>
+
         {entity.advancedByCodeOrCi ? (
-          <div
-            role="status"
-            data-testid="wn-a4-callout"
-            style={{
-              marginBottom: 16, padding: '11px 15px', borderRadius: 10,
-              border: '1px solid var(--wn-accent-line, #a7d9cf)', borderLeft: '3px solid var(--wn-accent, #0b7a6b)',
-              background: 'var(--wn-accent-soft, #e7f5f2)'
-            }}
-          >
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--wn-accent, #0b7a6b)', marginBottom: 4 }}>
-              {entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--wn-text-body, #334155)', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-              <span>权威门户状态：<strong>{formatStatusLabel(entity.portalStatus)}</strong></span>
-              <span>当前展示进度：<strong>{formatStatusLabel(entity.displayStatus)}</strong></span>
-              <span>（底层权威门户事实原样保留，未篡改）</span>
-            </div>
+          <div role="status" data-testid="wn-a4-callout" className="wn-vleaf-a4">
+            <div style={{ fontWeight: 650, color: 'var(--wn-accent)', marginBottom: 3 }}>{entity.portalNotYetUpdatedNote ?? '由自动事实推进 · 门户尚未更新'}</div>
+            <div style={{ color: 'var(--wn-text-body)', lineHeight: 1.45 }}>门户状态 <strong>{formatStatusLabel(entity.portalStatus)}</strong> · 当前进度 <strong>{formatStatusLabel(entity.displayStatus)}</strong></div>
           </div>
         ) : null}
 
-        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 18, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)' }}>
-          <span>门户状态：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{formatStatusLabel(entity.portalStatus)}</strong></span>
-          <span>展示进度：<strong style={{ color: 'var(--wn-accent, #0b7a6b)' }}>{formatStatusLabel(entity.displayStatus)}</strong></span>
-          <span>当前排期：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)}</strong></span>
-          {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? (
-            <span>原排期：<strong style={{ color: 'var(--wn-pain-warning, #a14807)' }}>{entity.originalPlanDate}</strong></span>
-          ) : null}
-          {entity.participants.length > 0 ? (
-            <span>参与人：{entity.participants.map((p) => `${peopleMap.get(p.personId)?.displayName ?? p.personId}(${ROLE_LABELS[p.role] ?? p.role})`).join('、')}</span>
-          ) : null}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 650, color: 'var(--wn-text-secondary)' }}>风险提醒 ({entityPains.length})</div>
+          {entityPains.map((pain) => {
+            const isDanger = pain.severity === 'danger', evidence = formatPainEvidence(pain.evidence, sourceKindMap);
+            return (
+              <div key={pain.painId} data-pain-id={pain.painId} data-severity={pain.severity} className="wn-vleaf-pain" style={{ opacity: pain.presentationMuted ? 0.6 : 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                  <strong style={{ color: isDanger ? 'var(--wn-pain-danger)' : 'var(--wn-pain-warning)', lineHeight: 1.35 }}>{formatPainSummary(pain.summary)}</strong>
+                  <button type="button" disabled={pain.presentationMuted || !onAckPain} onClick={() => onAckPain?.(entity.id, pain.painId)}
+                    style={{ flex: 'none', padding: '1px 6px', borderRadius: 5, fontSize: 10.5, cursor: pain.presentationMuted || !onAckPain ? 'default' : 'pointer', border: '1px solid var(--wn-border-strong)', background: 'var(--wn-bg-page)', color: 'var(--wn-text-body)' }}>
+                    {pain.presentationMuted ? '已静音' : '忽略提示'}
+                  </button>
+                </div>
+                {evidence ? <div style={{ color: 'var(--wn-text-body)', marginTop: 3, lineHeight: 1.4 }}>{evidence}</div> : null}
+              </div>
+            );
+          })}
+          {entityPains.length === 0 ? <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted)' }}>当前无风险提醒</div> : null}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(240px, 1fr)', gap: 18 }}>
-          <div>
-            <h3 style={{ margin: '0 0 10px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>纵向事实与排期演进</h3>
-            <ol style={{ listStyle: 'none', margin: 0, padding: '0 0 0 14px', borderLeft: '2px solid var(--wn-border-strong, #dde4ec)' }}>
-              {timelineEvents.map((ev) => (
-                <li key={ev.key} style={{ marginBottom: 10, padding: '10px 13px', borderRadius: 10, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: ev.category === 'schedule' ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)' }}>
-                      {ev.badge}
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #94a3b8)' }}>{ev.timeLabel}</span>
-                  </div>
-                  <div style={{ fontSize: 13.5, fontWeight: 550, color: 'var(--wn-text-primary, #111827)' }}>{ev.title}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted, #94a3b8)', marginTop: 2 }}>{ev.meta}</div>
-                  {ev.note ? <div style={{ fontSize: 12, marginTop: 5, color: 'var(--wn-text-body, #334155)' }}>{ev.note}</div> : null}
-                </li>
-              ))}
-              {timelineEvents.length === 0 ? <li style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>暂无已记录的多源事实</li> : null}
-            </ol>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-            <div>
-              <h3 style={{ margin: '0 0 8px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>活动风险与痛觉 ({entityPains.length})</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {entityPains.map((pain) => (
-                  <div
-                    key={pain.painId}
-                    data-pain-id={pain.painId}
-                    style={{
-                      padding: '10px 12px', borderRadius: 10, opacity: pain.presentationMuted ? 0.65 : 1,
-                      border: '1px solid var(--wn-border-hairline, #eaf0f5)',
-                      borderLeft: `3px solid ${pain.severity === 'danger' ? 'var(--wn-pain-danger, #c0392b)' : 'var(--wn-pain-warning, #a14807)'}`,
-                      background: pain.severity === 'danger' ? 'var(--wn-pain-danger-bg, #fdeceb)' : 'var(--wn-pain-warning-bg, #fef3e2)'
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <strong style={{ fontSize: 12.5, color: pain.severity === 'danger' ? 'var(--wn-pain-danger, #c0392b)' : 'var(--wn-pain-warning, #a14807)' }}>{pain.summary}</strong>
-                      <button
-                        type="button"
-                        disabled={pain.presentationMuted || !onAckPain}
-                        onClick={() => onAckPain?.(entity.id, pain.painId)}
-                        style={{
-                          padding: '2px 8px', borderRadius: 6, fontSize: 11, cursor: pain.presentationMuted || !onAckPain ? 'default' : 'pointer',
-                          border: '1px solid var(--wn-border-strong, #dde4ec)', background: 'var(--wn-bg-page, #ffffff)', color: 'var(--wn-text-body, #334155)'
-                        }}
-                      >
-                        {pain.presentationMuted ? '已静音' : '忽略提示'}
-                      </button>
-                    </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--wn-text-body, #334155)', marginTop: 4 }}>{pain.evidence}</div>
-                    <div style={{ fontSize: 10.5, color: 'var(--wn-text-secondary, #526072)', marginTop: 4 }}>
-                      注：仅静音展示层提示，绝不抹除内核偏离（Drifted）状态
-                    </div>
-                  </div>
-                ))}
-                {entityPains.length === 0 ? <div style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>无活动痛觉提示</div> : null}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div style={{ fontSize: 12, fontWeight: 650, color: 'var(--wn-text-secondary)' }}>上下游关联 ({relatedEdges.length})</div>
+          {relatedEdges.map((edge) => {
+            const isOut = edge.fromId === entity.id, peerId = isOut ? edge.toId : edge.fromId, peer = entityMap.get(peerId);
+            const arrow = isOut && edge.relationKind !== 'depends-on' ? `→ 影响 · ${REL_LABELS[edge.relationKind] ?? '关联'}` : `< 依赖 · ${REL_LABELS[edge.relationKind] ?? '关联'}`;
+            return (
+              <div key={edge.edgeId} className="wn-vleaf-rel">
+                <span style={{ color: 'var(--wn-text-muted)', fontSize: 11 }}>{arrow}</span>
+                {peer && onSelectRelated ? (
+                  <button type="button" className="wn-vleaf-rel-btn" onClick={() => onSelectRelated(peer.id)}>
+                    <span style={{ color: 'var(--wn-accent)', fontWeight: 600, fontSize: 12 }}>{peer.title}</span>
+                    <span style={{ fontSize: 10.5, color: 'var(--wn-text-secondary)' }}>{peer.id} · {formatStatusLabel(peer.displayStatus)}</span>
+                  </button>
+                ) : <CopyChip value={peerId} label={peerId} />}
               </div>
-            </div>
+            );
+          })}
+          {relatedEdges.length === 0 ? <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted)' }}>暂无上下游关联</div> : null}
+        </div>
+      </aside>
 
-            <div>
-              <h3 style={{ margin: '0 0 8px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>M:N 关联拓扑 ({relatedEdges.length})</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {relatedEdges.map((edge) => {
-                  const isOut = edge.fromId === entity.id;
-                  const peerId = isOut ? edge.toId : edge.fromId;
-                  const peer = entityMap.get(peerId);
-                  return (
-                    <div key={edge.edgeId} style={{ padding: '10px 12px', borderRadius: 10, fontSize: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)' }}>{isOut ? `→ ${RELATION_KIND_LABELS[edge.relationKind] ?? edge.relationKind}` : `← ${RELATION_KIND_LABELS[edge.relationKind] ?? edge.relationKind}`}</span>
-                        {peer && onSelectRelated ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectRelated(peer.id)}
-                            style={{
-                              padding: '2px 8px', borderRadius: 6, fontSize: 11.5, fontWeight: 500, cursor: 'pointer',
-                              border: '1px solid var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)'
-                            }}
-                          >
-                            {peer.id} · {peer.title}
-                          </button>
-                        ) : (
-                          <CopyChip value={peerId} label={peerId} />
-                        )}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-                        {edge.commitSha ? <CopyChip value={edge.commitSha} label={`SHA ${edge.commitSha.slice(0, 8)}`} title={`复制 Commit ${edge.commitSha}`} /> : null}
-                        {edge.repo ? <CopyChip value={edge.repo} label={edge.repo} title={`复制仓库 ${edge.repo}`} /> : null}
-                        {typeof edge.mrIid === 'number' ? <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #94a3b8)' }}>MR !{edge.mrIid}</span> : null}
-                        {edge.anchorNodeId ? (
-                          <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 5, background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)' }}>
-                            锚点: {edge.anchorNodeId}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })}
-                {relatedEdges.length === 0 ? <div style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>暂无关联边</div> : null}
+      <div ref={paneRef} className="wn-vleaf-main">
+        <div data-testid="wn-vertical-ruler" className="wn-vleaf-ruler" aria-label="共享日历时间刻度">
+          {dayCells.map((cell, idx) => {
+            const isToday = cell.civil === todayCivil, isHoliday = cell.facet?.workStatus === 'statutory-holiday';
+            const isMakeup = cell.facet?.workStatus === 'makeup-workday', isWeekend = cell.facet ? cell.facet.workStatus === 'weekend' : (cell.dow === 0 || cell.dow === 6);
+            const kind = isHoliday ? 'holiday' : isMakeup ? 'makeup' : isWeekend ? 'weekend' : 'workday';
+            const show = isToday || (idx % labelStep === 0 && !(todayIdx >= 0 && cellW < 68 && Math.abs(idx - todayIdx) === 1));
+            return (
+              <div key={cell.civil} className={`wn-vleaf-day${cell.facet?.releaseStatus === 'freeze' ? ' wn-freeze' : ''}`} data-kind={kind} data-today={isToday ? 'true' : undefined}>
+                {isToday ? <span style={{ padding: '1px 7px', borderRadius: 6, background: 'var(--wn-accent)', color: 'var(--wn-accent-on)', fontSize: 11, fontWeight: 650, whiteSpace: 'nowrap' }}>今天 {formatMd(cell.civil)}</span>
+                  : show ? <strong style={{ fontSize: 11.5, fontWeight: cell.dow === 1 ? 650 : 550, color: isHoliday ? 'var(--wn-holiday-fg)' : isMakeup ? 'var(--wn-makeup-fg)' : 'var(--wn-text-primary)' }}>{formatMd(cell.civil)}</strong> : null}
+                {show ? <span style={{ fontSize: 10.5, color: isToday ? 'var(--wn-accent)' : 'inherit' }}>{isHoliday ? '休' : isMakeup ? '班' : cell.facet?.releaseStatus === 'freeze' ? '封网' : WEEKDAYS[cell.dow]}</span> : null}
               </div>
+            );
+          })}
+        </div>
+
+        <div data-testid="wn-vertical-track" className="wn-vleaf-track" aria-label="横向节点总览轨">
+          <div className="wn-vleaf-rail" aria-hidden="true" />
+          {durationBar ? <div aria-hidden="true" style={{ position: 'absolute', top: 49, left: durationBar.left, width: durationBar.width, height: 18, borderRadius: 5, background: durationBar.bg, border: `1px solid ${durationBar.border}`, pointerEvents: 'none' }} /> : null}
+          <svg aria-hidden="true" width={paneWidth} height={86} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+            {trackPills.map((p) => <line key={`ld:${p.ev.key}`} x1={p.pillX} y1={32} x2={p.x} y2={51} stroke="var(--wn-border-strong)" strokeWidth="1" opacity="0.7" />)}
+            {strands.map((st, idx) => {
+              const focused = st.items.some((m) => m.key === activeKey);
+              return <line key={`stem:${idx}`} x1={st.pinX} y1={63} x2={st.pinX} y2={86} stroke={focused ? 'var(--wn-accent)' : 'var(--wn-text-muted)'} strokeWidth={focused ? 1.6 : 1.15} opacity={focused ? 0.92 : 0.48} />;
+            })}
+          </svg>
+          {trackPills.map((p) => (
+            <button key={`pill:${p.ev.key}`} type="button" className="wn-vleaf-pill" data-tone={p.ev.tone} aria-current={p.ev.key === activeKey ? 'step' : undefined} style={{ left: p.pillX }} onClick={() => setSelectedKey(p.ev.key)}>{p.ev.shortPill}</button>
+          ))}
+          {timelineEvents.map((ev) => (
+            <button key={`mark:${ev.key}`} type="button" className="wn-vleaf-diamond" data-tone={ev.tone} aria-label={`${ev.civilDate} ${ev.timeText} ${ev.badge}：${ev.title}`} aria-current={ev.key === activeKey ? 'step' : undefined} style={{ left: xPx(ev.plotMs) }} onClick={() => setSelectedKey(ev.key)}><i /></button>
+          ))}
+        </div>
+
+        <div data-testid="wn-vertical-strands" className="wn-journal" style={{ paddingBottom: safeBottom }}>
+          {strands.length > 0 ? (
+            <div className="wn-strands">
+              {strands.map((st) => {
+                const hasFocus = st.items.some((m) => m.key === activeKey), dx = st.pinX - st.startX - 54;
+                const dateCtx = new Map<CivilDate, string>();
+                for (const d of new Set(st.items.map((m) => m.civilDate))) {
+                  const srcs = new Set(st.items.filter((m) => m.civilDate === d).map((m) => m.sourceLabel));
+                  if (srcs.size === 1) dateCtx.set(d, [...srcs][0]!);
+                }
+                return (
+                  <section key={st.items[0]!.key} className="wn-strand" data-has-focus={hasFocus ? 'yes' : undefined} style={{ width: st.width, marginLeft: st.startX }}>
+                    <svg className="wn-drop" aria-hidden="true"><path d={`M ${dx} -44 C ${dx} -22 0 -22 0 1`} stroke="currentColor" fill="none" /></svg>
+                    {st.items.map((ev, idx) => {
+                      const showDate = idx === 0 || st.items[idx - 1]!.civilDate !== ev.civilDate;
+                      const dateHasFocus = st.items.some((m) => m.civilDate === ev.civilDate && m.key === activeKey);
+                      const sharedSrc = dateCtx.get(ev.civilDate);
+                      return (
+                        <div key={ev.key} className="wn-moment">
+                          {showDate ? <div className="wn-date-knot" data-own={dateHasFocus ? 'true' : undefined}><span className="wn-date-label">{formatMd(ev.civilDate)}</span>{sharedSrc ? <small>{sharedSrc}</small> : null}</div> : null}
+                          <div className="wn-moment-content">
+                            <time dateTime={ev.dateOnly ? ev.civilDate : new Date(ev.sortMs).toISOString()}>{ev.timeText}</time>
+                            <button type="button" className="wn-reading-line" data-tone={ev.tone} aria-current={ev.key === activeKey ? 'step' : undefined} onClick={() => setSelectedKey(ev.key)}>
+                              <i /><span><b>{ev.badge}</b><span className="wn-title">{ev.title}</span>{ev.note ? <small>{ev.note}</small> : !sharedSrc ? <small>{ev.sourceLabel}</small> : null}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </section>
+                );
+              })}
             </div>
-          </div>
+          ) : <div style={{ padding: '24px 28px', fontSize: 13, color: 'var(--wn-text-muted)' }}>暂无已记录的时间演进节点</div>}
+          <footer className="wn-vleaf-foot"><span>横向按时间刻度，纵向按发生顺序</span><span>{tz} · 共 {timelineEvents.length} 条记录</span></footer>
         </div>
       </div>
     </section>

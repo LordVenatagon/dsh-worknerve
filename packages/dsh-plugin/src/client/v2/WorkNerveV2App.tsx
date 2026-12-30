@@ -11,7 +11,7 @@ import { BottomCapsule } from './BottomCapsule.tsx';
 
 /** Layer 4 Track B: Zen Single-Bar Top Chrome + Full-Width Layered Hybrid Stage + Omni-Island Shell. */
 
-const RESTING_BOTTOM_SAFE_PADDING = 88;
+const RESTING_BOTTOM_SAFE_PADDING = 72;
 const ZOOM_PX: Readonly<Record<ViewZoomPreset, number>> = Object.freeze({ day: 48, week: 18, month: 7.5, quarter: 3.6 });
 const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[] = Object.freeze([
   { preset: 'day', label: '日' }, { preset: 'week', label: '周' }, { preset: 'month', label: '月' }, { preset: 'quarter', label: '季' }
@@ -19,11 +19,11 @@ const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[]
 const GROUP_OPTIONS: readonly CustomSelectOption<ViewGroupBy>[] = Object.freeze([
   { value: 'space', label: '按空间' }, { value: 'risk', label: '按风险' }, { value: 'owner', label: '按负责人' }, { value: 'release-train', label: '按发版列车' }
 ]);
-const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({ delivery: '交付', code: '代码', ci: '构建', calendar: '日历', pain: '痛觉', personal: '个人' });
+const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({ delivery: '交付', code: '代码', ci: '构建', calendar: '日历', pain: '风险预警', personal: '个人' });
 const LEGEND_ITEMS = Object.freeze([
   { label: '已完成', bg: 'var(--wn-bar-past-bg, #e3e9ef)', border: 'var(--wn-bar-past-border, #cfd8e3)' },
   { label: '当前阶段', bg: 'var(--wn-bar-active-bg, #0c7a6b)', border: 'var(--wn-bar-active-bg, #0c7a6b)' },
-  { label: '代码推进', bg: 'var(--wn-bar-next-bg, #e7f5f2)', border: 'var(--wn-bar-next-border, #a7d9cf)' },
+  { label: '事实推进', bg: 'var(--wn-bar-next-bg, #e7f5f2)', border: 'var(--wn-bar-next-border, #a7d9cf)' },
   { label: '后续', bg: 'var(--wn-bar-future-bg, #ffffff)', border: 'var(--wn-bar-future-border, #cbd5e1)' }
 ]);
 
@@ -33,17 +33,34 @@ export type WorkNerveV2AppProps = Readonly<{
   fetchImpl?: typeof fetch; enableSse?: boolean;
 }>;
 
+const SUMMARY_REPS: readonly [RegExp, string][] = [
+  [/\(\s*ci\.deploy\.sit\s*:\s*(?:failure|failed)\s*\)/gi, '（测试环境发布失败）'],
+  [/\(\s*ci\.deploy\.uat\s*:\s*(?:failure|failed)\s*\)/gi, '（预发环境发布失败）'],
+  [/\(\s*ci\.deploy\.prod\s*:\s*(?:failure|failed)\s*\)/gi, '（正式环境发布失败）'],
+  [/\bci\.deploy\.sit\b/gi, '测试环境发布'], [/\bci\.deploy\.uat\b/gi, '预发环境发布'], [/\bci\.deploy\.prod\b/gi, '正式环境发布'],
+  [/\bvcs\.merge\b/gi, '代码合入'], [/\bportal\.lifecycle\b/gi, '门户状态'],
+  [/\s*\[anchored=([^,\]]+),\s*fanout=(\d+)\]/gi, '（波及 $2 项关联）'], [/\(fail-closed drifted\)/gi, '（已保护性标记偏离）']
+];
+const readDshCtxTheme = (dshCtx: any): 'dark' | 'light' => {
+  try {
+    const t = dshCtx?.theme?.getTheme?.();
+    if (typeof t === 'string') return resolveDshThemeMode(t);
+    if (t && typeof t === 'object') return resolveDshThemeMode(String(t?.active?.colorScheme ?? t?.active?.id ?? t?.preference ?? 'light'));
+  } catch { /* ignore */ }
+  return resolveDshThemeMode(dshCtx?.theme?.current ?? dshCtx?.theme?.id ?? null);
+};
+const humanizeSummaryText = (raw: string): string => SUMMARY_REPS.reduce((acc, [re, rep]) => acc.replace(re, rep), raw);
 function formatToolTakeaway(query: string, res: Readonly<Record<string, unknown>>): string {
   if (!res || res.ok === false) return `查询未命中：${typeof res?.error === 'string' ? res.error : query}`;
   const entities = Array.isArray(res.entities) ? (res.entities as Array<Record<string, unknown>>) : [];
   const pains = Array.isArray(res.activePains) ? (res.activePains as Array<Record<string, unknown>>) : [];
-  const lines: string[] = [];
-  if (entities.length > 0) {
-    const top = entities.slice(0, 2).map(e => `${String(e.id ?? '')} ${String(e.title ?? '')} [${formatStatusLabel(String(e.displayStatus ?? ''))}]${e.advancedByCodeOrCi ? '（代码已推进·门户未更新）' : ''}`);
-    lines.push(`命中 ${entities.length} 项：${top.join('；')}`);
-  } else lines.push(`未找到与「${query}」直接匹配的事项。`);
-  if (pains.length > 0) lines.push(`活跃提醒 ${pains.length} 项：${String(pains[0]?.summary ?? '')}`);
-  return lines.slice(0, 3).join('\n');
+  const lines: string[] = [
+    entities.length > 0
+      ? `命中 ${entities.length} 项：${entities.slice(0, 2).map(e => `${String(e.id ?? '')} ${String(e.title ?? '')} [${formatStatusLabel(String(e.displayStatus ?? ''))}]${e.advancedByCodeOrCi ? '（进展已自动推进·门户未更新）' : ''}`).join('；')}`
+      : `未找到与「${query}」直接匹配的事项。`
+  ];
+  if (pains.length > 0) lines.push(`风险提醒 ${pains.length} 项：${humanizeSummaryText(String(pains[0]?.summary ?? ''))}`);
+  return lines.slice(0, 2).join('\n');
 }
 
 const layerToggleStyle = (active: boolean): React.CSSProperties => ({
@@ -84,12 +101,11 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const [hoverCardPinned, setHoverCardPinned] = useState(false);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
   const [capsuleFocused, setCapsuleFocused] = useState(false);
-  const [scanningL0, setScanningL0] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [viewMenuPos, setViewMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [liveSearch, setLiveSearch] = useState<string | null>(null);
   const [clearSignal, setClearSignal] = useState(0);
-  const effectiveBottomSafePadding = state.lastTakeaway && capsuleFocused ? 228 : state.lastTakeaway ? 184 : capsuleFocused ? 132 : RESTING_BOTTOM_SAFE_PADDING;
+  const effectiveBottomSafePadding = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 118 : capsuleFocused ? 102 : RESTING_BOTTOM_SAFE_PADDING;
   const [camera, setCamera] = useState<TimelineCamera>(() => ({
     centerDateMs: Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'day'],
     scrollY: 0, viewportWidth: 1200, viewportHeight: 620, bottomSafePadding: RESTING_BOTTOM_SAFE_PADDING
@@ -106,25 +122,34 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
   useEffect(() => { setCamera(prev => (prev.bottomSafePadding === effectiveBottomSafePadding ? prev : { ...prev, bottomSafePadding: effectiveBottomSafePadding })); }, [effectiveBottomSafePadding]);
 
-  const themeMode = useMemo(() => {
-    if (typeof themeId === 'string') return resolveDshThemeMode(themeId);
-    try {
-      const t = dshCtx?.theme?.getTheme?.();
-      if (typeof t === 'string') return resolveDshThemeMode(t);
-      if (t && typeof t === 'object') return resolveDshThemeMode(String(t?.active?.colorScheme ?? t?.active?.id ?? t?.preference ?? 'dark'));
-    } catch { /* ignore */ }
-    return resolveDshThemeMode(dshCtx?.theme?.current ?? dshCtx?.theme?.id ?? null);
-  }, [themeId, dshCtx]);
-
+  const [domThemeOverride, setDomThemeOverride] = useState<'dark' | 'light' | null>(null);
+  const [hostTheme, setHostTheme] = useState<'dark' | 'light'>(() => readDshCtxTheme(dshCtx));
+  const themeMode: 'dark' | 'light' = domThemeOverride ?? (typeof themeId === 'string' ? resolveDshThemeMode(themeId) : hostTheme);
+  const themeModeRef = useRef(themeMode); themeModeRef.current = themeMode;
+  useEffect(() => { setDomThemeOverride(null); }, [themeId]);
+  useEffect(() => {
+    setHostTheme(readDshCtxTheme(dshCtx));
+    const syncHost = () => { setHostTheme(readDshCtxTheme(dshCtx)); setDomThemeOverride(null); };
+    const offs = [dshCtx?.theme?.onDidChange?.(syncHost), dshCtx?.theme?.subscribe?.(syncHost)];
+    return () => { for (const o of offs) { try { if (typeof o === 'function') o(); else o?.dispose?.(); } catch { /* ignore */ } } };
+  }, [dshCtx]);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof MutationObserver === 'undefined') return;
+    const mo = new MutationObserver(() => {
+      const attr = el.getAttribute('data-wn-theme');
+      if ((attr === 'dark' || attr === 'light') && attr !== themeModeRef.current) setDomThemeOverride(attr);
+    });
+    mo.observe(el, { attributes: true, attributeFilter: ['data-wn-theme'] });
+    return () => mo.disconnect();
+  }, []);
   useEffect(() => { ensureWorkNerveV2Styles(containerRef.current?.ownerDocument); }, []);
   useEffect(() => { const p = state.viewSpec.zoomPreset; if (p && ZOOM_PX[p]) setCamera(prev => ({ ...prev, pxPerDay: ZOOM_PX[p] })); }, [state.viewSpec.zoomPreset]);
-
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && (k === 'f' || k === 'k')) {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         const input = capsuleInputRef.current ?? el.querySelector<HTMLInputElement>('[data-testid="wn-bottom-capsule"] input');
         input?.focus(); input?.select();
@@ -133,7 +158,6 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     el.addEventListener('keydown', onKeyDown);
     return () => el.removeEventListener('keydown', onKeyDown);
   }, []);
-
   const syncViewPopoverPos = useCallback(() => {
     const trigger = viewTriggerRef.current;
     if (!trigger) return;
@@ -141,14 +165,12 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     setViewMenuPos({ top: Math.round(box.bottom + 6), left: Math.round(Math.max(8, Math.min(box.right - popW, win.innerWidth - popW - 8))) });
   }, []);
   useLayoutEffect(() => { if (viewMenuOpen) syncViewPopoverPos(); }, [viewMenuOpen, syncViewPopoverPos]);
-
   useEffect(() => {
     if (!viewMenuOpen) return;
     const doc = viewTriggerRef.current?.ownerDocument ?? document, win = doc.defaultView ?? window;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node | null;
-      if (viewTriggerRef.current?.contains(t) || viewPopoverRef.current?.contains(t) || (t instanceof Element && t.closest('[role="listbox"]'))) return;
-      setViewMenuOpen(false);
+      if (!viewTriggerRef.current?.contains(t) && !viewPopoverRef.current?.contains(t) && !(t instanceof Element && t.closest('[role="listbox"]'))) setViewMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); setViewMenuOpen(false); viewTriggerRef.current?.focus(); } };
     doc.addEventListener('mousedown', onDown, true); doc.addEventListener('keydown', onKey); win.addEventListener('resize', syncViewPopoverPos);
@@ -198,19 +220,15 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     };
     syncSize();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncSize);
-    ro.observe(stage);
+    const ro = new ResizeObserver(syncSize); ro.observe(stage);
     return () => ro.disconnect();
   }, [leafEntity]);
-
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || leafEntity) { rendererRef.current?.destroy(); rendererRef.current = null; return; }
-    const renderer = createTimelineCanvasRenderer(canvas);
-    rendererRef.current = renderer;
+    const renderer = createTimelineCanvasRenderer(canvas); rendererRef.current = renderer;
     return () => { renderer.destroy(); if (rendererRef.current === renderer) rendererRef.current = null; };
   }, [leafEntity]);
-
   useEffect(() => {
     if (!rendererRef.current || !layout || !state.snapshot || leafEntity) return;
     const draw = () => rendererRef.current?.render(layout, state.snapshot!, effectiveViewSpec, camera, themeMode, state.selectedEntityId, state.hoveredEntityId);
@@ -311,20 +329,6 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   }, [store]);
 
   const handleQueryFacts = useCallback(async (query: string) => formatToolTakeaway(query, await store.invokeTool('worknerve_query_facts', { searchQuery: query })), [store]);
-  const handleScanLocalGit = useCallback(async () => {
-    if (scanningL0) return;
-    setScanningL0(true);
-    try {
-      const res = await store.invokeTool('worknerve_sync_source', { sourceId: 'l0-local-git', includeCalendarDays: true });
-      await store.refresh();
-      if (res.ok === false) store.setLastToast(`扫描失败：${String(res.error ?? res.message ?? '未知错误')}`);
-      else {
-        const count = Number(res.ingestedFacts ?? res.entityCount ?? store.getState().snapshot?.entities.length ?? 0);
-        store.setLastToast(count > 0 ? `已扫描本机 Git，同步 ${count} 条动态` : '已完成本机 Git 扫描，未发现新仓库或动态');
-      }
-    } catch (err) { store.setLastToast(`扫描异常：${err instanceof Error ? err.message : String(err)}`); }
-    finally { setScanningL0(false); }
-  }, [scanningL0, store]);
 
   const hoverCardWidth = Math.min(312, Math.max(200, camera.viewportWidth - 24));
   const isAbnormalFiltered = Boolean(state.viewSpec.filterEpistemic?.length);
@@ -359,7 +363,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           <span>视图</span><span aria-hidden="true" style={{ fontSize: 10, color: 'var(--wn-text-muted, #94a3b8)' }}>{viewMenuOpen ? '▴' : '▾'}</span>
         </button>
         <button type="button" className="wn-head-trigger" data-testid="wn-open-login-modal" aria-expanded={state.loginModalOpen} onClick={() => store.setLoginModal(true, 'everyday')}>
-          <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: staleSources.length > 0 ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)' }} />
+          <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: (state.snapshot?.sources?.length ?? 0) === 0 ? 'var(--wn-text-muted, #94a3b8)' : staleSources.length > 0 ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)' }} />
           <span>连接</span>
         </button>
       </header>
@@ -438,11 +442,12 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           )}
           {state.snapshot && state.snapshot.entities.length === 0 && (
             <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${TIMELINE_HEADER_HEIGHT}px 16px ${effectiveBottomSafePadding}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
-              <div style={{ pointerEvents: 'auto', textAlign: 'center', padding: '18px 22px', borderRadius: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 390 }}>
-                <div style={{ fontSize: 14, fontWeight: 650, color: 'var(--wn-text-primary, #111827)' }}>尚未扫描到需求动态 · 立即扫描本机 Git / 连接平台</div>
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <button type="button" data-testid="wn-scan-local-git" disabled={scanningL0} style={{ ...primaryBtnStyle, opacity: scanningL0 ? 0.65 : 1, cursor: scanningL0 ? 'wait' : 'pointer' }} onClick={() => void handleScanLocalGit()}>{scanningL0 ? '正在扫描本机 Git…' : '扫描本机 Git'}</button>
-                  <button type="button" style={subtleBtnStyle} onClick={() => store.setLoginModal(true, 'everyday')}>连接平台</button>
+              <div style={{ pointerEvents: 'auto', textAlign: 'center', padding: '20px 24px', borderRadius: 14, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 420 }}>
+                <div style={{ fontSize: 15, fontWeight: 650, color: 'var(--wn-text-primary, #111827)' }}>工作台暂未接入业务数据</div>
+                <div style={{ fontSize: 12.5, lineHeight: 1.55, color: 'var(--wn-text-secondary, #526072)' }}>连接你的项目、需求或日程平台，或导入团队共享配置即可自动同步</div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap', marginTop: 2 }}>
+                  <button type="button" data-testid="wn-empty-connect-platform" style={primaryBtnStyle} onClick={() => store.setLoginModal(true, 'everyday')}>连接工作平台</button>
+                  <button type="button" data-testid="wn-empty-import-config" style={subtleBtnStyle} onClick={() => store.setLoginModal(true, 'maintainer')}>导入团队配置</button>
                 </div>
               </div>
             </div>

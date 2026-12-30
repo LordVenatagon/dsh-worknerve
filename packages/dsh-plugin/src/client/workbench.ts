@@ -40,11 +40,19 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
         }
       };
 
-      const offTheme = typeof ctx.on === 'function'
-        ? ctx.on('theme/change', () => {
-            for (const listener of [...themeListeners]) listener();
-          })
-        : undefined;
+      const notifyTheme = () => {
+        for (const listener of [...themeListeners]) listener();
+      };
+      const themeDisposers: Array<() => void> = [];
+      const addThemeDisposer = (off: unknown) => {
+        if (typeof off === 'function') themeDisposers.push(off as () => void);
+        else if (off && typeof (off as { dispose?: unknown }).dispose === 'function') {
+          themeDisposers.push(() => (off as { dispose: () => void }).dispose());
+        }
+      };
+      if (typeof ctx.on === 'function') addThemeDisposer(ctx.on('theme/change', notifyTheme));
+      if (typeof ctx.theme?.onDidChange === 'function') addThemeDisposer(ctx.theme.onDidChange(notifyTheme));
+      if (typeof ctx.theme?.subscribe === 'function') addThemeDisposer(ctx.theme.subscribe(notifyTheme));
 
       const store = createWorkNerveV2Store({
         basePath: '/__worknerve/v2',
@@ -93,7 +101,9 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
       if (typeof ctx.effect === 'function') {
         ctx.effect(() => () => {
           try { disposeNativeSlots(); } catch { /* ignore */ }
-          try { if (typeof offTheme === 'function') offTheme(); } catch { /* ignore */ }
+          for (const dispose of themeDisposers) {
+            try { dispose(); } catch { /* ignore */ }
+          }
           store.destroy();
         });
       }
