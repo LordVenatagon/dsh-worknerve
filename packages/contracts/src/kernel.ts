@@ -402,12 +402,98 @@ export type DiagnosticEvent = Readonly<{
   detail?: Readonly<Record<string, string | number | boolean | null>>;
 }>;
 
-/** Minimal versioned ViewSpec shell (frozen jointly in Layer 3 + Layer 4). */
+/** Frozen versioned ViewSpecV2 shared between Layer 3 Agent tools & Layer 4 Hybrid Canvas UI. */
+export type ViewGroupBy = 'space' | 'risk' | 'owner' | 'release-train';
+export type ViewZoomPreset = 'day' | 'week' | 'month' | 'quarter';
+
 export type ViewSpecV2 = Readonly<{
   version: 1;
   activeLayers: readonly LayerId[];
-  groupBy: 'space' | 'risk' | 'owner' | 'release-train';
+  groupBy: ViewGroupBy;
   focusEntityId?: string | null;
+  zoomPreset?: ViewZoomPreset;
+  scrollToDate?: CivilDate | null;
   filterWorkModes?: readonly WorkMode[];
+  filterEpistemic?: readonly EpistemicState[];
   searchQuery?: string;
+  /** Maintainer Decision A2: full-screen focused vertical timeline for a leaf entity. */
+  verticalLeafEntityId?: string | null;
+  highlightEntityIds?: readonly string[];
+  /** Concise human/agent reason shown in the Undo toast & top filter badge. */
+  reason?: string;
 }>;
+
+export type SessionBindingMode = 'auto-latched' | 'manual';
+
+/** Maintainer Decision A5 & Latch-on-Start/Confirm session binding record. */
+export type SessionBindingV2 = Readonly<{
+  sessionId: string;
+  entityId: string;
+  spaceId: string;
+  bindingMode: SessionBindingMode;
+  latchedBranch?: string;
+  latchedRepo?: string;
+  /** True when initiated from WorkNerve's bottom capsule; hidden from DSH native sidebar until promoted. */
+  ephemeralCapsule: boolean;
+  /** Flips true ONLY when user explicitly clicks "转入 DSH 原生会话 ↗" (Decision A5). */
+  promotedToSidebar: boolean;
+  /** True when current Git HEAD diverged from latchedBranch without silent auto-rebind. */
+  branchDriftDetected?: boolean;
+  observedBranch?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}>;
+
+/** Deterministic, prompt-cache-safe context frame for DSH `ctx.systemPrompt.context()`. */
+export type DeterministicContextFrameV2 = Readonly<{
+  schemaVersion: 'worknerve.context.v2';
+  sessionId: string;
+  bindingMode: SessionBindingMode;
+  entity: Readonly<{
+    id: string;
+    title: string;
+    workMode: WorkMode;
+    spaceId: string;
+    portalStatus: string;
+    displayStatus: string;
+    advancedByCodeOrCi: boolean;
+    portalNotYetUpdatedNote?: string;
+    scheduleState: ScheduleState;
+    currentPlanDate: CivilDate | null;
+    epistemicState: EpistemicState;
+    staleSource: boolean;
+    linkedIds: readonly string[];
+  }>;
+  activePains: readonly Readonly<{
+    painId: string;
+    kind: PainKind;
+    severity: 'danger' | 'warning';
+    summary: string;
+  }>[];
+  upcomingFreezeDates: readonly Readonly<{
+    civilDate: CivilDate;
+    label?: string;
+  }>[];
+  branchDriftWarning?: string;
+  /** Stable SHA-256 digest of the canonical frame (changes ONLY when business facts change). */
+  stableDigest: string;
+}>;
+
+export type PainReflexInjectionV2 = Readonly<{
+  sessionId: string;
+  entityId: string;
+  trigger: 'tools/pre-execute' | 'tools/post-execute' | 'agent/pre-step';
+  toolName?: string;
+  painIds: readonly string[];
+  additionalContext: string;
+  digest: string;
+}>;
+
+export const WORKNERVE_V2_TOOL_NAMES = Object.freeze([
+  'worknerve_query_facts',
+  'worknerve_set_canvas_view',
+  'worknerve_link_session',
+  'worknerve_sync_source'
+] as const);
+
+export type WorkNerveV2ToolName = (typeof WORKNERVE_V2_TOOL_NAMES)[number];
