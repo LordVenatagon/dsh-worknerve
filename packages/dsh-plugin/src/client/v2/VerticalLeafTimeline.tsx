@@ -294,7 +294,7 @@ export function VerticalLeafTimeline({
       groups[pos - 1]!.push(...groups.splice(pos, 1)[0]!);
     }
     const pad = paneWidth < 480 ? 8 : 16, gap = 10, colSlot = (paneWidth - 2 * pad + gap) / Math.max(1, groups.length);
-    const colWidth = Math.max(160, Math.min(groups.length === 1 ? 460 : 280, colSlot - gap, paneWidth - 2 * pad)), minW = Math.min(176, colWidth);
+    const colWidth = Math.max(160, Math.min(groups.length === 1 ? 460 : 280, colSlot - gap, paneWidth - 2 * pad)), minW = Math.min(204, colWidth);
     const pinned = groups.map((items, idx) => {
       const inWinItem = items.find((m) => m.key === activeKey && diamondXMap.has(m.key)) ?? items.find((m) => diamondXMap.has(m.key) && m.priority >= 4) ?? items.find((m) => diamondXMap.has(m.key));
       const pin = inWinItem ?? items[0]!, inWindow = Boolean(inWinItem), pinX = inWindow ? (diamondXMap.get(pin.key) ?? xPx(pin.plotMs)) : pad + idx * colSlot + colWidth / 2;

@@ -1,7 +1,7 @@
 import type { CalendarDayFacet, CivilDate, ProjectedEntity, ProjectedPainAlert, ProjectedWorkspaceSnapshot, ViewSpecV2, ViewZoomPreset } from '@worknerve/contracts/kernel';
 /** Layer 4 Track A: Pure-TS Canvas 2D Spatial Timeline Engine (ADR-0008 v2). Truthful bars, 6 layers, deterministic attention. */
-export const MS_PER_DAY = 86_400_000, TIMELINE_HEADER_HEIGHT = 56, GROUP_ROW_HEIGHT = 32, ENTITY_ROW_HEIGHT = 84, MIN_PX_PER_DAY = 3, MAX_PX_PER_DAY = 220;
-const HEADER_CORNER_W = 136, BAR_H = 25, MAX_MEASURE_CACHE = 2000;
+export const MS_PER_DAY = 86_400_000, TIMELINE_HEADER_HEIGHT = 56, GROUP_ROW_HEIGHT = 32, ENTITY_ROW_HEIGHT = 92, MIN_PX_PER_DAY = 3, MAX_PX_PER_DAY = 220;
+const HEADER_CORNER_W = 136, BAR_H = 28, MAX_MEASURE_CACHE = 2000;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const, FONT_FAM = "'Segoe UI','Microsoft YaHei UI','PingFang SC',-apple-system,sans-serif";
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   developing: '开发中', testing: '测试中', 'in-progress': '进行中', in_progress: '进行中', verifying: '验收中', reviewing: '评审中', implementing: '实施中', active: '进行中',
@@ -19,7 +19,7 @@ type BarState = 'past' | 'active' | 'next' | 'future'; type BarStyle = Readonly<
 type BarSpanKind = 'duration' | 'milestone' | 'start-only' | 'unbounded' | 'tbd' | 'release-train';
 type BarSpan = Readonly<{ x1: number; x2: number; kind: BarSpanKind; days: number | null; anchorX?: number; targetDateMs?: number }>;
 const PAST_SET = new Set(['released', 'done', 'closed', 'completed', 'finished', 'verified', 'archived', 'passed', 'success', '已完成', '已发布', '已关闭']), ACTIVE_SET = new Set(['developing', 'testing', 'in-progress', 'in_progress', 'active', 'verifying', 'implementing', 'reviewing', '进行中', '开发中', '测试中']);
-const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']), FAIL_SET = new Set(['failed', 'failure', 'error', 'blocked', 'rejected', '构建失败', '已阻塞', '未通过']);
+const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']);
 
 export function parseCivilDateMs(date: CivilDate | null | undefined): number | null {
   if (!date) return null;
@@ -43,7 +43,6 @@ function resolveTodayCivil(evalTimeMs: number, businessTimeZone?: string): { civ
   const resolved = civil ?? formatCivilUtc(safeMs), dayMs = parseCivilDateMs(resolved) ?? Math.floor(safeMs / MS_PER_DAY) * MS_PER_DAY;
   lastTodayKey = key; return (lastTodayVal = { civil: resolved, dayMs, month: Number(resolved.slice(5, 7)), dateNum: Number(resolved.slice(8, 10)) });
 }
-const claimDayMs = (observedMs: number, tz: string): number | null => (Number.isFinite(observedMs) && observedMs > 0 ? resolveTodayCivil(observedMs, tz).dayMs : null);
 export const resolveTimelineLod = (pxPerDay: number): ViewZoomPreset => (pxPerDay >= 38 ? 'day' : pxPerDay >= 13 ? 'week' : pxPerDay >= 5.8 ? 'month' : 'quarter');
 const statusTextOf = (raw: string): string => STATUS_LABELS[raw.trim().toLowerCase()] ?? raw;
 
@@ -134,7 +133,7 @@ export function buildTimelineLayout(
       const item = ranked[slot], urg = computeUrgency(item.entity, todayDayMs), relCount = relCounts.get(item.entity.id) ?? 0, painMeta = summarizePrimaryPain(item.entity, activePains);
       const canCrown = focusStrength > 0 && item.score > 0 && (flatMode ? slot === 0 : (viewSpec.groupBy === 'risk' ? item.entity.id === globalPeakId : (slot === 0 && (ranked.length >= 2 || item.entity.id === globalPeakId))));
       const isNear = focusStrength === 0 || (!canCrown && (flatMode ? slot <= 2 : slot <= 1));
-      const height = focusStrength === 0 ? (effectiveZoom === 'month' ? 62 : 56) : canCrown ? 96 : isNear ? 84 : 76;
+      const height = focusStrength === 0 ? (effectiveZoom === 'month' ? 62 : 56) : canCrown ? 102 : isNear ? 94 : 86;
       const attentionTier: TimelineAttentionTier = canCrown ? 'peak' : isNear ? 'near' : 'periphery';
       const attentionWeight = focusStrength === 0 || canCrown ? 1 : isNear ? 0.91 : Number(Math.max(0.66, Math.exp(-(slot * slot) / (2 * 1.9 * 1.9))).toFixed(3));
       rows.push(Object.freeze({ rowIndex: rows.length, id: item.entity.id, kind: 'entity', label: item.entity.title, height, topY: cursorY, ...(groupId ? { groupId } : {}), entity: item.entity, attentionTier, attentionWeight, attentionReason: canCrown ? item.reason : undefined, popOut: focusStrength > 0 && !canCrown && !isNear ? item.hasPain : false, isSelfParticipant: item.isSelf, ...urg, relationCount: relCount, ...painMeta }));
@@ -179,7 +178,7 @@ export function zoomCameraAtPointer(camera: TimelineCamera, pointerX: number, fa
   const nextPxPerDay = Math.max(MIN_PX_PER_DAY, Math.min(MAX_PX_PER_DAY, camera.pxPerDay * (Number.isFinite(factor) && factor > 0 ? factor : 1)));
   return Object.freeze({ ...camera, pxPerDay: nextPxPerDay, centerDateMs: xToDateMs(pointerX, camera) - ((pointerX - camera.viewportWidth / 2) / nextPxPerDay) * MS_PER_DAY });
 }
-const computeBarTop = (rowHeight: number): number => (rowHeight <= 64 ? Math.max(30, rowHeight - 27) : Math.max(36, Math.round(rowHeight * 0.48)));
+const computeBarTop = (rowHeight: number): number => (rowHeight <= 64 ? Math.max(28, rowHeight - 30) : Math.max(40, Math.round(rowHeight * 0.44)));
 function computeBarSpan(entity: ProjectedEntity, camera: TimelineCamera, todayDayMs: number): BarSpan {
   const lod = resolveTimelineLod(camera.pxPerDay), compact = lod === 'month' || lod === 'quarter';
   if (entity.scheduleState === 'tbd') return { x1: 18, x2: 182, kind: 'tbd', days: null };
@@ -208,12 +207,11 @@ function classifyBarState(entity: ProjectedEntity): BarState {
   const st = (entity.displayStatus || entity.portalStatus || '').trim().toLowerCase();
   return PAST_SET.has(st) ? 'past' : entity.advancedByCodeOrCi ? 'next' : ACTIVE_SET.has(st) ? 'active' : NEXT_SET.has(st) ? 'next' : 'future';
 }
-type CanvasPalette = Readonly<{ bg: string; headerBg: string; headerFade0: string; groupWash: string; tbdGroupBg: string; tbdRowBg: string; gridLine: string; rowLine: string; laneLine: string; headerBorder: string; railFill: string; railStroke: string; diamondSlate: string; text: string; body: string; muted: string; subtle: string; weekendBg: string; weekendText: string; holidayBg: string; holidayFg: string; makeupBg: string; makeupFg: string; freezeInk: string; accent: string; todayPillBg: string; todayLine: string; todayWash: string; rowHover: string; rowSelected: string; staleFill: string; staleStroke: string; danger: string; warning: string; a4: string; bars: Readonly<Record<BarState, BarStyle>> }>;
+type CanvasPalette = Readonly<{ bg: string; headerBg: string; headerFade0: string; groupWash: string; tbdGroupBg: string; tbdRowBg: string; gridLine: string; rowLine: string; headerBorder: string; text: string; body: string; muted: string; subtle: string; weekendBg: string; weekendText: string; holidayBg: string; holidayFg: string; makeupBg: string; makeupFg: string; freezeInk: string; accent: string; todayPillBg: string; todayLine: string; todayWash: string; rowHover: string; rowSelected: string; staleFill: string; staleStroke: string; danger: string; warning: string; a4: string; bars: Readonly<Record<BarState, BarStyle>> }>;
 const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
   light: {
     bg: '#ffffff', headerBg: '#ffffff', headerFade0: 'rgba(255, 255, 255, 0)', groupWash: 'rgba(246, 248, 252, 0.65)', tbdGroupBg: '#f1f5f9', tbdRowBg: '#f8fafc',
-    gridLine: 'rgba(15, 23, 42, 0.045)', rowLine: 'rgba(15, 23, 42, 0.038)', laneLine: 'rgba(15, 23, 42, 0.045)', headerBorder: '#e2e8f0',
-    railFill: 'rgba(15, 23, 42, 0.06)', railStroke: 'rgba(15, 23, 42, 0.13)', diamondSlate: '#64748b',
+    gridLine: 'rgba(15, 23, 42, 0.045)', rowLine: 'rgba(15, 23, 42, 0.05)', headerBorder: '#e2e8f0',
     text: '#0f172a', body: '#334155', muted: '#526072', subtle: '#94a3b8', weekendBg: '#f6f8fc', weekendText: '#3b6399', holidayBg: '#f5f2fd', holidayFg: '#6b5b9e',
     makeupBg: '#fdf9ee', makeupFg: '#a14807', freezeInk: 'rgba(51, 65, 85, 0.048)', accent: '#0b7a6b', todayPillBg: '#0b7a6b', todayLine: 'rgba(11, 122, 107, 0.36)',
     todayWash: 'rgba(11, 122, 107, 0.022)', rowHover: 'rgba(11, 122, 107, 0.026)', rowSelected: 'rgba(11, 122, 107, 0.058)',
@@ -222,8 +220,7 @@ const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
   },
   dark: {
     bg: '#0f1318', headerBg: '#141920', headerFade0: 'rgba(20, 25, 32, 0)', groupWash: 'rgba(20, 25, 32, 0.62)', tbdGroupBg: '#171d26', tbdRowBg: '#12171e',
-    gridLine: 'rgba(255, 255, 255, 0.045)', rowLine: 'rgba(255, 255, 255, 0.04)', laneLine: 'rgba(255, 255, 255, 0.045)', headerBorder: 'rgba(255, 255, 255, 0.08)',
-    railFill: 'rgba(148, 163, 184, 0.12)', railStroke: 'rgba(148, 163, 184, 0.22)', diamondSlate: '#94a3b8',
+    gridLine: 'rgba(255, 255, 255, 0.045)', rowLine: 'rgba(255, 255, 255, 0.05)', headerBorder: 'rgba(255, 255, 255, 0.08)',
     text: '#f1f5f9', body: '#cbd5e1', muted: '#94a3b8', subtle: '#64748b', weekendBg: 'rgba(255, 255, 255, 0.022)', weekendText: '#93c5fd', holidayBg: 'rgba(167, 139, 250, 0.068)', holidayFg: '#c4b5fd',
     makeupBg: 'rgba(245, 158, 11, 0.075)', makeupFg: '#fbbf24', freezeInk: 'rgba(203, 213, 225, 0.045)', accent: '#45c4ab', todayPillBg: '#1f7a6a', todayLine: 'rgba(45, 212, 191, 0.36)',
     todayWash: 'rgba(45, 212, 191, 0.032)', rowHover: 'rgba(45, 212, 191, 0.045)', rowSelected: 'rgba(45, 212, 191, 0.09)',
@@ -236,45 +233,21 @@ const line = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number,
 const hFade = (ctx: CanvasRenderingContext2D, x0: number, x1: number, c0: string, c1: string): CanvasGradient => { const g = ctx.createLinearGradient(x0, 0, x1, 0); g.addColorStop(0, c0); g.addColorStop(1, c1); return g; };
 const tracePill = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void => { const rad = Math.min(r, w / 2, h / 2); ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad); ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad); ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad); ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath(); };
 const traceChamfer = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void => { const c = Math.min(8, h / 2, w / 3); ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath(); };
-const drawDiamond = (ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string, stroke: string): void => { ctx.save(); ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); };
 const drawFreezeHatch = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ink: string): void => { ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = ink; ctx.lineWidth = 3.5; for (let dx = -h; dx < w + h; dx += 11) { ctx.beginPath(); ctx.moveTo(x + dx, y + h); ctx.lineTo(x + dx + h, y); ctx.stroke(); } ctx.restore(); };
 const resolveDayWash = (facet: CalendarDayFacet | undefined, dow: number, pal: CanvasPalette): string | null =>
   facet?.workStatus === 'statutory-holiday' ? pal.holidayBg : facet?.workStatus === 'makeup-workday' ? pal.makeupBg : (facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6)) ? pal.weekendBg : null;
 const formatMd = (d: CivilDate | null | undefined): string => (d ? d.slice(5).replace('-', '/') : '');
-type HistoryEvent = Readonly<{ dayMs: number; layer: 'ci' | 'code' | 'delivery'; tone: 'fail' | 'pass' | 'slate'; prio: number }>;
-type SnapshotRenderCache = Readonly<{ calMap: Map<CivilDate, CalendarDayFacet>; minCalMs: number; maxCalMs: number; historyByEntity: Map<string, readonly HistoryEvent[]> }>;
-const CI_FACETS = ['ci.deploy.sit', 'ci.deploy.uat', 'ci.deploy.prod'] as const;
-const scratchEvents: Array<{ dayMs: number; layer: 'ci' | 'code' | 'delivery'; tone: 'fail' | 'pass' | 'slate'; prio: number }> = [];
-
-function collectEntityHistory(entity: ProjectedEntity, tz: string): readonly HistoryEvent[] {
-  const out: HistoryEvent[] = [];
-  for (const facet of CI_FACETS) {
-    const c = entity.claims[facet], dayMs = c ? claimDayMs(c.observedMs, tz) : null;
-    if (c && dayMs !== null) { const st = c.status.trim().toLowerCase(), tone = FAIL_SET.has(st) ? 'fail' : PAST_SET.has(st) ? 'pass' : 'slate'; out.push({ dayMs, layer: 'ci', tone, prio: tone === 'fail' ? 3 : tone === 'pass' ? 2 : 1 }); }
-  }
-  const merge = entity.claims['vcs.merge'], mergeMs = merge ? claimDayMs(merge.observedMs, tz) : null;
-  if (mergeMs !== null) out.push({ dayMs: mergeMs, layer: 'code', tone: 'pass', prio: 2 });
-  for (const facet of ['portal.lifecycle', 'human.note'] as const) {
-    const c = entity.claims[facet], dayMs = c ? claimDayMs(c.observedMs, tz) : null;
-    if (dayMs !== null) out.push({ dayMs, layer: 'delivery', tone: 'slate', prio: 1 });
-  }
-  for (const rev of entity.scheduleRevisions) {
-    const rawMs = Date.parse(rev.revisedAt), dayMs = Number.isFinite(rawMs) ? claimDayMs(rawMs, tz) : null;
-    if (dayMs !== null) out.push({ dayMs, layer: 'delivery', tone: 'slate', prio: 1 });
-  }
-  return out.sort((a, b) => a.dayMs - b.dayMs || b.prio - a.prio);
-}
+type SnapshotRenderCache = Readonly<{ calMap: Map<CivilDate, CalendarDayFacet>; minCalMs: number; maxCalMs: number }>;
 
 export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): TimelineCanvasRenderer {
   const measureCache = new Map<string, number>(), snapshotCache = new WeakMap<ProjectedWorkspaceSnapshot, SnapshotRenderCache>();
   const getSnapshotCache = (snapshot: ProjectedWorkspaceSnapshot): SnapshotRenderCache => {
     let hit = snapshotCache.get(snapshot);
     if (hit) return hit;
-    const calMap = new Map<CivilDate, CalendarDayFacet>(), historyByEntity = new Map<string, readonly HistoryEvent[]>(), tz = snapshot.businessTimeZone || 'Asia/Shanghai';
+    const calMap = new Map<CivilDate, CalendarDayFacet>();
     let minCalMs = Infinity, maxCalMs = -Infinity;
     for (const d of snapshot.calendarDays) { calMap.set(d.civilDate, d); const ms = parseCivilDateMs(d.civilDate); if (ms !== null) { if (ms < minCalMs) minCalMs = ms; if (ms > maxCalMs) maxCalMs = ms; } }
-    for (const e of snapshot.entities) { const evs = collectEntityHistory(e, tz); if (evs.length > 0) historyByEntity.set(e.id, evs); }
-    hit = { calMap, minCalMs, maxCalMs, historyByEntity }; snapshotCache.set(snapshot, hit); return hit;
+    hit = { calMap, minCalMs, maxCalMs }; snapshotCache.set(snapshot, hit); return hit;
   };
   const measureCached = (ctx: CanvasRenderingContext2D, font: string, text: string): number => {
     const key = `${font}|${text}`, hit = measureCache.get(key);
@@ -307,7 +280,7 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay);
-    const showDelivery = activeLayers.has('delivery'), showCode = activeLayers.has('code'), showCi = activeLayers.has('ci'), showCalendar = activeLayers.has('calendar');
+    const showDelivery = activeLayers.has('delivery'), showCode = activeLayers.has('code'), showCalendar = activeLayers.has('calendar');
     const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`, dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`, subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
     ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, cssW, cssH);
 
@@ -345,7 +318,6 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       const isTbd = entity.scheduleState === 'tbd', isHovered = entity.id === hoveredId, isSelected = entity.id === selectedId || highlights.has(entity.id);
       if (isTbd) { ctx.fillStyle = pal.tbdRowBg; ctx.fillRect(0, rowY, cssW, row.height); }
       if (entity.id === selectedId || isHovered) { ctx.fillStyle = entity.id === selectedId ? pal.rowSelected : pal.rowHover; ctx.fillRect(0, rowY, cssW, row.height); }
-      line(ctx, 0, snap(rowY + row.height - 1), cssW, snap(rowY + row.height - 1), pal.rowLine);
 
       const span = computeBarSpan(entity, camera, todayDayMs), barTop = computeBarTop(row.height), barY = rowY + barTop;
       const barH = Math.min(BAR_H, Math.max(20, row.height - barTop - 3)), barX = span.x1, barW = Math.max(18, span.x2 - span.x1), barMidY = barY + barH / 2;
@@ -353,33 +325,13 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       const barState = classifyBarState(entity), bStyle = isTbd ? pal.bars.future : pal.bars[barState];
       const baseAlpha = (row.attentionTier === 'periphery' && !row.popOut && !isSelected && !isHovered) ? Math.max(0.68, row.attentionWeight ?? 0.74) : 1;
 
-      if (!isTbd) line(ctx, 0, snap(barMidY), cssW, snap(barMidY), pal.laneLine);
       ctx.save(); ctx.globalAlpha = showDelivery ? baseAlpha : Math.min(baseAlpha, 0.22);
-      scratchEvents.length = 0;
-      const rawHistory = !isTbd && span.kind !== 'release-train' ? cached.historyByEntity.get(entity.id) : undefined;
-      if (rawHistory) for (let h = 0; h < rawHistory.length; h++) {
-        const ev = rawHistory[h];
-        if ((ev.layer === 'ci' && !showCi) || (ev.layer === 'code' && !showCode) || (ev.layer === 'delivery' && !showDelivery)) continue;
-        const prev = scratchEvents.length > 0 ? scratchEvents[scratchEvents.length - 1] : null;
-        if (prev && prev.dayMs === ev.dayMs) { if (ev.prio > prev.prio) { prev.layer = ev.layer; prev.tone = ev.tone; prev.prio = ev.prio; } }
-        else scratchEvents.push({ dayMs: ev.dayMs, layer: ev.layer, tone: ev.tone, prio: ev.prio });
-      }
       const visL = Math.max(0, barX), visW = Math.min(cssW, barX + barW) - visL, offLeft = !isTbd && span.x2 < 8;
       const offRight = !isTbd && (span.x1 > cssW - 8 || (span.kind !== 'release-train' && barW >= 58 && barX + barW > cssW && visW < 36));
       let cue: { x: number; w: number; label: string; offLeft: boolean } | null = null;
       if (offLeft || offRight) {
         const md = formatMd(entity.currentPlanDate ?? entity.originalPlanDate ?? entity.startDate), label = offLeft ? (md ? `← 计划 ${md}` : '← 较早排期') : (md ? `计划 ${md} →` : '后续排期 →'), w = Math.min(108, Math.max(72, Math.ceil(measureCached(ctx, subFont, label)) + 16));
         cue = { x: offLeft ? 10 : Math.max(10, cssW - w - 10), w, label, offLeft };
-      }
-      if (scratchEvents.length > 0) {
-        const earliestMs = scratchEvents[0].dayMs, earliestX = dateToX(earliestMs + MS_PER_DAY * 0.5, camera);
-        const railL = cue && cue.offLeft ? Math.max(earliestX, cue.x + cue.w - 1) : earliestX, railR = cue && !cue.offLeft ? Math.min(barX + 1, cue.x + 1) : barX + 1;
-        if (earliestMs < xToDateMs(barX, camera) && earliestX < barX - 3 && railR > Math.max(0, railL) + 1 && railL < cssW) {
-          const fadeL = railL < 0, drawL = fadeL ? 0 : railL, railY = Math.round(barMidY - 3);
-          const fStyle = fadeL ? hFade(ctx, 0, 28, 'rgba(0,0,0,0)', pal.railFill) : pal.railFill, sStyle = fadeL ? hFade(ctx, 0, 28, 'rgba(0,0,0,0)', pal.railStroke) : pal.railStroke;
-          ctx.save(); ctx.globalAlpha = baseAlpha; ctx.fillStyle = fStyle; ctx.fillRect(drawL, railY, railR - drawL, 6);
-          line(ctx, drawL, snap(railY), railR, snap(railY), sStyle); line(ctx, drawL, snap(railY + 6), railR, snap(railY + 6), sStyle); ctx.restore();
-        }
       }
       if (showDelivery && !isTbd && entity.originalPlanDate && entity.currentPlanDate && entity.originalPlanDate !== entity.currentPlanDate) {
         const origMs = parseCivilDateMs(entity.originalPlanDate);
@@ -399,21 +351,10 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
           const cx = span.anchorX ?? (span.x1 + span.x2) / 2;
           ctx.beginPath(); ctx.moveTo(snap(cx), rowY + 34); ctx.lineTo(snap(cx), rowY + row.height - 8); ctx.stroke();
           ctx.beginPath(); ctx.moveTo(cx, barY + 2); ctx.lineTo(cx + 13, barY + 10); ctx.lineTo(cx, barY + 18); ctx.closePath(); ctx.fill(); ctx.stroke();
-        } else { (entity.workMode === 'incident-or-todo' ? traceChamfer(ctx, barX, barY, barW, barH) : tracePill(ctx, barX, barY, barW, barH, 5)); ctx.fill(); ctx.stroke(); }
-        if (!entity.staleSource && span.kind !== 'release-train' && bStyle.topHighlight && entity.workMode !== 'incident-or-todo') { ctx.setLineDash([]); line(ctx, barX + 5, snap(barY + 1), barX + barW - 5, snap(barY + 1), bStyle.topHighlight); }
+        } else { (entity.workMode === 'incident-or-todo' ? traceChamfer(ctx, barX, barY, barW, barH) : tracePill(ctx, barX, barY, barW, barH, 6)); ctx.fill(); ctx.stroke(); }
+        if (!entity.staleSource && span.kind !== 'release-train' && bStyle.topHighlight && entity.workMode !== 'incident-or-todo') { ctx.setLineDash([]); line(ctx, barX + 6, snap(barY + 1), barX + barW - 6, snap(barY + 1), bStyle.topHighlight); }
         ctx.restore();
-        if (showCode && entity.advancedByCodeOrCi && span.kind !== 'release-train') { ctx.save(); ctx.globalAlpha = baseAlpha; tracePill(ctx, barX, barY, barW, barH, 5); ctx.clip(); ctx.fillStyle = pal.a4; ctx.fillRect(barX, barY, 3.5, barH); ctx.restore(); }
-      }
-      if (scratchEvents.length > 0) {
-        ctx.save(); ctx.globalAlpha = baseAlpha;
-        for (let k = 0; k < scratchEvents.length; k++) {
-          const ev = scratchEvents[k], evX = dateToX(ev.dayMs + MS_PER_DAY * 0.5, camera);
-          if (evX < -8 || evX > cssW + 8 || (cue && !cue.offLeft && evX > cue.x - 2)) continue;
-          const color = ev.tone === 'fail' ? pal.danger : ev.tone === 'pass' ? pal.a4 : pal.diamondSlate;
-          if (evX <= barX - 2 || evX >= barX + barW + 2) drawDiamond(ctx, evX, barMidY, 4, color, pal.bg);
-          else if (!offRight && ev.layer !== 'delivery') drawDiamond(ctx, Math.max(barX + 8, Math.min(barX + barW - 8, evX)), barY + barH, 3.2, color, pal.bg);
-        }
-        ctx.restore();
+        if (showCode && entity.advancedByCodeOrCi && span.kind !== 'release-train') { ctx.save(); ctx.globalAlpha = baseAlpha; tracePill(ctx, barX, barY, barW, barH, 6); ctx.clip(); ctx.fillStyle = pal.a4; ctx.fillRect(barX, barY, 3.5, barH); ctx.restore(); }
       }
       const barFont = barState === 'active' && !isTbd ? activeFont : labelFont, rawLabel = buildBarLabel(entity, barState, span);
       ctx.textBaseline = 'middle';
