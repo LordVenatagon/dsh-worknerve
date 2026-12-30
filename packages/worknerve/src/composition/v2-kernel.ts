@@ -132,12 +132,16 @@ export function openWorkNerveKernelV2(options: OpenWorkNerveKernelV2Options): Wo
 
   const recordHumanCorrection = (author: string, correction: HumanCorrectionPayload): AppendFactsResult => {
     const cleanAuthor = author.trim() || 'human:local';
+    const factId = `corr:${correction.correctionId}`;
+    if (store.hasFactId(cleanAuthor, factId)) {
+      return { accepted: [], rejected: [], headCommitSeq: store.getHeadCommitSeq() };
+    }
     const ts = nowMs();
     const existing = store.getAuthorState(cleanAuthor);
     const occHlc = Math.max(ts, existing?.lastOccHlc ?? 0);
     return appendFacts([
       {
-        id: `corr:${correction.correctionId}`,
+        id: factId,
         author: cleanAuthor,
         authorKind: 'human',
         authorSeq: (existing?.lastSeq ?? 0) + 1,

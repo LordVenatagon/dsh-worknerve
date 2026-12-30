@@ -48,6 +48,7 @@ export interface KernelV2Store {
   iterateFactsAfter(afterCommitSeq: number, pageSize?: number): Generator<KernelFactEnvelope[]>;
   getHeadCommitSeq(): number;
   getAuthorState(author: string): AuthorChainState | undefined;
+  hasFactId(author: string, id: string): boolean;
   saveSnapshot(commitSeq: number, stateJson: string): void;
   loadLatestSnapshot(): KernelV2SnapshotRecord | undefined;
   compact(options?: CompactOptions): CompactResult;
@@ -459,8 +460,12 @@ export function createKernelV2Store(database: KernelV2Database): KernelV2Store {
     database.close();
   }
 
+  function hasFactId(author: string, id: string): boolean {
+    return checkDupFactStmt.get(author, id) !== undefined;
+  }
+
   return {
-    appendFacts, listFactsAfter, iterateFactsAfter, getHeadCommitSeq, getAuthorState,
+    appendFacts, listFactsAfter, iterateFactsAfter, getHeadCommitSeq, getAuthorState, hasFactId,
     saveSnapshot, loadLatestSnapshot, compact, listWatermarkRollups, recordDiagnostic, listDiagnostics, rebuildCache, close
   };
 }

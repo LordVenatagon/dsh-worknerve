@@ -369,6 +369,18 @@ export function createWorkNerveV2Toolbox(deps: WorkNerveV2ToolboxDeps): WorkNerv
       try {
         const raw = await deps.syncSource(sourceId);
         triggered = true;
+        if (raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === false) {
+          const rawErr = (raw as { error?: unknown; summary?: unknown; reason?: unknown }).error
+            ?? (raw as { summary?: unknown }).summary
+            ?? (raw as { reason?: unknown }).reason
+            ?? `Sync failed for ${sourceId}`;
+          return Object.freeze({
+            ok: false,
+            triggered: true,
+            sourceId,
+            error: sanitizeDiagnosticText(String(rawErr)).slice(0, 300)
+          });
+        }
         syncSummary = typeof raw === 'string'
           ? sanitizeDiagnosticText(raw).slice(0, 300)
           : (raw && typeof raw === 'object' && typeof (raw as { summary?: unknown }).summary === 'string')

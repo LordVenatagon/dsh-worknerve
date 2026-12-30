@@ -83,9 +83,25 @@ export function getSafeNextAuthorSeq(kernel: WorkNerveKernelV2, author: string):
   return perKernel.get(author) ?? 1;
 }
 
+const l0SyncChainByKernel = new WeakMap<WorkNerveKernelV2, Promise<unknown>>();
+
 function appendTracked(kernel: WorkNerveKernelV2, author: string, facts: readonly KernelFactInput[]) {
   if (facts.length === 0) return { accepted: [], rejected: [], headCommitSeq: kernel.getHeadCommitSeq() };
-  const res = kernel.appendFacts(facts);
+  // Stamp monotonic authorSeq synchronously right before appendFacts so concurrent async
+  // collectors (e.g. cold-start + manual scan) can never race on stale startAuthorSeq!
+  let nextSeq = getSafeNextAuthorSeq(kernel, author);
+  const stamped = facts.map((fact) => {
+    const seq = nextSeq++;
+    const hasSameAuthor = fact.author === author;
+    if (hasSameAuthor && fact.authorSeq === seq) return fact;
+    return Object.freeze({
+      ...fact,
+      author,
+      authorSeq: seq,
+      id: fact.id.includes(`:${seq}`) ? fact.id : `${fact.id}:s${seq}`
+    }) as KernelFactInput;
+  });
+  const res = kernel.appendFacts(stamped);
   const k = kernel as KernelWithAuthorSeq;
   if (typeof k.getNextAuthorSeq !== 'function' && typeof k.getAuthorState !== 'function' && res.accepted.length > 0) {
     let perKernel = fallbackSeqs.get(kernel);
@@ -97,26 +113,31 @@ function appendTracked(kernel: WorkNerveKernelV2, author: string, facts: readonl
 }
 
 export async function runL0SyncSafe(opts: RunL0SyncSafeOptions): Promise<RunL0SyncSafeResult> {
-  const author = opts.author ?? 'adapter:l0-local';
-  const sourceId = opts.sourceId ?? 'l0-local-git';
-  const l0 = await collectL0LocalFacts({
-    repoPaths: opts.repoPaths, includeCalendarDays: opts.includeCalendarDays,
-    startAuthorSeq: getSafeNextAuthorSeq(opts.kernel, author), sourceId, author,
-    ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {})
-  });
-  const app = appendTracked(opts.kernel, author, l0.facts);
-  if (app.rejected.length > 0) {
-    opts.kernel.recordDiagnostic({
-      category: 'sync', level: 'warn', sourceId,
-      summary: `L0 sync had ${app.rejected.length} rejected fact(s)`,
-      detail: { acceptedCount: app.accepted.length, rejectedCount: app.rejected.length }
+  const prev = l0SyncChainByKernel.get(opts.kernel) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(async (): Promise<RunL0SyncSafeResult> => {
+    const author = opts.author ?? 'adapter:l0-local';
+    const sourceId = opts.sourceId ?? 'l0-local-git';
+    const l0 = await collectL0LocalFacts({
+      repoPaths: opts.repoPaths, includeCalendarDays: opts.includeCalendarDays,
+      startAuthorSeq: getSafeNextAuthorSeq(opts.kernel, author), sourceId, author,
+      ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {})
     });
-  }
-  return Object.freeze({
-    ok: app.rejected.length === 0, sourceId,
-    acceptedCount: app.accepted.length, rejectedCount: app.rejected.length,
-    repoCount: l0.repos.length, calendarDayCount: l0.calendarDayCount, repos: l0.repos
+    const app = appendTracked(opts.kernel, author, l0.facts);
+    if (app.rejected.length > 0) {
+      opts.kernel.recordDiagnostic({
+        category: 'sync', level: 'warn', sourceId,
+        summary: `L0 sync had ${app.rejected.length} rejected fact(s)`,
+        detail: { acceptedCount: app.accepted.length, rejectedCount: app.rejected.length }
+      });
+    }
+    return Object.freeze({
+      ok: app.rejected.length === 0, sourceId,
+      acceptedCount: app.accepted.length, rejectedCount: app.rejected.length,
+      repoCount: l0.repos.length, calendarDayCount: l0.calendarDayCount, repos: l0.repos
+    });
   });
+  l0SyncChainByKernel.set(opts.kernel, run);
+  return run;
 }
 
 function findStaticCred(creds: ReadonlyMap<string, StoredStaticCredentialRecord>, host: string, kind?: string): StoredStaticCredentialRecord | undefined {
