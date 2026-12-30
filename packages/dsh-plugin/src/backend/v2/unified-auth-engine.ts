@@ -131,6 +131,21 @@ function extractHostFromUrl(rawUrl: string | undefined): string {
   }
 }
 
+function resolveStaticBaseUrl(portalUrl: string | undefined, rawOriginHost: string | undefined): string | undefined {
+  for (const candidate of [portalUrl, rawOriginHost]) {
+    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+    if (!trimmed || !/^https?:\/\//i.test(trimmed)) continue;
+    try {
+      const parsed = new URL(trimmed);
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${cleanPath}${parsed.search || ''}`;
+    } catch {
+      // try next candidate
+    }
+  }
+  return undefined;
+}
+
 function sanitizeFields(fields: Readonly<Record<string, string>> | undefined): Readonly<Record<string, string>> | undefined {
   if (!fields || typeof fields !== 'object') return undefined;
   const cleaned: Record<string, string> = {};
@@ -254,13 +269,29 @@ export function createUnifiedAuthEngine(deps: UnifiedAuthEngineDeps): UnifiedAut
     const cleanedFields = sanitizeFields(input.fields);
     const trimmedSecret = typeof input.secretValue === 'string' ? input.secretValue.trim() : '';
     const trimmedOtp = typeof input.otpCode === 'string' ? input.otpCode.trim() : '';
+    const normalizedHint = (input.platformHint ?? '').trim().toLowerCase();
+    const isIcalPlatform = normalizedHint === 'ical' || normalizedHint === 'calendar';
+    const resolvedBaseUrl = resolveStaticBaseUrl(input.portalUrl, input.originHost);
+    const mergedFields: Readonly<Record<string, string>> | undefined = (() => {
+      if (!cleanedFields && !resolvedBaseUrl) return undefined;
+      const next: Record<string, string> = { ...(cleanedFields ?? {}) };
+      if (resolvedBaseUrl && !next.baseUrl) next.baseUrl = resolvedBaseUrl;
+      return Object.keys(next).length > 0 ? Object.freeze(next) : undefined;
+    })();
 
     if (channel === 'static-api') {
-      if (!trimmedSecret && !cleanedFields) {
+      if (!trimmedSecret && !cleanedFields && !isIcalPlatform) {
         return Object.freeze({
           ok: false,
           status: 400,
           reason: `Static API authMode "${authMode}" requires secretValue or non-empty fields`
+        });
+      }
+      if (isIcalPlatform && !trimmedSecret && !mergedFields?.baseUrl) {
+        return Object.freeze({
+          ok: false,
+          status: 400,
+          reason: 'iCal subscription requires a valid http(s) URL'
         });
       }
       await deps.storeCredential(Object.freeze({
@@ -268,7 +299,7 @@ export function createUnifiedAuthEngine(deps: UnifiedAuthEngineDeps): UnifiedAut
         authMode,
         ...(input.platformHint ? { platformHint: input.platformHint } : {}),
         ...(trimmedSecret ? { secretValue: trimmedSecret } : {}),
-        ...(cleanedFields ? { fields: cleanedFields } : {}),
+        ...(mergedFields ? { fields: mergedFields } : {}),
         storedAtMs: clock()
       }));
       await emitDiagnostic('info', 'Stored static API credential', { host: originHost, authMode, channel });

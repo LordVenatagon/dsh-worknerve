@@ -4,15 +4,23 @@ import { basename, join, resolve } from 'node:path';
 import type { KernelFactInput, PersonIdentityBinding, SessionBindingV2 } from '@worknerve/contracts/kernel';
 import { openWorkNerveKernelV2 } from '@worknerve/core/structure';
 import { createAntiHerdSyncCoordinator } from './v2/anti-herd-sync.ts';
-import { createEnterpriseGitOpsManager, type PersonalProfileV2 } from './v2/enterprise-config-gitops.ts';
+import {
+  createEnterpriseGitOpsManager,
+  ENTERPRISE_CONFIG_CANDIDATE_FILENAMES,
+  sanitizeRemoteUrl,
+  type PersonalProfileV2
+} from './v2/enterprise-config-gitops.ts';
 import { dryRunPortalMapping, type DeclarativePortalConfig } from './v2/portal-collector.ts';
 import { checkOssReachability, probeLocalCliTools, type ScannedLocalRepoSummary } from './v2/tier-collectors.ts';
 import {
-  createUnifiedAuthEngine, type HeadlessLoginRequest, type HeadlessLoginResult,
+  createUnifiedAuthEngine, normalizeHostKey, type HeadlessLoginRequest, type HeadlessLoginResult,
   type StoredCookieRecord, type StoredStaticCredentialRecord
 } from './v2/unified-auth-engine.ts';
+import { sanitizeDiagnosticText } from './v2/v2-agent-tools.ts';
 import { createWorkNerveV2HostRuntime } from './v2/v2-host-bootstrap.ts';
-import type { ColdStartDiscoveredTool, ColdStartDiscoveryReport } from './v2/v2-layer2-routes.ts';
+import type {
+  ColdStartDiscoveredTool, ColdStartDiscoveryReport, ConnectedSourceInventoryItem
+} from './v2/v2-layer2-routes.ts';
 import {
   getSafeNextAuthorSeq, runEnterpriseSourceSync, runL0SyncSafe, scheduleActiveGitOpsSources
 } from './v2/v2-host-sync-runner.ts';
@@ -214,20 +222,25 @@ async function executeHttpPortalLogin(request: HeadlessLoginRequest): Promise<He
 
 function attachSessionAutoLatchHook(
   ctx: any,
-  proprioception: ReturnType<typeof createSessionProprioceptionManager>,
-  getRepos: () => readonly ScannedLocalRepoSummary[]
+  proprioception: ReturnType<typeof createSessionProprioceptionManager>
 ): () => void {
   if (!ctx || typeof ctx.on !== 'function') return () => {};
   const tryLatch = (payload: any): void => {
     const rec = payload && typeof payload === 'object' ? payload : undefined;
     const sessionId = rec?.sessionId ?? rec?.session?.id ?? rec?.agent?.id ?? rec?.agent?.session?.id;
-    if (typeof sessionId !== 'string' || !sessionId.trim() || proprioception.getBinding(sessionId)) return;
-    if (typeof rec?.branch === 'string' && rec.branch.trim()) {
-      if (proprioception.latchSessionOnStart({ sessionId, branch: rec.branch, repo: typeof rec?.repo === 'string' ? rec.repo : undefined }).ok) return;
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return;
+    const branch = typeof rec?.branch === 'string' ? rec.branch.trim() : '';
+    if (!branch) return;
+    const existing = proprioception.getBinding(sessionId);
+    if (existing) {
+      proprioception.observeBranchChange(sessionId, branch);
+      return;
     }
-    for (const repo of getRepos()) {
-      if (repo.branch && proprioception.latchSessionOnStart({ sessionId, branch: repo.branch, repo: repo.repoName }).ok) return;
-    }
+    proprioception.latchSessionOnStart({
+      sessionId,
+      branch,
+      repo: typeof rec?.repo === 'string' ? rec.repo : undefined
+    });
   };
   try {
     const off = ctx.on('agent/pre-step', (...args: unknown[]) => {
@@ -249,7 +262,9 @@ function toDisposer(handle: any): (() => void) | undefined {
   return undefined;
 }
 
-const TEAM_CONFIG_NAMES = new Set(['worknerve.enterprise-config.json', 'enterprise-config.json']);
+const ROOT_TEAM_CONFIG_NAMES = new Set<string>(
+  ENTERPRISE_CONFIG_CANDIDATE_FILENAMES.filter((f) => !f.includes('/'))
+);
 
 function extractRemoteHost(remoteUrl: string): string | undefined {
   const raw = remoteUrl.trim();
@@ -259,18 +274,39 @@ function extractRemoteHost(remoteUrl: string): string | undefined {
 
 function scanWorkspaceShallowFiles(workspaceDirs: readonly string[]) {
   const configFiles = new Set<string>(), icsFiles = new Set<string>();
-  const scanDir = (dirPath: string, prefix: string) => {
+  const configFilePathMap = new Map<string, string>();
+  const scanDir = (dirPath: string, prefix: string, wsName: string) => {
     try {
       for (const e of readdirSync(dirPath, { withFileTypes: true })) {
         if (!e.isFile()) continue;
         const rel = prefix ? `${prefix}/${e.name}` : e.name;
-        if ((prefix === '' && TEAM_CONFIG_NAMES.has(e.name)) || (prefix === '.worknerve' && e.name === 'config.json')) configFiles.add(rel);
-        else if (e.name.toLowerCase().endsWith('.ics') && icsFiles.size < 5) icsFiles.add(rel);
+        const absPath = join(dirPath, e.name);
+        if ((prefix === '' && ROOT_TEAM_CONFIG_NAMES.has(e.name)) || (prefix === '.worknerve' && e.name === 'config.json')) {
+          const displayKey = configFiles.has(rel) ? `${wsName}/${rel}` : rel;
+          if (!configFiles.has(displayKey)) {
+            const idx = String(configFiles.size);
+            configFiles.add(displayKey);
+            configFilePathMap.set(displayKey, absPath);
+            if (!configFilePathMap.has(rel)) configFilePathMap.set(rel, absPath);
+            configFilePathMap.set(idx, absPath);
+          }
+        } else if (e.name.toLowerCase().endsWith('.ics') && icsFiles.size < 5) {
+          icsFiles.add(rel);
+        }
       }
     } catch { /* non-fatal read-only scan */ }
   };
-  for (const dir of workspaceDirs) { scanDir(dir, ''); const d = join(dir, '.worknerve'); if (existsSync(d)) scanDir(d, '.worknerve'); }
-  return { discoveredConfigFiles: Object.freeze([...configFiles]), discoveredIcsFiles: Object.freeze([...icsFiles]) };
+  for (const dir of workspaceDirs) {
+    const wsName = basename(dir.replace(/[\\/]+$/, '')) || 'workspace';
+    scanDir(dir, '', wsName);
+    const d = join(dir, '.worknerve');
+    if (existsSync(d)) scanDir(d, '.worknerve', wsName);
+  }
+  return {
+    discoveredConfigFiles: Object.freeze([...configFiles]),
+    discoveredIcsFiles: Object.freeze([...icsFiles]),
+    configFilePathMap
+  };
 }
 
 function mapDiscoveredCliTools(probe: Awaited<ReturnType<typeof probeLocalCliTools>> | null): readonly ColdStartDiscoveredTool[] {
@@ -294,6 +330,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   loadPersistedAuthState(authStatePath, staticCreds, hostCookies);
 
   let lastL0Repos: readonly ScannedLocalRepoSummary[] = [];
+  let discoveredConfigFilePaths = new Map<string, string>();
   let disposeGitOpsSchedules: (() => void) | undefined;
   let disposed = false, discoveryStatus: 'scanning' | 'ready' = 'scanning', discoveryGen = 0, activeDiscoveryScans = 0;
   let lastDiscoveryReport: ColdStartDiscoveryReport = Object.freeze({
@@ -356,6 +393,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     try {
       const workspaceDirs = collectInitialWorkspaceRepos(ctx, config);
       const shallow = scanWorkspaceShallowFiles(workspaceDirs);
+      discoveredConfigFilePaths = shallow.configFilePathMap;
       const [l0, cliProbe] = await Promise.all([
         runL0SyncSafe({ kernel, repoPaths: workspaceDirs, includeCalendarDays }).catch(() => null),
         probeLocalCliTools().catch(() => null)
@@ -368,7 +406,9 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
       const workspaceNames = Object.freeze(workspaceDirs.map((d) => basename(d.replace(/[\\/]+$/, '')) || 'workspace'));
       const report = buildLiveDiscoveryReport(Object.freeze({
         ok: true, status: activeDiscoveryScans <= 1 ? 'ready' : 'scanning', scannedAtMs: Date.now(), calendarReady: false, calendarDayCount: 0,
-        workspaceDirs: workspaceNames, discoveredRepos, ...shallow, signedInTools: mapDiscoveredCliTools(cliProbe),
+        workspaceDirs: workspaceNames, discoveredRepos,
+        discoveredConfigFiles: shallow.discoveredConfigFiles, discoveredIcsFiles: shallow.discoveredIcsFiles,
+        signedInTools: mapDiscoveredCliTools(cliProbe),
         connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: 0
       }));
       if (gen === discoveryGen) lastDiscoveryReport = report;
@@ -383,8 +423,112 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     kernel, proprioception, painReflex, renderContextMarkdown: renderContextSectionMarkdown, syncCoordinator,
     admit: createFailClosedAdmitter(ctx),
     layer2: {
-      submitLogin: (input) => authEngine.submitLogin(input as any),
-      gitops, probeLocalCliTools,
+      submitLogin: async (input) => {
+        const res = await authEngine.submitLogin(input as any);
+        if (res.ok && !disposed) {
+          rescheduleEnterprise();
+          const syncWork = runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+          await Promise.race([syncWork, new Promise<void>((r) => { const t = setTimeout(r, 4_000); t.unref?.(); })]);
+        }
+        return res;
+      },
+      gitops,
+      resolveLocalConfigPath: (rawInput) => {
+        const key = rawInput.trim();
+        if (discoveredConfigFilePaths.has(key)) return discoveredConfigFilePaths.get(key) ?? null;
+        if (!key.includes('..')) {
+          for (const dir of collectInitialWorkspaceRepos(ctx, config)) {
+            const candidate = join(dir, key);
+            if (existsSync(candidate)) return candidate;
+          }
+        }
+        return null;
+      },
+      getConnectedSources: () => {
+        const snap = kernel.getSnapshot();
+        const now = snap.evalTimeMs;
+        const connected: ConnectedSourceInventoryItem[] = [];
+        const resolveWmHealth = (host: string, platform: string, explicitSourceId?: string): string => {
+          const wm = snap.sources.find((s) =>
+            (explicitSourceId && s.sourceId === explicitSourceId) ||
+            s.sourceId === `${platform}:${host}` ||
+            (s.sourceId.includes(host) && (!platform || s.kind.includes(platform) || s.sourceId.startsWith(`${platform}:`)))
+          );
+          if (!wm) return 'fresh';
+          if (wm.health !== 'fresh') return wm.health;
+          return wm.ttlMs > 0 && (now - wm.observedMs) > wm.ttlMs ? 'expired' : 'fresh';
+        };
+        for (const [key, cred] of staticCreds.entries()) {
+          const platform = (cred.platformHint || 'api').toLowerCase();
+          const rawUrl = cred.fields?.baseUrl?.trim() || `https://${cred.originHost}`;
+          connected.push(Object.freeze({
+            key, host: cred.originHost, platform, authMode: cred.authMode,
+            baseUrl: sanitizeRemoteUrl(rawUrl),
+            health: resolveWmHealth(cred.originHost, platform, cred.fields?.sourceId)
+          }));
+        }
+        for (const [host, cookie] of hostCookies.entries()) {
+          const rawUrl = cookie.portalUrl?.trim() || `https://${host}`;
+          const expiredByDate = cookie.expiresAt ? (Number.isFinite(Date.parse(cookie.expiresAt)) && Date.parse(cookie.expiresAt) <= now) : false;
+          const wmHealth = resolveWmHealth(host, 'portal');
+          connected.push(Object.freeze({
+            key: `cookie::${host}`, host, platform: 'portal', authMode: cookie.authMode,
+            baseUrl: sanitizeRemoteUrl(rawUrl),
+            health: expiredByDate ? 'expired' : wmHealth
+          }));
+        }
+        return Object.freeze({ ok: true as const, connected: Object.freeze(connected), diagnosticsCount: kernel.listDiagnostics(50).length });
+      },
+      disconnectSource: ({ key, host, sourceId }) => {
+        const stripPfx = (raw: string) => raw.replace(/^(?:gitlab|jenkins|github|ical|portal):/i, '');
+        const normHost = host ? normalizeHostKey(stripPfx(host)) : '';
+        const normSourceHost = sourceId ? normalizeHostKey(stripPfx(sourceId)) : '';
+        let removedCount = 0;
+        for (const [k, cred] of [...staticCreds.entries()]) {
+          const plat = (cred.platformHint || '').toLowerCase();
+          const inferredId = cred.fields?.sourceId || (plat ? `${plat}:${cred.originHost}` : cred.originHost);
+          if (
+            (key && k === key) ||
+            (normHost && (cred.originHost === normHost || k.split('::')[0] === normHost)) ||
+            (sourceId && (inferredId === sourceId || cred.originHost === normSourceHost))
+          ) {
+            staticCreds.delete(k);
+            removedCount++;
+          }
+        }
+        for (const [h] of [...hostCookies.entries()]) {
+          if (
+            (key && (key === h || key === `cookie::${h}`)) ||
+            (normHost && h === normHost) ||
+            (sourceId && (h === normalizeHostKey(sourceId) || sourceId.includes(h)))
+          ) {
+            hostCookies.delete(h);
+            removedCount++;
+          }
+        }
+        savePersistedAuthState(authStatePath, staticCreds, hostCookies);
+        rescheduleEnterprise();
+        return Object.freeze({ ok: true, removedCount });
+      },
+      getDiagnostics: (limit) => {
+        const diagnostics = kernel.listDiagnostics(limit).map((d) => {
+          const safeDetail: Record<string, string | number | boolean | null> = {};
+          if (d.detail) {
+            for (const [k, v] of Object.entries(d.detail)) {
+              if (/token|secret|password|cookie|auth|credential/i.test(k)) continue;
+              safeDetail[k] = typeof v === 'string' ? sanitizeDiagnosticText(v) : v;
+            }
+          }
+          return Object.freeze({
+            seq: d.seq, atMs: d.atMs, category: d.category, level: d.level,
+            ...(d.sourceId ? { sourceId: d.sourceId } : {}),
+            summary: sanitizeDiagnosticText(d.summary),
+            ...(Object.keys(safeDetail).length > 0 ? { detail: Object.freeze(safeDetail) } : {})
+          });
+        });
+        return Object.freeze({ ok: true as const, diagnostics: Object.freeze(diagnostics) });
+      },
+      probeLocalCliTools,
       getColdStartDiscovery: () => buildLiveDiscoveryReport(lastDiscoveryReport),
       rescanColdStartDiscovery: async () => {
         await runColdStartDiscovery(false);
@@ -458,7 +602,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   });
 
   const detachSystemPrompt = attachDeterministicSystemPromptContext(ctx, proprioception, () => kernel.getSnapshot());
-  const detachAutoLatch = attachSessionAutoLatchHook(ctx, proprioception, () => lastL0Repos);
+  const detachAutoLatch = attachSessionAutoLatchHook(ctx, proprioception);
   const detachPainReflex = attachPainReflexHooks(ctx, painReflex);
   let detachTools: { dispose?: () => void } | undefined;
   let detachToolsInject: (() => void) | undefined;
@@ -496,9 +640,9 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     }
   }
 
-  // Non-blocking Day 1 zero-config cold-start environment discovery + GitOps schedule boot!
+  // Non-blocking Day 1 zero-config cold-start environment discovery + GitOps/standalone schedule boot!
   void runColdStartDiscovery(true).catch(() => { discoveryStatus = 'ready'; });
-  if (gitops.getStatus().activeConfig) {
+  if (gitops.getStatus().activeConfig || staticCreds.size > 0 || hostCookies.size > 0) {
     rescheduleEnterprise();
     void runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
   }

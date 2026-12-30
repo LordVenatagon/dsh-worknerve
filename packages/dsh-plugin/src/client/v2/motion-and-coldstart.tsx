@@ -16,6 +16,12 @@ export type ColdStartDiscoveryView = Readonly<{
   signedInTools?: readonly ColdStartDiscoveredTool[];
   connectedPlatformCount?: number; hasTeamConfig?: boolean; entityCount?: number;
 }>;
+export type ColdStartConnectPrefill = Readonly<{
+  platform?: 'portal' | 'gitlab' | 'github' | 'jenkins' | 'ical';
+  url?: string;
+  gitopsKind?: 'git' | 'http-json' | 'local-file' | 'deploy-token';
+  gitopsUrl?: string;
+}>;
 export type CameraTargetPatch = Partial<Pick<TimelineCamera, 'centerDateMs' | 'pxPerDay' | 'scrollY'>>;
 export type CameraSetter = (updater: (prev: TimelineCamera) => TimelineCamera, commitReact?: boolean) => void;
 export type CameraAnimator = Readonly<{
@@ -110,7 +116,9 @@ export function createCameraAnimator(getWindow?: () => Window | null): CameraAni
 export type ColdStartDiscoveryCardProps = Readonly<{
   discovery?: ColdStartDiscoveryView | null; rescanning?: boolean; calendarDayCount?: number;
   topOffset: number; bottomSafePadding: number;
-  onConnectPlatform: () => void; onImportConfig: () => void; onRescan?: () => void;
+  onConnectPlatform: (prefill?: ColdStartConnectPrefill) => void;
+  onImportConfig: (prefill?: ColdStartConnectPrefill) => void;
+  onRescan?: () => void;
 }>;
 
 const primaryBtn: React.CSSProperties = {
@@ -132,13 +140,16 @@ export function ColdStartDiscoveryCard({
   discovery, rescanning = false, calendarDayCount, topOffset, bottomSafePadding, onConnectPlatform, onImportConfig, onRescan
 }: ColdStartDiscoveryCardProps): React.JSX.Element {
   const isScanning = Boolean(rescanning || discovery?.status === 'scanning');
-  const calDays = discovery?.calendarDayCount || calendarDayCount || 36;
+  const calDays = discovery?.calendarDayCount ?? calendarDayCount ?? 0;
   const repos = discovery?.discoveredRepos ?? [], workspaceDirs = discovery?.workspaceDirs ?? [];
   const authTools = (discovery?.signedInTools ?? []).filter((t) => t.authenticated && t.tool !== 'git');
   const configFiles = discovery?.discoveredConfigFiles ?? [], icsFiles = discovery?.discoveredIcsFiles ?? [];
   const repoPreview = repos.slice(0, 3).map((r) => r.repoName).join('、') + (repos.length > 3 ? ' 等' : '');
   const workspaceDesc = repos.length > 0 ? `发现 ${repos.length} 个工作目录（${repoPreview}）`
     : workspaceDirs.length > 0 ? `已扫描 ${workspaceDirs.length} 个目录，暂未发现活跃事项` : '未挂载本地工作区';
+  const primaryToolPrefill: ColdStartConnectPrefill | undefined = authTools[0]?.tool === 'gh'
+    ? { platform: 'github', url: 'https://github.com' }
+    : authTools[0]?.tool === 'glab' ? { platform: 'gitlab', url: 'https://gitlab.com' } : undefined;
 
   return (
     <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${topOffset}px 16px ${bottomSafePadding}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
@@ -155,7 +166,9 @@ export function ColdStartDiscoveryCard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '10px 12px', borderRadius: 10, background: 'var(--wn-bg-canvas, #f8fafb)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
           <div style={checkRow}>
             <span aria-hidden="true" style={markStyle(true)}>✓</span>
-            <span style={{ flex: 1, minWidth: 0 }}><strong style={{ fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>工作日历</strong> — 已就绪（含 {calDays} 天法定节假日与调休）</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <strong style={{ fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>工作日历</strong> — {calDays > 0 ? `已就绪（含 ${calDays} 天法定节假日与调休）` : '已就绪'}
+            </span>
           </div>
           <div style={checkRow}>
             <span aria-hidden="true" style={markStyle(repos.length > 0)}>{repos.length > 0 ? '✓' : '○'}</span>
@@ -165,26 +178,27 @@ export function ColdStartDiscoveryCard({
             <div style={checkRow}>
               <span aria-hidden="true" style={markStyle(true)}>✓</span>
               <span style={{ flex: 1, minWidth: 0 }}>检测到已登录工具：{authTools.map((t) => t.label).join('、')}</span>
-              <button type="button" style={inlineLinkBtn} onClick={onConnectPlatform}>补充接入 →</button>
+              <button type="button" style={inlineLinkBtn} onClick={() => onConnectPlatform(primaryToolPrefill)}>补充接入 →</button>
             </div>
           ) : null}
           {configFiles.length > 0 ? (
             <div style={checkRow}>
               <span aria-hidden="true" style={markStyle(true)}>✓</span>
               <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>发现团队配置文件：{configFiles[0]}{configFiles.length > 1 ? ` 等 ${configFiles.length} 个` : ''}</span>
-              <button type="button" style={inlineLinkBtn} onClick={onImportConfig}>导入配置 →</button>
+              <button type="button" style={inlineLinkBtn} onClick={() => onImportConfig({ gitopsKind: 'local-file', gitopsUrl: configFiles[0] })}>导入配置 →</button>
             </div>
           ) : null}
           {icsFiles.length > 0 ? (
             <div style={checkRow}>
               <span aria-hidden="true" style={markStyle(true)}>✓</span>
-              <span style={{ flex: 1, minWidth: 0 }}>发现本地日程文件（{icsFiles.length} 个）</span>
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>发现本地日程文件：{icsFiles[0]}{icsFiles.length > 1 ? ` 等 ${icsFiles.length} 个` : ''}</span>
+              <button type="button" style={inlineLinkBtn} onClick={() => onConnectPlatform({ platform: 'ical', url: '' })}>订阅日历 →</button>
             </div>
           ) : null}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
-          <button type="button" data-testid="wn-empty-connect-platform" style={primaryBtn} onClick={onConnectPlatform}>补充连接工作平台</button>
-          <button type="button" data-testid="wn-empty-import-config" style={secondaryBtn} onClick={onImportConfig}>导入团队配置</button>
+          <button type="button" data-testid="wn-empty-connect-platform" style={primaryBtn} onClick={() => onConnectPlatform()}>补充连接工作平台</button>
+          <button type="button" data-testid="wn-empty-import-config" style={secondaryBtn} onClick={() => onImportConfig()}>导入团队配置</button>
           <div style={{ flex: 1 }} />
           <button type="button" data-testid="wn-empty-rescan" disabled={rescanning || !onRescan} onClick={onRescan} style={{ border: 'none', background: 'transparent', padding: '4px 6px', borderRadius: 6, fontSize: 12, fontWeight: 500, color: rescanning ? 'var(--wn-text-muted, #94a3b8)' : 'var(--wn-text-secondary, #526072)', cursor: rescanning || !onRescan ? 'default' : 'pointer', whiteSpace: 'nowrap' }}>
             {rescanning ? '扫描中…' : '重新扫描'}

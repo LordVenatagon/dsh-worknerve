@@ -239,8 +239,12 @@ export function createWorkNerveV2NeuralHandler(deps: V2NeuralRoutesDeps) {
           sendJson(res, { ok: false, code: 'not-found', error: `Entity not found in snapshot: ${entityId}` }, 404);
           return true;
         }
+        const branch = trimStr(body.branch) || undefined;
+        const repo = trimStr(body.repo) || undefined;
         const binding = extractSessionBinding(deps.proprioception.manualBindSession({
           sessionId, entityId,
+          ...(branch ? { branch } : {}),
+          ...(repo ? { repo } : {}),
           ...(typeof body.ephemeralCapsule === 'boolean' ? { ephemeralCapsule: body.ephemeralCapsule } : {}),
           nowMs: typeof body.nowMs === 'number' ? body.nowMs : nowMs()
         }));

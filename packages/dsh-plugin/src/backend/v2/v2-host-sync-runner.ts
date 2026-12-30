@@ -6,7 +6,8 @@ import type { AntiHerdSyncCoordinator, SourceSyncRunContext } from './anti-herd-
 import type { EnterpriseConfigV2, EnterpriseGitOpsManager } from './enterprise-config-gitops.ts';
 import { collectPortalFacts, type DeclarativePortalConfig, type PortalFetchLike } from './portal-collector.ts';
 import {
-  collectL0LocalFacts, syncThinGitLab, syncThinJenkins, type FetchLike, type ScannedLocalRepoSummary
+  collectL0LocalFacts, syncThinGitHub, syncThinGitLab, syncThinIcal, syncThinJenkins,
+  type FetchLike, type ScannedLocalRepoSummary, type ThinSyncResult
 } from './tier-collectors.ts';
 import { normalizeHostKey, type StoredCookieRecord, type StoredStaticCredentialRecord } from './unified-auth-engine.ts';
 
@@ -35,8 +36,9 @@ export type EnterpriseSourceSyncDeps = Readonly<{
   hostCookies: ReadonlyMap<string, StoredCookieRecord>;
   sourceId?: string; fetchImpl?: FetchLike & PortalFetchLike; nowMs?: () => number;
 }>;
+export type EnterpriseSourceKind = 'gitlab' | 'jenkins' | 'portal' | 'github' | 'ical';
 export type EnterpriseSourceSyncItemResult = Readonly<{
-  sourceId: string; kind: 'gitlab' | 'jenkins' | 'portal'; ok: boolean;
+  sourceId: string; kind: EnterpriseSourceKind; ok: boolean;
   skipped: boolean; notModified: boolean; acceptedCount: number; rejectedCount: number; reason?: string;
 }>;
 export type EnterpriseSourceSyncSummary = Readonly<{
@@ -46,8 +48,10 @@ export type EnterpriseSourceSyncSummary = Readonly<{
 
 type DeployFacet = Extract<ClaimFacet, 'ci.deploy.sit' | 'ci.deploy.uat' | 'ci.deploy.prod'>;
 type ResolvedSyncTarget =
-  | Readonly<{ kind: 'gitlab'; sourceId: string; host: string; baseUrl: string; spaceId: string; projectPath: string; intervalMs: number }>
-  | Readonly<{ kind: 'jenkins'; sourceId: string; host: string; baseUrl: string; spaceId: string; jobPath: string; deployFacet?: DeployFacet; anchorNodeId?: string; intervalMs: number }>
+  | Readonly<{ kind: 'gitlab'; sourceId: string; host: string; baseUrl: string; spaceId: string; projectPath?: string; intervalMs: number }>
+  | Readonly<{ kind: 'jenkins'; sourceId: string; host: string; baseUrl: string; spaceId: string; jobPath?: string; deployFacet?: DeployFacet; anchorNodeId?: string; intervalMs: number }>
+  | Readonly<{ kind: 'github'; sourceId: string; host: string; baseUrl: string; spaceId: string; repo?: string; intervalMs: number }>
+  | Readonly<{ kind: 'ical'; sourceId: string; host: string; baseUrl: string; spaceId: string; intervalMs: number }>
   | Readonly<{ kind: 'portal'; sourceId: string; host: string; config: DeclarativePortalConfig; intervalMs: number }>;
 
 const fallbackSeqs = new WeakMap<object, Map<string, number>>();
@@ -162,17 +166,49 @@ function findValidCookie(cookies: ReadonlyMap<string, StoredCookieRecord>, host:
   return match.cookieHeader;
 }
 
-function buildAuthHeader(cred: StoredStaticCredentialRecord | undefined): string | undefined {
-  if (!cred) return undefined;
-  if (cred.authMode === 'bearer' && cred.secretValue) return `Bearer ${cred.secretValue}`;
-  if (cred.authMode === 'basic' || (cred.authMode === 'token' && (cred.fields?.username || cred.fields?.user))) {
-    const user = cred.fields?.username ?? cred.fields?.user ?? '';
-    const pass = cred.fields?.password ?? cred.fields?.token ?? cred.secretValue ?? '';
-    if (user && pass) return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
-    if (cred.secretValue?.startsWith('Basic ')) return cred.secretValue;
-    if (cred.secretValue?.includes(':')) return `Basic ${Buffer.from(cred.secretValue).toString('base64')}`;
+type BuiltAuthSpec = Readonly<{
+  authHeader?: string;
+  token?: string;
+  extraHeaders?: Readonly<Record<string, string>>;
+}>;
+
+function buildAuthSpec(cred: StoredStaticCredentialRecord | undefined, platform: EnterpriseSourceKind): BuiltAuthSpec {
+  if (!cred) return Object.freeze({});
+  const rawSecret = cred.secretValue?.trim() ?? '';
+  if (cred.authMode === 'custom-header') {
+    const headerName = cred.fields?.headerName?.trim() || cred.fields?.header?.trim() || cred.fields?.customHeaderName?.trim() || 'X-Api-Key';
+    const headerValue = cred.fields?.headerValue?.trim() || rawSecret || cred.fields?.token?.trim() || '';
+    if (!headerValue) return Object.freeze({});
+    if (headerName.toLowerCase() === 'authorization') return Object.freeze({ authHeader: headerValue });
+    return Object.freeze({ extraHeaders: Object.freeze({ [headerName]: headerValue }) });
   }
-  return undefined;
+  if (cred.authMode === 'bearer') {
+    const val = rawSecret || cred.fields?.token?.trim() || '';
+    return val ? Object.freeze({ authHeader: /^Bearer\s+/i.test(val) ? val : `Bearer ${val}` }) : Object.freeze({});
+  }
+  if (cred.authMode === 'basic' || (cred.authMode === 'token' && (cred.fields?.username || cred.fields?.user))) {
+    const user = (cred.fields?.username ?? cred.fields?.user ?? '').trim();
+    const pass = (cred.fields?.password ?? cred.fields?.token ?? rawSecret).trim();
+    if (user && pass) {
+      const pair = pass.startsWith(`${user}:`) ? pass : `${user}:${pass}`;
+      return Object.freeze({ authHeader: `Basic ${Buffer.from(pair).toString('base64')}` });
+    }
+    if (/^Basic\s+/i.test(rawSecret)) return Object.freeze({ authHeader: rawSecret });
+    if (rawSecret.includes(':')) return Object.freeze({ authHeader: `Basic ${Buffer.from(rawSecret).toString('base64')}` });
+    if (rawSecret) return Object.freeze({ authHeader: `Basic ${Buffer.from(`${rawSecret}:`).toString('base64')}` });
+    return Object.freeze({});
+  }
+  const tokenVal = rawSecret || cred.fields?.token?.trim() || cred.fields?.privateToken?.trim() || cred.fields?.private_token?.trim() || '';
+  if (!tokenVal) return Object.freeze({});
+  if (platform === 'gitlab') return Object.freeze({ token: tokenVal });
+  if (platform === 'jenkins') {
+    return Object.freeze({
+      authHeader: tokenVal.includes(':')
+        ? `Basic ${Buffer.from(tokenVal).toString('base64')}`
+        : (/^(?:Basic|Bearer)\s+/i.test(tokenVal) ? tokenVal : `Bearer ${tokenVal}`)
+    });
+  }
+  return Object.freeze({ authHeader: /^(?:Basic|Bearer|Token)\s+/i.test(tokenVal) ? tokenVal : `Bearer ${tokenVal}` });
 }
 
 function extractPortalConfig(raw: Record<string, unknown>, fallbackBaseUrl?: string): DeclarativePortalConfig | null {
@@ -221,12 +257,17 @@ function collectSyncTargets(activeConfig: EnterpriseConfigV2 | null, staticCreds
     const host = normalizeHostKey(baseUrl);
     if (kind.includes('gitlab')) {
       const projectPath = readStr(s, 'projectPath', 'project', 'repo') ?? (Array.isArray(s.projects) && typeof s.projects[0] === 'string' ? s.projects[0].trim() : undefined);
-      if (projectPath) byId.set(id, { kind: 'gitlab', sourceId: id, host, baseUrl, spaceId, projectPath, intervalMs });
+      byId.set(id, { kind: 'gitlab', sourceId: id, host, baseUrl, spaceId, ...(projectPath ? { projectPath } : {}), intervalMs });
     } else if (kind.includes('jenkins')) {
       const jobPath = readStr(s, 'jobPath', 'job', 'pipeline');
       const rawFacet = readStr(s, 'deployFacet');
       const deployFacet = rawFacet && DEPLOY_FACETS.has(rawFacet) ? (rawFacet as DeployFacet) : undefined;
-      if (jobPath) byId.set(id, { kind: 'jenkins', sourceId: id, host, baseUrl, spaceId, jobPath, deployFacet, anchorNodeId: readStr(s, 'anchorNodeId'), intervalMs });
+      byId.set(id, { kind: 'jenkins', sourceId: id, host, baseUrl, spaceId, ...(jobPath ? { jobPath } : {}), deployFacet, anchorNodeId: readStr(s, 'anchorNodeId'), intervalMs });
+    } else if (kind.includes('github')) {
+      const repo = readStr(s, 'repo', 'projectPath', 'project');
+      byId.set(id, { kind: 'github', sourceId: id, host, baseUrl, spaceId, ...(repo ? { repo } : {}), intervalMs });
+    } else if (kind.includes('ical') || kind.includes('calendar')) {
+      byId.set(id, { kind: 'ical', sourceId: id, host, baseUrl, spaceId, intervalMs });
     } else if (kind.includes('portal') || (asRec(s.endpoint) && asRec(s.fieldMap))) {
       const cfg = extractPortalConfig(s);
       if (cfg) byId.set(cfg.sourceId, { kind: 'portal', sourceId: cfg.sourceId, host, config: cfg, intervalMs });
@@ -246,12 +287,19 @@ function collectSyncTargets(activeConfig: EnterpriseConfigV2 | null, staticCreds
     const spaceId = cred.fields?.spaceId?.trim() || 'space:enterprise';
     const projectPath = cred.fields?.projectPath?.trim() || cred.fields?.project?.trim();
     const jobPath = cred.fields?.jobPath?.trim() || cred.fields?.job?.trim();
-    if ((hint === 'gitlab' || projectPath) && projectPath) {
+    const repo = cred.fields?.repo?.trim() || projectPath;
+    if (hint === 'gitlab' || (!hint && projectPath)) {
       const id = cred.fields?.sourceId?.trim() || `gitlab:${host}`;
-      if (!byId.has(id)) byId.set(id, { kind: 'gitlab', sourceId: id, host, baseUrl, spaceId, projectPath, intervalMs: DEFAULT_POLL_MS });
-    } else if ((hint === 'jenkins' || jobPath) && jobPath) {
+      if (!byId.has(id)) byId.set(id, { kind: 'gitlab', sourceId: id, host, baseUrl, spaceId, ...(projectPath ? { projectPath } : {}), intervalMs: DEFAULT_POLL_MS });
+    } else if (hint === 'jenkins' || (!hint && jobPath)) {
       const id = cred.fields?.sourceId?.trim() || `jenkins:${host}`;
-      if (!byId.has(id)) byId.set(id, { kind: 'jenkins', sourceId: id, host, baseUrl, spaceId, jobPath, intervalMs: DEFAULT_POLL_MS });
+      if (!byId.has(id)) byId.set(id, { kind: 'jenkins', sourceId: id, host, baseUrl, spaceId, ...(jobPath ? { jobPath } : {}), intervalMs: DEFAULT_POLL_MS });
+    } else if (hint === 'github' || (!hint && host.includes('github'))) {
+      const id = cred.fields?.sourceId?.trim() || `github:${host}`;
+      if (!byId.has(id)) byId.set(id, { kind: 'github', sourceId: id, host, baseUrl, spaceId, ...(repo ? { repo } : {}), intervalMs: DEFAULT_POLL_MS });
+    } else if (hint === 'ical' || hint === 'calendar') {
+      const id = cred.fields?.sourceId?.trim() || `ical:${host}`;
+      if (!byId.has(id)) byId.set(id, { kind: 'ical', sourceId: id, host, baseUrl, spaceId, intervalMs: DEFAULT_POLL_MS });
     }
   }
   return [...byId.values()];
@@ -284,31 +332,133 @@ function ingestGitOpsCalendars(kernel: WorkNerveKernelV2, activeConfig: Enterpri
   return appendTracked(kernel, author, facts).accepted.length;
 }
 
+function buildDiscoveryWatermarkResult(
+  sourceId: string, kind: string, author: string, startAuthorSeq: number, nowMs: number,
+  ok: boolean, health: 'fresh' | 'expired' | 'error', httpStatus?: number, reason?: string
+): ThinSyncResult {
+  const watermark = Object.freeze({
+    sourceId, kind, health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs: DEFAULT_POLL_MS,
+    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(health === 'fresh' ? { entityCount: 0 } : {}),
+    ...(reason ? { reason } : {})
+  });
+  const fact: KernelFactInput = Object.freeze({
+    id: `${sourceId}:wm:${startAuthorSeq}`, author, authorKind: 'adapter', authorSeq: startAuthorSeq,
+    occHlc: nowMs + startAuthorSeq, kind: 'source.watermark', payload: watermark
+  });
+  return Object.freeze({ ok, notModified: false, facts: Object.freeze([fact]), watermark });
+}
+
+async function discoverAndSyncMulti(
+  endpoint: string, headers: Record<string, string>, label: string, wmKind: string,
+  extractItems: (body: unknown) => string[],
+  syncOne: (itemPath: string, seqOffset: number) => Promise<ThinSyncResult>,
+  sourceId: string, author: string, startAuthorSeq: number, nowMs: number, fetchImpl?: FetchLike
+): Promise<ThinSyncResult> {
+  const fetcher: FetchLike = fetchImpl ?? ((u, init) => fetch(u, init));
+  let res: Response;
+  try { res = await fetcher(endpoint, { method: 'GET', headers, signal: AbortSignal.timeout(15_000) }); }
+  catch (err) {
+    return buildDiscoveryWatermarkResult(sourceId, wmKind, author, startAuthorSeq, nowMs, false, 'error', undefined, `${label} discovery error: ${(err instanceof Error ? err.message : String(err)).slice(0, 160)}`);
+  }
+  if (res.status === 401 || res.status === 403) {
+    return buildDiscoveryWatermarkResult(sourceId, wmKind, author, startAuthorSeq, nowMs, false, 'expired', res.status, `${label} HTTP ${res.status}`);
+  }
+  if (!res.ok) {
+    return buildDiscoveryWatermarkResult(sourceId, wmKind, author, startAuthorSeq, nowMs, false, 'error', res.status, `${label} HTTP ${res.status}`);
+  }
+  let body: unknown;
+  try { body = await res.json(); } catch {
+    return buildDiscoveryWatermarkResult(sourceId, wmKind, author, startAuthorSeq, nowMs, false, 'error', res.status, `${label} discovery invalid JSON`);
+  }
+  const targets = extractItems(body).slice(0, 3);
+  if (targets.length === 0) {
+    return buildDiscoveryWatermarkResult(sourceId, wmKind, author, startAuthorSeq, nowMs, true, 'fresh', res.status);
+  }
+  const combinedFacts: KernelFactInput[] = [];
+  let seq = startAuthorSeq;
+  let totalEntities = 0;
+  let allOk = true;
+  let lastReason: string | undefined;
+  for (const itemPath of targets) {
+    const sub = await syncOne(itemPath, seq);
+    for (const f of sub.facts) {
+      if (f.kind !== 'source.watermark') { combinedFacts.push(f); seq++; }
+    }
+    totalEntities += sub.watermark.entityCount ?? 0;
+    if (!sub.ok) { allOk = false; lastReason = sub.watermark.reason; }
+  }
+  const watermark = Object.freeze({
+    sourceId, kind: wmKind, health: allOk ? ('fresh' as const) : ('error' as const),
+    observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs: DEFAULT_POLL_MS,
+    httpStatus: res.status, entityCount: totalEntities, ...(lastReason ? { reason: lastReason } : {})
+  });
+  combinedFacts.push(Object.freeze({
+    id: `${sourceId}:wm:${seq}`, author, authorKind: 'adapter', authorSeq: seq,
+    occHlc: nowMs + seq, kind: 'source.watermark', payload: watermark
+  }));
+  return Object.freeze({ ok: allOk, notModified: false, facts: Object.freeze(combinedFacts), watermark });
+}
+
 async function executeTargetTask(target: ResolvedSyncTarget, runCtx: SourceSyncRunContext, deps: EnterpriseSourceSyncDeps): Promise<EnterpriseSourceSyncItemResult> {
   const nowMs = (deps.nowMs ?? (() => Date.now()))();
   const author = `adapter:${target.sourceId}`;
   const startAuthorSeq = getSafeNextAuthorSeq(deps.kernel, author);
   const etag = runCtx.conditionalHeaders['If-None-Match'];
-  const finish = (kind: 'gitlab' | 'jenkins' | 'portal', res: { ok: boolean; notModified: boolean; etag?: string; facts: readonly KernelFactInput[]; watermark: { reason?: string } }) => {
+  const finish = (kind: EnterpriseSourceKind, res: { ok: boolean; notModified: boolean; etag?: string; facts: readonly KernelFactInput[]; watermark: { reason?: string } }) => {
     if (res.etag) runCtx.recordResponseHeaders({ etag: res.etag });
     const app = appendTracked(deps.kernel, author, res.facts);
     return Object.freeze({ sourceId: target.sourceId, kind, ok: res.ok && app.rejected.length === 0, skipped: false, notModified: res.notModified, acceptedCount: app.accepted.length, rejectedCount: app.rejected.length, ...(res.watermark.reason ? { reason: res.watermark.reason } : {}) });
   };
 
   if (target.kind === 'gitlab') {
-    const cred = findStaticCred(deps.staticCreds, target.host, 'gitlab');
-    const token = cred?.secretValue || cred?.fields?.token || cred?.fields?.privateToken || cred?.fields?.private_token;
-    return finish('gitlab', await syncThinGitLab({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, projectPath: target.projectPath, token, etag, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
+    const auth = buildAuthSpec(findStaticCred(deps.staticCreds, target.host, 'gitlab'), 'gitlab');
+    if (target.projectPath) {
+      return finish('gitlab', await syncThinGitLab({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, projectPath: target.projectPath, ...auth, etag, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
+    }
+    const headers: Record<string, string> = { accept: 'application/json', ...(auth.extraHeaders ?? {}) };
+    if (auth.authHeader) headers.Authorization = auth.authHeader;
+    else if (auth.token) headers['PRIVATE-TOKEN'] = auth.token;
+    const ep = `${target.baseUrl.trim().replace(/\/+$/, '')}/api/v4/projects?membership=true&per_page=3`;
+    return finish('gitlab', await discoverAndSyncMulti(
+      ep, headers, 'GitLab', 't2-gitlab',
+      (body) => Array.isArray(body) ? body.map((p) => readStr(asRec(p), 'path_with_namespace')).filter((x): x is string => Boolean(x)) : [],
+      (projectPath, seq) => syncThinGitLab({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, projectPath, ...auth, author, startAuthorSeq: seq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }),
+      target.sourceId, author, startAuthorSeq, nowMs, deps.fetchImpl
+    ));
   }
   if (target.kind === 'jenkins') {
-    return finish('jenkins', await syncThinJenkins({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, jobPath: target.jobPath, authHeader: buildAuthHeader(findStaticCred(deps.staticCreds, target.host, 'jenkins')), etag, deployFacet: target.deployFacet, anchorNodeId: target.anchorNodeId, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
+    const auth = buildAuthSpec(findStaticCred(deps.staticCreds, target.host, 'jenkins'), 'jenkins');
+    if (target.jobPath) {
+      return finish('jenkins', await syncThinJenkins({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, jobPath: target.jobPath, authHeader: auth.authHeader, extraHeaders: auth.extraHeaders, etag, deployFacet: target.deployFacet, anchorNodeId: target.anchorNodeId, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
+    }
+    const headers: Record<string, string> = { accept: 'application/json', ...(auth.extraHeaders ?? {}) };
+    if (auth.authHeader) headers.Authorization = auth.authHeader;
+    const ep = `${target.baseUrl.trim().replace(/\/+$/, '')}/api/json?tree=jobs[name]`;
+    return finish('jenkins', await discoverAndSyncMulti(
+      ep, headers, 'Jenkins', 't2-jenkins',
+      (body) => { const jobs = asRec(body)?.jobs; return Array.isArray(jobs) ? jobs.map((j) => readStr(asRec(j), 'name')).filter((x): x is string => Boolean(x)) : []; },
+      (jobPath, seq) => syncThinJenkins({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, jobPath, authHeader: auth.authHeader, extraHeaders: auth.extraHeaders, deployFacet: target.deployFacet, anchorNodeId: target.anchorNodeId, author, startAuthorSeq: seq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }),
+      target.sourceId, author, startAuthorSeq, nowMs, deps.fetchImpl
+    ));
+  }
+  if (target.kind === 'github') {
+    const auth = buildAuthSpec(findStaticCred(deps.staticCreds, target.host, 'github'), 'github');
+    return finish('github', await syncThinGitHub({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, repo: target.repo, authHeader: auth.authHeader, extraHeaders: auth.extraHeaders, etag, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
+  }
+  if (target.kind === 'ical') {
+    const auth = buildAuthSpec(findStaticCred(deps.staticCreds, target.host, 'ical') ?? findStaticCred(deps.staticCreds, target.host, 'calendar'), 'ical');
+    return finish('ical', await syncThinIcal({ sourceId: target.sourceId, baseUrl: target.baseUrl, spaceId: target.spaceId, authHeader: auth.authHeader, extraHeaders: auth.extraHeaders, etag, author, startAuthorSeq, nowMs, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }));
   }
 
   const snap = deps.kernel.getSnapshot(nowMs);
   const priorCount = snap.sources.find((s) => s.sourceId === target.sourceId)?.entityCount ?? snap.entities.filter((e) => e.sourceId === target.sourceId).length;
-  const res = await collectPortalFacts(target.config, {
+  const portalAuth = buildAuthSpec(findStaticCred(deps.staticCreds, target.host, 'portal'), 'portal');
+  const portalConfig: DeclarativePortalConfig = portalAuth.extraHeaders
+    ? Object.freeze({ ...target.config, endpoint: Object.freeze({ ...target.config.endpoint, headers: Object.freeze({ ...(target.config.endpoint.headers ?? {}), ...portalAuth.extraHeaders }) }) })
+    : target.config;
+  const res = await collectPortalFacts(portalConfig, {
     cookieHeader: findValidCookie(deps.hostCookies, target.host, nowMs),
-    authHeader: buildAuthHeader(findStaticCred(deps.staticCreds, target.host, 'portal')),
+    authHeader: portalAuth.authHeader,
     etag, author, startAuthorSeq, nowMs,
     ...(priorCount > 0 ? { priorBaselineCount: priorCount } : {}),
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})

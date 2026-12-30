@@ -32,7 +32,7 @@ function expandCalendarSpecs(specs: readonly CalendarDaySpec[]): readonly Calend
   return Object.freeze(out);
 }
 
-/** Built-in Chinese statutory holidays & makeup workdays (2025–2026; orthogonal `releaseStatus: 'open'`). */
+/** Built-in Chinese statutory holidays & makeup workdays (2025–2027; orthogonal `releaseStatus: 'open'`). */
 export const BUILTIN_CN_STATUTORY_CALENDAR_DAYS: readonly CalendarDayFacet[] = expandCalendarSpecs([
   ['2025-01-01', 1, 'statutory-holiday', '元旦'], ['2025-01-26', 1, 'makeup-workday', '春节调休补班'],
   ['2025-01-28', 8, 'statutory-holiday', '春节'], ['2025-02-08', 1, 'makeup-workday', '春节调休补班'],
@@ -44,7 +44,11 @@ export const BUILTIN_CN_STATUTORY_CALENDAR_DAYS: readonly CalendarDayFacet[] = e
   ['2026-04-04', 3, 'statutory-holiday', '清明节'], ['2026-05-01', 5, 'statutory-holiday', '劳动节'],
   ['2026-05-09', 1, 'makeup-workday', '劳动节调休补班'], ['2026-06-19', 3, 'statutory-holiday', '端午节'],
   ['2026-09-20', 1, 'makeup-workday', '国庆调休补班'], ['2026-09-25', 3, 'statutory-holiday', '中秋节'],
-  ['2026-10-01', 7, 'statutory-holiday', '国庆节'], ['2026-10-10', 1, 'makeup-workday', '国庆调休补班']
+  ['2026-10-01', 7, 'statutory-holiday', '国庆节'], ['2026-10-10', 1, 'makeup-workday', '国庆调休补班'],
+  ['2027-01-01', 3, 'statutory-holiday', '元旦'], ['2027-02-06', 7, 'statutory-holiday', '春节'],
+  ['2027-04-05', 1, 'statutory-holiday', '清明节'], ['2027-05-01', 5, 'statutory-holiday', '劳动节'],
+  ['2027-06-09', 1, 'statutory-holiday', '端午节'], ['2027-09-15', 1, 'statutory-holiday', '中秋节'],
+  ['2027-10-01', 7, 'statutory-holiday', '国庆节']
 ]);
 
 function createFactEmitter(sourceId: string, author: string, nowMs: number, startSeq: number) {
@@ -111,8 +115,8 @@ export async function collectL0LocalFacts(options: CollectL0LocalFactsOptions): 
   const ttlMs = options.ttlMs ?? 5 * 60_000;
   const emitter = createFactEmitter(sourceId, options.author ?? 'adapter:l0-local', nowMs, options.startAuthorSeq ?? 1);
 
-  emitter.push('space-root', 'space.upsert', Object.freeze({ spaceId: 'space:local', parentId: null, name: 'Local Workspaces' }));
   const repos: ScannedLocalRepoSummary[] = [];
+  let rootSpaceEmitted = false;
   let identityBound = false;
 
   for (const repoPath of options.repoPaths) {
@@ -126,6 +130,11 @@ export async function collectL0LocalFacts(options: CollectL0LocalFactsOptions): 
       git(['config', 'user.email'])
     ]);
     if (!branchRes.ok || !headRes.ok) continue;
+
+    if (!rootSpaceEmitted) {
+      rootSpaceEmitted = true;
+      emitter.push('space-root', 'space.upsert', Object.freeze({ spaceId: 'space:local', parentId: null, name: 'Local Workspaces' }));
+    }
 
     const repoName = basename(repoPath.replace(/[\\/]+$/, '')) || 'local-repo';
     const repoSlug = slugify(repoName);
@@ -200,7 +209,9 @@ export async function collectL0LocalFacts(options: CollectL0LocalFactsOptions): 
     sourceId, kind: 'l0-local-git', health: 'fresh', observedMs: nowMs,
     watermarkAt: new Date(nowMs).toISOString(), ttlMs, entityCount: repos.length
   });
-  emitter.push('watermark', 'source.watermark', watermark);
+  if (options.repoPaths.length > 0 && repos.length > 0) {
+    emitter.push('watermark', 'source.watermark', watermark);
+  }
   return Object.freeze({ facts: Object.freeze(emitter.facts), watermark, repos: Object.freeze(repos), calendarDayCount });
 }
 
@@ -335,10 +346,12 @@ function makeThinResult(
   return Object.freeze({ ok, notModified, ...(etag ? { etag } : {}), facts: Object.freeze(emitter.facts), watermark });
 }
 
+type ThinSourceKind = 't2-gitlab' | 't2-jenkins' | 't2-github' | 't2-ical';
+
 async function fetchThinJson(
   emitter: ReturnType<typeof createFactEmitter>,
   opts: Readonly<{ sourceId: string; etag?: string; fetchImpl?: FetchLike }>,
-  endpoint: string, headers: Record<string, string>, kind: 't2-gitlab' | 't2-jenkins', label: string, nowMs: number, ttlMs: number
+  endpoint: string, headers: Record<string, string>, kind: ThinSourceKind, label: string, nowMs: number, ttlMs: number
 ): Promise<Readonly<{ early: ThinSyncResult } | { res: Response; body: unknown }>> {
   const wm = (health: SourceWatermark['health'], httpStatus?: number, reason?: string): SourceWatermark => Object.freeze({
     sourceId: opts.sourceId, kind, health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs,
@@ -365,7 +378,7 @@ async function fetchThinJson(
 
 function finalizeThinSync(
   emitter: ReturnType<typeof createFactEmitter>, res: Response, sourceId: string,
-  kind: 't2-gitlab' | 't2-jenkins', nowMs: number, ttlMs: number, entityCount: number, prevEtag?: string
+  kind: ThinSourceKind, nowMs: number, ttlMs: number, entityCount: number, prevEtag?: string
 ): ThinSyncResult {
   const watermark: SourceWatermark = Object.freeze({
     sourceId, kind, health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, httpStatus: res.status, entityCount
@@ -375,15 +388,17 @@ function finalizeThinSync(
 
 export type SyncThinGitLabOptions = Readonly<{
   sourceId: string; baseUrl: string; spaceId: string; projectPath: string;
-  token?: string; etag?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number; fetchImpl?: FetchLike;
+  token?: string; authHeader?: string; extraHeaders?: Readonly<Record<string, string>>;
+  etag?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number; fetchImpl?: FetchLike;
 }>;
 
 export async function syncThinGitLab(opts: SyncThinGitLabOptions): Promise<ThinSyncResult> {
   const nowMs = opts.nowMs ?? Date.now();
   const ttlMs = opts.ttlMs ?? 5 * 60_000;
   const endpoint = `${opts.baseUrl.trim().replace(/\/+$/, '')}/api/v4/projects/${encodeURIComponent(opts.projectPath)}/merge_requests?state=all&per_page=50`;
-  const headers: Record<string, string> = { accept: 'application/json' };
-  if (opts.token) headers['PRIVATE-TOKEN'] = opts.token;
+  const headers: Record<string, string> = { accept: 'application/json', ...(opts.extraHeaders ?? {}) };
+  if (opts.authHeader) headers.Authorization = opts.authHeader;
+  else if (opts.token) headers['PRIVATE-TOKEN'] = opts.token;
   if (opts.etag) headers['If-None-Match'] = opts.etag;
 
   const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
@@ -428,7 +443,8 @@ export async function syncThinGitLab(opts: SyncThinGitLabOptions): Promise<ThinS
 
 export type SyncThinJenkinsOptions = Readonly<{
   sourceId: string; baseUrl: string; spaceId: string; jobPath: string;
-  authHeader?: string; etag?: string; deployFacet?: Extract<ClaimFacet, 'ci.deploy.sit' | 'ci.deploy.uat' | 'ci.deploy.prod'>;
+  authHeader?: string; extraHeaders?: Readonly<Record<string, string>>;
+  etag?: string; deployFacet?: Extract<ClaimFacet, 'ci.deploy.sit' | 'ci.deploy.uat' | 'ci.deploy.prod'>;
   anchorNodeId?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number; fetchImpl?: FetchLike;
 }>;
 
@@ -437,7 +453,7 @@ export async function syncThinJenkins(opts: SyncThinJenkinsOptions): Promise<Thi
   const ttlMs = opts.ttlMs ?? 5 * 60_000;
   const jobUrlPath = opts.jobPath.split('/').map((s) => s.trim()).filter(Boolean).map((seg) => `/job/${encodeURIComponent(seg)}`).join('');
   const endpoint = `${opts.baseUrl.trim().replace(/\/+$/, '')}${jobUrlPath}/api/json?tree=name,url,builds[number,result,building,timestamp,url,actions[lastBuiltRevision[SHA1]]]`;
-  const headers: Record<string, string> = { accept: 'application/json' };
+  const headers: Record<string, string> = { accept: 'application/json', ...(opts.extraHeaders ?? {}) };
   if (opts.authHeader) headers.Authorization = opts.authHeader;
   if (opts.etag) headers['If-None-Match'] = opts.etag;
 
@@ -477,4 +493,147 @@ export async function syncThinJenkins(opts: SyncThinJenkinsOptions): Promise<Thi
     }
   }
   return finalizeThinSync(emitter, res, opts.sourceId, 't2-jenkins', nowMs, ttlMs, builds.length, opts.etag);
+}
+
+export type SyncThinGitHubOptions = Readonly<{
+  sourceId: string; baseUrl: string; spaceId: string; repo?: string;
+  authHeader?: string; extraHeaders?: Readonly<Record<string, string>>;
+  etag?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number; fetchImpl?: FetchLike;
+}>;
+
+export async function syncThinGitHub(opts: SyncThinGitHubOptions): Promise<ThinSyncResult> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const ttlMs = opts.ttlMs ?? 5 * 60_000;
+  const trimmedBase = opts.baseUrl.trim().replace(/\/+$/, '');
+  const apiBase = /^https?:\/\/(?:www\.)?github\.com$/i.test(trimmedBase) ? 'https://api.github.com' : trimmedBase;
+  const cleanRepo = opts.repo?.trim().replace(/^\/+|\/+$/g, '');
+  const endpoint = cleanRepo
+    ? `${apiBase}/repos/${cleanRepo}/issues?state=open&per_page=20`
+    : `${apiBase}/user/issues?filter=assigned&per_page=20`;
+  const headers: Record<string, string> = {
+    accept: 'application/vnd.github+json', 'user-agent': 'WorkNerve-v2', ...(opts.extraHeaders ?? {})
+  };
+  if (opts.authHeader) headers.Authorization = opts.authHeader;
+  if (opts.etag) headers['If-None-Match'] = opts.etag;
+
+  const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
+  const fetched = await fetchThinJson(emitter, opts, endpoint, headers, 't2-github', 'GitHub', nowMs, ttlMs);
+  if ('early' in fetched) return fetched.early;
+  const { res, body: rawItems } = fetched;
+  const items = Array.isArray(rawItems) ? rawItems : [];
+  let entityCount = 0;
+
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const num = typeof item.number === 'number' ? item.number : Number(item.number);
+    if (!Number.isFinite(num)) continue;
+    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `#${num}`;
+    const state = typeof item.state === 'string' ? item.state.toLowerCase() : 'open';
+    const repoObj = item.repository && typeof item.repository === 'object' ? (item.repository as Record<string, unknown>) : null;
+    const repoName = cleanRepo || (typeof repoObj?.full_name === 'string' ? repoObj.full_name : 'github');
+    const isPr = Boolean(item.pull_request);
+    const linkedIssue = extractIssueKey(title);
+    const entityId = linkedIssue ?? `github:${repoName}#${num}`;
+    const msObj = item.milestone && typeof item.milestone === 'object' ? (item.milestone as Record<string, unknown>) : null;
+    const dueOn = typeof msObj?.due_on === 'string' && /^\d{4}-\d{2}-\d{2}/.test(msObj.due_on)
+      ? (msObj.due_on.slice(0, 10) as CivilDate) : null;
+    const actor = (item.assignee ?? item.user) as Record<string, unknown> | null | undefined;
+    const participants: ExternalPrincipalRef[] = actor && typeof actor === 'object' && actor.login
+      ? [Object.freeze({ sourceInstanceId: opts.sourceId, externalId: String(actor.id ?? actor.login), displayName: String(actor.login) })]
+      : [];
+
+    emitter.push(`gh-${num}`, 'entity.claim', Object.freeze({
+      entityId, workMode: inferWorkMode(title), spaceId: opts.spaceId, title, sourceId: opts.sourceId,
+      facet: isPr ? 'vcs.merge' : 'portal.lifecycle',
+      status: isPr ? (state === 'closed' ? 'merged' : 'open') : (state === 'closed' ? 'done' : 'developing'),
+      observedMs: nowMs, scheduleState: dueOn ? 'scheduled' : 'tbd', startDate: null, plannedDate: dueOn,
+      ...(participants.length > 0 ? { participants: Object.freeze(participants) } : {}),
+      rawMetadata: Object.freeze({ issueNumber: num, repo: repoName, isPullRequest: isPr })
+    }));
+    entityCount++;
+  }
+  return finalizeThinSync(emitter, res, opts.sourceId, 't2-github', nowMs, ttlMs, entityCount, opts.etag);
+}
+
+export type SyncThinIcalOptions = Readonly<{
+  sourceId: string; baseUrl: string; spaceId: string;
+  authHeader?: string; extraHeaders?: Readonly<Record<string, string>>;
+  etag?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number; fetchImpl?: FetchLike;
+}>;
+
+function parseIcsCivilDate(raw: string | undefined): CivilDate | null {
+  if (!raw) return null;
+  const m = /(\d{4})(\d{2})(\d{2})/.exec(raw.trim());
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return `${m[1]}-${m[2]}-${m[3]}` as CivilDate;
+}
+
+export async function syncThinIcal(opts: SyncThinIcalOptions): Promise<ThinSyncResult> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const ttlMs = opts.ttlMs ?? 10 * 60_000;
+  const endpoint = opts.baseUrl.trim();
+  const headers: Record<string, string> = { accept: 'text/calendar, text/plain, */*', ...(opts.extraHeaders ?? {}) };
+  if (opts.authHeader) headers.Authorization = opts.authHeader;
+  if (opts.etag) headers['If-None-Match'] = opts.etag;
+
+  const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
+  const wm = (health: SourceWatermark['health'], httpStatus?: number, reason?: string): SourceWatermark => Object.freeze({
+    sourceId: opts.sourceId, kind: 't2-ical', health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs,
+    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(reason ? { reason } : {})
+  });
+  let res: Response;
+  try {
+    res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(endpoint, { method: 'GET', headers, signal: AbortSignal.timeout(15_000) });
+  } catch (err) {
+    return makeThinResult(emitter, false, false, wm('error', undefined, `iCal network error: ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`), opts.etag);
+  }
+  const nextEtag = res.headers.get('etag') ?? opts.etag;
+  if (res.status === 304) return makeThinResult(emitter, true, true, wm('fresh', 304), nextEtag);
+  if (res.status === 401 || res.status === 403 || !res.ok) {
+    return makeThinResult(emitter, false, false, wm(res.status === 401 || res.status === 403 ? 'expired' : 'error', res.status, `iCal HTTP ${res.status}`), nextEtag);
+  }
+
+  const text = await res.text();
+  const unfolded = text.replace(/\r?\n[ \t]/g, '');
+  const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1, 101);
+  let count = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const body = blocks[i].split(/END:VEVENT/i)[0] ?? '';
+    const fields = new Map<string, string>();
+    for (const line of body.split(/\r?\n/)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).split(';')[0].trim().toUpperCase();
+      const val = line.slice(idx + 1).trim().replace(/\\n/g, ' ').replace(/\\([,;\\])/g, '$1');
+      if (key && val && !fields.has(key)) fields.set(key, val);
+    }
+    const startDate = parseIcsCivilDate(fields.get('DTSTART'));
+    if (!startDate) continue;
+    const endDate = parseIcsCivilDate(fields.get('DTEND')) ?? startDate;
+    const summary = fields.get('SUMMARY') || `日程 ${startDate}`;
+    const uid = fields.get('UID') || `${startDate}-${i}`;
+    const metaText = `${summary} ${fields.get('CATEGORIES') ?? ''}`;
+    const isFreeze = /封网|冻结|freeze|blackout/i.test(metaText);
+    const isHoliday = /休假|放假|节假日|holiday/i.test(metaText);
+    if (isFreeze || isHoliday) {
+      emitter.push(`cal-${startDate}-${i}`, 'calendar.day', Object.freeze({
+        civilDate: startDate,
+        workStatus: isHoliday ? 'statutory-holiday' : 'workday',
+        releaseStatus: isFreeze ? 'freeze' : 'open',
+        label: summary.slice(0, 60)
+      }));
+    }
+    emitter.push(`evt-${i}`, 'entity.claim', Object.freeze({
+      entityId: `ical:${slugify(uid)}`, workMode: isFreeze ? 'release-train' : 'requirement',
+      spaceId: opts.spaceId, title: summary.slice(0, 140), sourceId: opts.sourceId,
+      facet: 'portal.lifecycle', status: 'scheduled', observedMs: nowMs,
+      scheduleState: 'scheduled', startDate, plannedDate: endDate >= startDate ? endDate : startDate,
+      rawMetadata: Object.freeze({ uid, isFreeze, isHoliday })
+    }));
+    count++;
+  }
+  return finalizeThinSync(emitter, res, opts.sourceId, 't2-ical', nowMs, ttlMs, count, opts.etag);
 }

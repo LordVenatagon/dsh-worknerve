@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ProjectedEntity } from '@worknerve/contracts/kernel';
+import type { LayerId, ProjectedEntity } from '@worknerve/contracts/kernel';
 import { CopyChip, WorkModeGlyph, formatStatusLabel } from './primitives.tsx';
 
 /**
  * Layer 4 Track B — Full-Width Overlay Virtualized Hierarchy Tree (`role="treegrid"`).
  * Renders whisper-quiet group pills and 36px entity title strips over the full-width Canvas
- * while keeping the bottom 56px of each 92px entity row 100% transparent for bar interaction.
+ * while keeping the bottom of each entity row 100% transparent for bar interaction.
  */
 
 export type HierarchyTreeRowKind = 'group' | 'entity';
 export type HierarchyTreeRow = Readonly<{
   rowIndex?: number; id: string; kind: HierarchyTreeRowKind; label: string; height: number; topY: number;
   groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number;
-  isUnscheduledGroup?: boolean; painCount?: number;
+  isUnscheduledGroup?: boolean; painCount?: number; isSelfParticipant?: boolean;
   attentionTier?: 'peak' | 'near' | 'periphery'; attentionWeight?: number; attentionReason?: string; popOut?: boolean;
 }>;
 export type HierarchyTreeProps = Readonly<{
@@ -22,7 +22,8 @@ export type HierarchyTreeProps = Readonly<{
   onToggleGroup: (groupId: string) => void; onSelectEntity: (entityId: string) => void;
   onHoverEntity: (entityId: string | null) => void; onEnterVerticalLeaf: (entityId: string) => void;
   onScrollYChange: (scrollY: number) => void; totalEntities?: number;
-  activePainCountByEntity?: Readonly<Record<string, number>>; className?: string;
+  activePainCountByEntity?: Readonly<Record<string, number>>; activeLayers?: readonly LayerId[];
+  hideEmptyMessage?: boolean; className?: string;
 }>;
 
 const OVERSCAN_PX = 200;
@@ -61,7 +62,8 @@ function formatGroupPillLabel(row: HierarchyTreeRow): string {
 export const HierarchyTree = React.memo(function HierarchyTree({
   rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding, topOffset = 56,
   selectedEntityId, hoveredEntityId, onToggleGroup, onSelectEntity,
-  onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity, className
+  onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity,
+  activeLayers, hideEmptyMessage = false, className
 }: HierarchyTreeProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const syncingRef = useRef(false);
@@ -69,6 +71,12 @@ export const HierarchyTree = React.memo(function HierarchyTree({
   const syncRafRef = useRef<number | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
+
+  const layerSet = useMemo(() => (activeLayers ? new Set(activeLayers) : null), [activeLayers]);
+  const showDelivery = !layerSet || layerSet.has('delivery');
+  const showCode = !layerSet || layerSet.has('code');
+  const showPain = !layerSet || layerSet.has('pain');
+  const showPersonal = Boolean(layerSet?.has('personal'));
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -137,6 +145,7 @@ export const HierarchyTree = React.memo(function HierarchyTree({
   }, [rows, focusedIndex, ensureRowVisible, onSelectEntity, onToggleGroup, onEnterVerticalLeaf]);
 
   const safeBottom = Math.max(68, bottomSafePadding);
+  const showFilteredEmpty = !hideEmptyMessage && rows.length === 0 && totalEntities !== 0;
 
   return (
     <div
@@ -174,16 +183,14 @@ export const HierarchyTree = React.memo(function HierarchyTree({
           const painCount = row.painCount ?? activePainCountByEntity?.[entity.id] ?? entity.painIds.length;
           const statusLabel = formatStatusLabel(entity.displayStatus || entity.portalStatus);
           const portalLabel = formatStatusLabel(entity.portalStatus);
-          const tier = row.attentionTier ?? 'near';
-          const isPeak = tier === 'peak', isPeriphery = tier === 'periphery';
-          const titleFontSize = isPeak ? 15.5 : isPeriphery ? 13.5 : 14.5;
-          const titleFontWeight = isPeak ? 660 : isPeriphery ? 550 : 600;
+          const tier = row.attentionTier ?? 'near', isPeak = tier === 'peak', isPeriphery = tier === 'periphery';
           const rowOpacity = isPeriphery && !row.popOut && !isHovered && !isSelected
             ? Math.max(0.65, row.attentionWeight ?? 0.72)
             : (entity.staleSource && !isHovered && !isSelected && !row.popOut ? 0.78 : 1);
           const latestRev = entity.scheduleRevisions.length > 0 ? entity.scheduleRevisions[entity.scheduleRevisions.length - 1] : null;
-          const revFrom = entity.originalPlanDate ?? latestRev?.fromDate ?? '未排期';
-          const revTo = entity.currentPlanDate ?? latestRev?.toDate ?? '未排期';
+          const revFrom = entity.originalPlanDate ?? latestRev?.fromDate ?? '未排期', revTo = entity.currentPlanDate ?? latestRev?.toDate ?? '未排期';
+          const isRiskReason = row.attentionReason === '风险阻断' || row.attentionReason === '已超期';
+          const showReason = Boolean(isPeak && row.attentionReason && (showPain || row.attentionReason !== '风险阻断'));
 
           return (
             <div key={row.id} className="wn-tree-row" role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id} data-attention-tier={tier} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}>
@@ -194,18 +201,16 @@ export const HierarchyTree = React.memo(function HierarchyTree({
                   onPointerDown={(e) => { pointerDownRef.current = { x: e.clientX, y: e.clientY }; }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    const down = pointerDownRef.current;
-                    pointerDownRef.current = null;
+                    const down = pointerDownRef.current; pointerDownRef.current = null;
                     if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
-                    const sel = (e.currentTarget.ownerDocument?.defaultView ?? window).getSelection?.()?.toString().trim();
-                    if (sel) return;
-                    setFocusedIndex(absIndex);
-                    onEnterVerticalLeaf(entity.id);
+                    if ((e.currentTarget.ownerDocument?.defaultView ?? window).getSelection?.()?.toString().trim()) return;
+                    setFocusedIndex(absIndex); onEnterVerticalLeaf(entity.id);
                   }}
                   style={{
                     pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(48vw, 440px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: titleFontSize, fontWeight: titleFontWeight, lineHeight: '22px',
-                    textAlign: 'left', color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)', cursor: 'pointer', userSelect: 'text'
+                    border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: isPeak ? 15.5 : isPeriphery ? 13.5 : 14.5,
+                    fontWeight: isPeak ? 660 : isPeriphery ? 550 : 600, lineHeight: '22px', textAlign: 'left',
+                    color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)', cursor: 'pointer', userSelect: 'text'
                   }}
                 >
                   {entity.title}
@@ -214,27 +219,30 @@ export const HierarchyTree = React.memo(function HierarchyTree({
                   <CopyChip value={entity.id} label={entity.id} title={`复制编号 ${entity.id}`} />
                 </span>
                 <WorkModeGlyph mode={entity.workMode} size={13} />
+                {showPersonal && row.isSelfParticipant ? (
+                  <span data-testid={`wn-self-tag-${entity.id}`} title="我参与的事项" style={{ fontSize: 10.5, fontWeight: 650, padding: '1px 6px', lineHeight: '16px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>我</span>
+                ) : null}
                 {statusLabel ? (
                   <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ fontSize: 12, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 112 }}>
                     {statusLabel}
                   </span>
                 ) : null}
-                {isPeak && row.attentionReason ? (
-                  <span data-testid={`wn-attention-reason-${entity.id}`} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
+                {showReason ? (
+                  <span data-testid={`wn-attention-reason-${entity.id}`} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: isRiskReason ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)', background: isRiskReason ? 'var(--wn-pain-warning-bg, #fef3e2)' : 'var(--wn-accent-soft, #e7f5f2)', border: isRiskReason ? '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 35%, transparent)' : '1px solid var(--wn-accent-line, #a7d9cf)' }}>
                     {row.attentionReason}
                   </span>
                 ) : null}
-                {isPeak && latestRev ? (
+                {showDelivery && isPeak && latestRev ? (
                   <span data-testid={`wn-reschedule-chip-${entity.id}`} title={`排期调整（共 ${entity.scheduleRevisions.length} 次）：${revFrom} → ${revTo}`} style={{ fontSize: 11, fontWeight: 550, padding: '1px 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
                     ⇄ {revFrom} → {revTo}
                   </span>
                 ) : null}
-                {entity.advancedByCodeOrCi ? (
+                {showCode && entity.advancedByCodeOrCi ? (
                   <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
                     进展已推进
                   </span>
                 ) : null}
-                {painCount > 0 ? (
+                {showPain && painCount > 0 ? (
                   <span title={`${painCount} 项风险提醒`} style={{ fontSize: 11.5, fontWeight: 600, padding: '1px 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
                     ⚠ {painCount} 项异常
                   </span>
@@ -243,10 +251,8 @@ export const HierarchyTree = React.memo(function HierarchyTree({
             </div>
           );
         })}
-        {rows.length === 0 ? (
-          <div style={{ padding: '20px 18px', fontSize: 13, color: 'var(--wn-text-muted, #94a3b8)' }}>
-            {totalEntities === 0 ? '尚未加载业务条目' : '当前筛选条件下暂无条目'}
-          </div>
+        {showFilteredEmpty ? (
+          <div style={{ padding: '20px 18px', fontSize: 13, color: 'var(--wn-text-muted, #94a3b8)' }}>当前筛选条件下暂无条目</div>
         ) : null}
       </div>
     </div>

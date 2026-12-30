@@ -54,12 +54,15 @@ export function classifyProbeAuthChannel(
   mode: ProbeAuthMode,
   platformHint?: string
 ): AuthModeChannel {
-  const hint = (platformHint ?? '').trim().toLowerCase();
-  if (hint === 'portal' || PORTAL_INTERACTIVE_MODE_SET.has(mode)) {
-    return 'portal-interactive';
-  }
   if (STATIC_API_MODE_SET.has(mode)) {
     return 'static-api';
+  }
+  if (PORTAL_INTERACTIVE_MODE_SET.has(mode)) {
+    return 'portal-interactive';
+  }
+  const hint = (platformHint ?? '').trim().toLowerCase();
+  if (hint === 'portal') {
+    return 'portal-interactive';
   }
   return 'portal-interactive';
 }

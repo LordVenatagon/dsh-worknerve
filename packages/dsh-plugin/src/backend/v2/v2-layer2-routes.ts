@@ -76,6 +76,38 @@ export type PortalDryRunResult = Readonly<{
   [key: string]: unknown;
 }>;
 
+export type ConnectedSourceInventoryItem = Readonly<{
+  key: string;
+  host: string;
+  platform: string;
+  authMode: string;
+  baseUrl: string;
+  health: string;
+}>;
+
+export type ConnectedSourcesResponse = Readonly<{
+  ok: true;
+  connected: readonly ConnectedSourceInventoryItem[];
+  diagnosticsCount: number;
+}>;
+
+export type DisconnectSourceInput = Readonly<{
+  key?: string;
+  host?: string;
+  sourceId?: string;
+}>;
+
+export type DisconnectSourceResult = Readonly<{
+  ok: boolean;
+  removedCount?: number;
+  message?: string;
+}>;
+
+export type SanitizedDiagnosticsResponse = Readonly<{
+  ok: true;
+  diagnostics: readonly Readonly<Record<string, unknown>>[];
+}>;
+
 export type V2Layer2RoutesDeps = Readonly<{
   admit: (request: any) => V2RouterAdmission;
   basePath?: string;
@@ -84,6 +116,10 @@ export type V2Layer2RoutesDeps = Readonly<{
   probeLocalCliTools?: () => Promise<LocalCliProbeReport> | LocalCliProbeReport;
   dryRunPortalMapping?: (config: Record<string, unknown>, sampleJson: unknown) => Promise<PortalDryRunResult> | PortalDryRunResult;
   gitops?: EnterpriseGitOpsManager;
+  resolveLocalConfigPath?: (urlOrPath: string) => string | null;
+  getConnectedSources?: () => Promise<ConnectedSourcesResponse> | ConnectedSourcesResponse;
+  disconnectSource?: (input: DisconnectSourceInput) => Promise<DisconnectSourceResult> | DisconnectSourceResult;
+  getDiagnostics?: (limit: number) => Promise<SanitizedDiagnosticsResponse> | SanitizedDiagnosticsResponse;
   getProfileExportInput?: () => Promise<PersonalProfileExportInput> | PersonalProfileExportInput;
   applyImportedProfile?: (profile: PersonalProfileV2) => Promise<void> | void;
   getColdStartDiscovery?: () => Promise<ColdStartDiscoveryReport> | ColdStartDiscoveryReport;
@@ -205,6 +241,8 @@ function parseSubscribeInput(body: Record<string, unknown>): { ok: true; input: 
 const HANDLED_ROUTES = new Set([
   'POST /auth/login',
   'POST /sources/probe-oss',
+  'GET /sources/connected',
+  'POST /sources/disconnect',
   'POST /portal/dry-run',
   'GET /gitops/status',
   'POST /gitops/subscribe',
@@ -239,7 +277,8 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
     const subPath = url.pathname.slice(basePath.length);
     const method = String(req.method ?? 'GET').toUpperCase();
     const routeKey = `${method} ${subPath}`;
-    if (!HANDLED_ROUTES.has(routeKey)) return false;
+    const handlesDiagnostics = routeKey === 'GET /diagnostics' && Boolean(deps.getDiagnostics);
+    if (!HANDLED_ROUTES.has(routeKey) && !handlesDiagnostics) return false;
 
     const admitted = deps.admit(req);
     if (!admitted.ok) {
@@ -288,6 +327,40 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
         return true;
       }
 
+      if (routeKey === 'GET /sources/connected') {
+        const inventory = deps.getConnectedSources
+          ? await deps.getConnectedSources()
+          : Object.freeze({ ok: true as const, connected: Object.freeze([]), diagnosticsCount: 0 });
+        sendJson(res, inventory, 200);
+        return true;
+      }
+
+      if (routeKey === 'POST /sources/disconnect') {
+        if (!deps.disconnectSource) {
+          sendJson(res, { ok: false, code: 'not-configured', message: 'disconnectSource handler not configured' }, 501);
+          return true;
+        }
+        const body = await readJsonBody(req);
+        const key = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : undefined;
+        const host = typeof body.host === 'string' && body.host.trim() ? body.host.trim() : undefined;
+        const sourceId = typeof body.sourceId === 'string' && body.sourceId.trim() ? body.sourceId.trim() : undefined;
+        if (!key && !host && !sourceId) {
+          sendJson(res, { ok: false, code: 'invalid-data', message: 'key, host, or sourceId is required' }, 400);
+          return true;
+        }
+        const result = await deps.disconnectSource({ ...(key ? { key } : {}), ...(host ? { host } : {}), ...(sourceId ? { sourceId } : {}) });
+        sendJson(res, result, result.ok ? 200 : 400);
+        return true;
+      }
+
+      if (routeKey === 'GET /diagnostics' && deps.getDiagnostics) {
+        const rawLimit = Number(url.searchParams.get('limit'));
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+        const payload = await deps.getDiagnostics(limit);
+        sendJson(res, payload, 200);
+        return true;
+      }
+
       if (routeKey === 'POST /portal/dry-run') {
         if (!deps.dryRunPortalMapping) {
           sendJson(res, { ok: false, code: 'not-configured', message: 'dryRunPortalMapping handler not configured' }, 501);
@@ -323,7 +396,12 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
             sendJson(res, { ok: false, code: 'invalid-data', message: parsed.message }, 400);
             return true;
           }
-          const result = await deps.gitops.subscribe(parsed.input);
+          let subscribeInput = parsed.input;
+          if (subscribeInput.sourceKind === 'local-file' && deps.resolveLocalConfigPath) {
+            const resolvedPath = deps.resolveLocalConfigPath(subscribeInput.urlOrPath);
+            if (resolvedPath) subscribeInput = { ...subscribeInput, urlOrPath: resolvedPath };
+          }
+          const result = await deps.gitops.subscribe(subscribeInput);
           const status = result.ok ? 200 : result.authRequired ? 401 : (result.secretViolations?.length ? 422 : 400);
           sendJson(res, result, status);
           return true;

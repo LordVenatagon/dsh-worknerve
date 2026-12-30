@@ -87,13 +87,19 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
         {
           getState: store.getState,
           subscribe: store.subscribe,
-          onConfirmRebind: (sessionId: string, entityId: string) => {
-            void store.rebindSession(sessionId, entityId);
+          onConfirmRebind: (sessionId: string, entityId: string, branch?: string) => {
+            void store.rebindSession(sessionId, entityId, branch);
           }
         },
         (entityId: string) => {
           store.selectEntity(entityId);
-          void store.updateViewSpec({ focusEntityId: entityId });
+          void store.updateViewSpec({
+            filterEpistemic: [],
+            filterWorkModes: [],
+            searchQuery: '',
+            verticalLeafEntityId: null,
+            focusEntityId: entityId
+          });
           try { ctx.layout?.selectPanel?.(WORKNERVE_PANEL_ID); } catch { /* ignore */ }
         }
       );

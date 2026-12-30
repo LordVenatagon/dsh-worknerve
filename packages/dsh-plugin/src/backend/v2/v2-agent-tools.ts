@@ -33,7 +33,7 @@ export type BindingResultLike =
 /** Minimal structural contract for Track A's session proprioception manager. */
 export type ProprioceptionPort = Readonly<{
   latchSessionOnStart: (input: { sessionId: string; branch?: string; repo?: string; explicitEntityId?: string; ephemeralCapsule?: boolean; nowMs?: number }) => BindingResultLike;
-  manualBindSession: (input: { sessionId: string; entityId: string; ephemeralCapsule?: boolean; nowMs?: number }) => BindingResultLike;
+  manualBindSession: (input: { sessionId: string; entityId: string; branch?: string; repo?: string; ephemeralCapsule?: boolean; nowMs?: number }) => BindingResultLike;
   promoteCapsuleSession: (sessionId: string, nowMs?: number) => BindingResultLike;
   observeBranchChange: (sessionId: string, newBranch: string) => Readonly<{ drifted: boolean; binding?: SessionBindingV2 | null; [key: string]: unknown }>;
   unbindSession?: (sessionId: string) => boolean | void;
@@ -224,6 +224,85 @@ function summarizeEntity(e: ProjectedEntity): Readonly<Record<string, unknown>> 
   });
 }
 
+const STATUS_ZH_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  developing: '开发中 进行中',
+  'in-progress': '进行中 开发中',
+  open: '进行中 待处理',
+  testing: '测试中',
+  qa: '测试中',
+  sit: '测试中',
+  uat: '测试中',
+  done: '已完成',
+  released: '已完成 已发布',
+  completed: '已完成',
+  closed: '已完成 已关闭',
+  merged: '已合入 已合并',
+  todo: '待开始',
+  backlog: '待开始',
+  pending: '待开始',
+  planned: '待开始 已排期',
+  scheduled: '待开始 已排期',
+  blocked: '阻塞 已阻塞',
+  failed: '失败 构建失败 异常',
+  failure: '失败 构建失败 异常',
+  error: '失败 异常'
+});
+const QUERY_STOPWORD_RE = /(?:为什么|为何|怎么|怎样|如何|什么|哪些|多少|一下|当前|现在|目前|请问|帮我|告诉我|看看|分析|原因|是否|有没有|了吗|吗|呢|的|了|啊|呀|吧|[？?!！,，。.：:;；"'“”()（）\s]+)/g;
+const QUERY_PAIN_INTENT_RE = /(?:风险|异常|失败|阻塞|偏离|告警|报错|延期|超期|封网)/;
+const QUERY_EXPLICIT_ID_RE = /[A-Z]{2,10}-\d+/gi;
+
+function viewSpecLayoutSignature(spec: ViewSpecV2): string {
+  return JSON.stringify({
+    activeLayers: spec.activeLayers,
+    groupBy: spec.groupBy,
+    focusEntityId: spec.focusEntityId ?? null,
+    zoomPreset: spec.zoomPreset ?? null,
+    scrollToDate: spec.scrollToDate ?? null,
+    filterWorkModes: spec.filterWorkModes ?? null,
+    filterEpistemic: spec.filterEpistemic ?? null,
+    searchQuery: spec.searchQuery ?? '',
+    highlightEntityIds: spec.highlightEntityIds ?? null
+  });
+}
+
+function viewSpecFullSignature(spec: ViewSpecV2): string {
+  return JSON.stringify([viewSpecLayoutSignature(spec), spec.verticalLeafEntityId ?? null, spec.reason ?? null]);
+}
+
+function stripLeafForUndo(spec: ViewSpecV2): ViewSpecV2 {
+  if (spec.verticalLeafEntityId === undefined) return spec;
+  const { verticalLeafEntityId: _leaf, ...rest } = spec;
+  return Object.freeze(rest as ViewSpecV2);
+}
+
+function statusKeywordsForEntity(e: ProjectedEntity): string {
+  const parts = [e.portalStatus, e.displayStatus];
+  for (const raw of [e.portalStatus, e.displayStatus, ...Object.values(e.claims).map((c) => c?.status ?? '')]) {
+    const mapped = STATUS_ZH_LABELS[raw.trim().toLowerCase()];
+    if (mapped) parts.push(mapped);
+  }
+  if (e.epistemicState === 'drifted') parts.push('偏离 风险 异常');
+  if (e.epistemicState === 'blind') parts.push('阻断 阻塞 风险 异常');
+  return parts.join(' ');
+}
+
+function extractQueryTokens(rawQuery: string): Readonly<{ explicitIds: readonly string[]; tokens: readonly string[]; bigrams: readonly string[]; wantsPains: boolean }> {
+  const explicitIds = [...new Set((rawQuery.match(QUERY_EXPLICIT_ID_RE) ?? []).map((id) => id.toUpperCase()))];
+  const wantsPains = QUERY_PAIN_INTENT_RE.test(rawQuery);
+  const stripped = rawQuery.replace(QUERY_EXPLICIT_ID_RE, ' ').replace(QUERY_STOPWORD_RE, ' ');
+  const tokenSet = new Set<string>();
+  const bigramSet = new Set<string>();
+  for (const seg of stripped.split(/\s+/).map((s) => s.trim().toLowerCase()).filter((s) => s.length >= 2)) {
+    tokenSet.add(seg);
+    if (/[\u4e00-\u9fff]/.test(seg) && seg.length > 2) {
+      for (let i = 0; i <= seg.length - 2 && bigramSet.size < 24; i++) {
+        bigramSet.add(seg.slice(i, i + 2));
+      }
+    }
+  }
+  return Object.freeze({ explicitIds, tokens: [...tokenSet], bigrams: [...bigramSet], wantsPains });
+}
+
 function sortPains(pains: readonly ProjectedPainAlert[]): ProjectedPainAlert[] {
   return [...pains].sort((a, b) => (a.severity !== b.severity ? (a.severity === 'danger' ? -1 : 1) : a.painId.localeCompare(b.painId)));
 }
@@ -274,8 +353,14 @@ export function createWorkNerveV2Toolbox(deps: WorkNerveV2ToolboxDeps): WorkNerv
   const applyViewSpec = (patch: Record<string, unknown>): ViewSpecUpdateResult => {
     const built = buildNextViewSpec(currentViewSpec, patch);
     if (!built.ok) return Object.freeze({ ok: false, error: built.error, viewSpec: currentViewSpec, canUndo: undoStack.length > 0, undoDepth: undoStack.length });
-    undoStack.push(currentViewSpec);
-    if (undoStack.length > MAX_VIEW_SPEC_UNDO_DEPTH) undoStack.shift();
+    if (viewSpecFullSignature(built.next) === viewSpecFullSignature(currentViewSpec)) {
+      return Object.freeze({ ok: true, viewSpec: currentViewSpec, canUndo: undoStack.length > 0, undoDepth: undoStack.length });
+    }
+    const layoutChanged = viewSpecLayoutSignature(built.next) !== viewSpecLayoutSignature(currentViewSpec);
+    if (layoutChanged) {
+      undoStack.push(stripLeafForUndo(currentViewSpec));
+      if (undoStack.length > MAX_VIEW_SPEC_UNDO_DEPTH) undoStack.shift();
+    }
     currentViewSpec = built.next;
     notifyViewSpec('update');
     return Object.freeze({ ok: true, viewSpec: currentViewSpec, canUndo: undoStack.length > 0, undoDepth: undoStack.length });
@@ -301,14 +386,66 @@ export function createWorkNerveV2Toolbox(deps: WorkNerveV2ToolboxDeps): WorkNerv
     if (epistemicState && !EPISTEMIC_SET.has(epistemicState)) return Object.freeze({ ok: false, error: `Invalid epistemicState: ${epistemicState}` });
 
     const snapshot = deps.kernel.getSnapshot();
-    const matchedAll = snapshot.entities.filter(e =>
+    const spaceNameById = new Map(snapshot.spaces.map((s) => [s.spaceId, s.name]));
+    const personNameById = new Map(snapshot.people.map((p) => [p.personId, p.displayName]));
+    const painSummariesByEntity = new Map<string, string>();
+    for (const p of snapshot.pains) {
+      if (p.entityId) {
+        painSummariesByEntity.set(p.entityId, `${painSummariesByEntity.get(p.entityId) ?? ''} ${p.kind} ${p.summary}`);
+      }
+    }
+    const buildCorpus = (e: ProjectedEntity): string => {
+      const spaceName = spaceNameById.get(e.spaceId) ?? '';
+      const peopleText = e.participants.map((p) => personNameById.get(p.personId) ?? p.personId).join(' ');
+      const painText = painSummariesByEntity.get(e.id) ?? '';
+      return `${e.id} ${e.title} ${e.spaceId} ${spaceName} ${e.linkedIds.join(' ')} ${peopleText} ${statusKeywordsForEntity(e)} ${painText}`.toLowerCase();
+    };
+    const baseCandidates = snapshot.entities.filter(e =>
       (!entityId || e.id === entityId) &&
       (!spaceId || e.spaceId === spaceId) &&
       (!workMode || e.workMode === workMode) &&
       (!epistemicState || e.epistemicState === epistemicState) &&
-      (!onlyWithPains || e.painIds.length > 0) &&
-      (!searchQuery || `${e.id} ${e.title} ${e.spaceId} ${e.portalStatus} ${e.displayStatus}`.toLowerCase().includes(searchQuery))
+      (!onlyWithPains || e.painIds.length > 0)
     );
+    let matchedAll: ProjectedEntity[];
+    if (!searchQuery || entityId) {
+      matchedAll = baseCandidates;
+    } else {
+      const corpusById = new Map(baseCandidates.map((e) => [e.id, buildCorpus(e)]));
+      const exact = baseCandidates.filter((e) => (corpusById.get(e.id) ?? '').includes(searchQuery));
+      if (exact.length > 0) {
+        matchedAll = exact;
+      } else {
+        const { explicitIds, tokens, bigrams, wantsPains } = extractQueryTokens(searchQuery);
+        if (explicitIds.length > 0) {
+          const idMatches = baseCandidates.filter((e) => {
+            const upId = e.id.toUpperCase();
+            return explicitIds.includes(upId) || e.linkedIds.some((lid) => explicitIds.includes(lid.toUpperCase()));
+          });
+          if (idMatches.length > 0) {
+            matchedAll = idMatches;
+          } else {
+            matchedAll = [];
+          }
+        } else {
+          const scored = baseCandidates.map((e) => {
+            const corpus = corpusById.get(e.id) ?? '';
+            let score = 0;
+            for (const tok of tokens) if (corpus.includes(tok)) score += 4;
+            let bigramHits = 0;
+            for (const bg of bigrams) {
+              if (corpus.includes(bg)) { bigramHits++; score += 1; }
+            }
+            if (wantsPains && (e.painIds.length > 0 || e.epistemicState !== 'clean')) {
+              score += score > 0 ? 3 : 2;
+            }
+            const hasStrongHit = score >= 4 || bigramHits >= 2 || (wantsPains && (e.painIds.length > 0 || e.epistemicState !== 'clean'));
+            return { e, score: hasStrongHit ? score : 0 };
+          }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score);
+          matchedAll = scored.map((item) => item.e);
+        }
+      }
+    }
     const sliced = matchedAll.slice(0, limit);
     const matchedIds = new Set(sliced.map(e => e.id));
     const relations = snapshot.relations.filter(r => matchedIds.has(r.fromId) || matchedIds.has(r.toId)).slice(0, 100);

@@ -264,7 +264,12 @@ export function createSessionProprioceptionManager(deps: SessionProprioceptionDe
     if (!entity) return Object.freeze({ ok: false, binding: null, error: `Entity not found: ${entityId}` });
     const existing = bindings.get(sessionId);
     const ts = input.nowMs ?? clock();
-    const latchedBranch = normalizeOpt(input.branch) ?? existing?.latchedBranch;
+    const explicitBranch = normalizeOpt(input.branch);
+    const adoptedObservedBranch = !explicitBranch && existing?.branchDriftDetected && existing.observedBranch
+      && extractIssueKeysFromBranch(existing.observedBranch).includes(entity.id.toUpperCase())
+      ? existing.observedBranch
+      : undefined;
+    const latchedBranch = explicitBranch ?? adoptedObservedBranch ?? existing?.latchedBranch;
     const latchedRepo = normalizeOpt(input.repo) ?? existing?.latchedRepo;
     const stored = persistAndNotify({
       sessionId, entityId: entity.id, spaceId: entity.spaceId, bindingMode: 'manual',

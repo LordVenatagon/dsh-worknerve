@@ -8,7 +8,7 @@ import { formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
  * Layer 4 Track C: Lightweight Native DSH Session Integration (ADR-0008 v2).
  * Mounts ONLY non-exclusive list/section slots (`conversation.session.header.actions`
  * and `conversation.session.panel.section` — ZERO `kind: 'single'` slot grabs).
- * Never silently rebinds on branch drift; surfaces Decision A4 progress notes cleanly.
+ * Never silently rebinds on branch drift; filters out unpromoted ephemeral bindings.
  */
 
 export const PORTAL_NOT_YET_UPDATED_NOTE = '由代码/构建事实推进 · 门户尚未更新';
@@ -22,7 +22,7 @@ export type NativeSessionStoreObject = Readonly<{
   getState: () => NativeSessionPulseState;
   subscribe?: (listener: () => void) => () => void;
   onJumpToEntity?: (entityId: string) => void;
-  onConfirmRebind?: (sessionId: string, entityId: string) => void;
+  onConfirmRebind?: (sessionId: string, entityId: string, branch?: string) => void;
 }>;
 
 export type NativeSessionStoreAccessor = (() => NativeSessionPulseState) | NativeSessionStoreObject;
@@ -40,16 +40,11 @@ const PAIN_SUMMARY_REPS: readonly [RegExp, string][] = [
   [/\s*\(\s*ci\.deploy\.prod\s*:\s*([^)]+)\)/gi, '（正式环境发布：$1）'],
   [/\s*\[anchored=[^,\]]+,\s*fanout=(\d+)\]/gi, '（波及 $1 项关联）'],
   [/\s*\(\s*fail-closed\s+drifted\s*\)/gi, '（已保护性标记偏离）'],
-  [/\bci\.deploy\.sit\b/gi, '测试环境发布'],
-  [/\bci\.deploy\.uat\b/gi, '预发环境发布'],
-  [/\bci\.deploy\.prod\b/gi, '正式环境发布'],
-  [/\bvcs\.merge\b/gi, '代码合入'],
-  [/\bportal\.lifecycle\b/gi, '门户状态']
+  [/\bci\.deploy\.sit\b/gi, '测试环境发布'], [/\bci\.deploy\.uat\b/gi, '预发环境发布'],
+  [/\bci\.deploy\.prod\b/gi, '正式环境发布'], [/\bvcs\.merge\b/gi, '代码合入'], [/\bportal\.lifecycle\b/gi, '门户状态']
 ];
 
-function humanizePainSummary(raw: string): string {
-  return PAIN_SUMMARY_REPS.reduce((acc, [re, rep]) => acc.replace(re, rep), raw);
-}
+const humanizePainSummary = (raw: string): string => PAIN_SUMMARY_REPS.reduce((acc, [re, rep]) => acc.replace(re, rep), raw);
 
 function resolveSessionId(props: NativeSessionSlotProps): string | null {
   if (typeof props.sessionId === 'string' && props.sessionId.trim()) return props.sessionId.trim();
@@ -59,6 +54,16 @@ function resolveSessionId(props: NativeSessionSlotProps): string | null {
     if (typeof sid === 'string' && sid.trim()) return sid.trim();
   }
   return null;
+}
+
+function matchBranchEntityId(branch: string | undefined, entities: readonly ProjectedEntity[] | undefined): string | undefined {
+  if (!branch || !entities?.length) return undefined;
+  const sorted = [...entities].sort((a, b) => b.id.length - a.id.length);
+  for (const e of sorted) {
+    const esc = e.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|[^A-Za-z0-9])${esc}(?=$|[^A-Za-z0-9])`, 'i').test(branch)) return e.id;
+  }
+  return undefined;
 }
 
 function usePulseStoreState(accessor: NativeSessionStoreAccessor): NativeSessionPulseState {
@@ -74,7 +79,7 @@ function resolveBindingAndEntity(
   sessionId: string | null
 ): { binding: SessionBindingV2 | null; entity: ProjectedEntity | null; activePains: readonly ProjectedPainAlert[] } {
   if (!sessionId) return { binding: null, entity: null, activePains: [] };
-  const binding = state.sessions.find(s => s.sessionId === sessionId) ?? null;
+  const binding = state.sessions.find(s => s.sessionId === sessionId && !(s.ephemeralCapsule && !s.promotedToSidebar)) ?? null;
   if (!binding) return { binding: null, entity: null, activePains: [] };
   const entity = state.snapshot?.entities.find(e => e.id === binding.entityId) ?? null;
   const activePains = (state.snapshot?.pains ?? []).filter(
@@ -104,10 +109,7 @@ export function createNativeSessionHeaderAction(
     const dotColor = hasDanger ? '#ef4444' : activePains.length > 0 ? '#f59e0b' : '#10b981';
     const driftKey = `${binding.sessionId}:${binding.observedBranch ?? ''}`;
     const showDriftPrompt = Boolean(binding.branchDriftDetected) && driftDismissedKey !== driftKey;
-    const matchedBranchEntity = binding.observedBranch
-      ? state.snapshot?.entities.find(e => binding.observedBranch!.toLowerCase().includes(e.id.toLowerCase()))?.id
-      : undefined;
-    const rebindTarget = matchedBranchEntity ?? binding.observedBranch ?? binding.entityId;
+    const rebindTarget = matchBranchEntityId(binding.observedBranch, state.snapshot?.entities) ?? binding.observedBranch ?? binding.entityId;
 
     return (
       <div
@@ -119,10 +121,7 @@ export function createNativeSessionHeaderAction(
           color: 'var(--wn-text-primary, inherit)', fontSize: 12, lineHeight: '20px'
         }}
       >
-        <span
-          aria-label={hasDanger ? '存在高风险提醒' : activePains.length > 0 ? '存在提醒' : '状态正常'}
-          style={{ width: 7, height: 7, borderRadius: '50%', background: dotColor, flexShrink: 0 }}
-        />
+        <span aria-label={hasDanger ? '存在高风险提醒' : activePains.length > 0 ? '存在提醒' : '状态正常'} style={{ width: 7, height: 7, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
         <span style={{ fontWeight: 600, fontFamily: 'monospace' }}>{binding.entityId}</span>
         {activePains.length > 0 && <span style={{ color: dotColor, fontSize: 11 }}>{activePains.length} 项提醒</span>}
         {showDriftPrompt && (
@@ -135,7 +134,7 @@ export function createNativeSessionHeaderAction(
           >
             <span>分支已切换，是否改绑？</span>
             {typeof storeAccessor !== 'function' && storeAccessor.onConfirmRebind && (
-              <button type="button" data-testid="wn-branch-drift-rebind" onClick={() => storeAccessor.onConfirmRebind?.(binding.sessionId, rebindTarget)} style={{ border: 'none', background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, padding: 0 }}>改绑</button>
+              <button type="button" data-testid="wn-branch-drift-rebind" onClick={() => storeAccessor.onConfirmRebind?.(binding.sessionId, rebindTarget, binding.observedBranch)} style={{ border: 'none', background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, padding: 0 }}>改绑</button>
             )}
             <button type="button" aria-label="保持原绑定" onClick={() => setDriftDismissedKey(driftKey)} style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 11, padding: 0 }}>×</button>
           </span>
@@ -157,6 +156,7 @@ export function createNativeSessionPanelSection(
     if (!binding) return null;
 
     const planText = entity ? entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState) : '—';
+    const rebindTarget = matchBranchEntityId(binding.observedBranch, state.snapshot?.entities) ?? binding.observedBranch ?? binding.entityId;
 
     return (
       <section
@@ -186,8 +186,11 @@ export function createNativeSessionPanelSection(
         )}
 
         {binding.branchDriftDetected && (
-          <div style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--wn-pain-warning-bg, rgba(245, 158, 11, 0.16))', color: 'var(--wn-pain-warning, #f59e0b)', fontSize: 11.5 }}>
-            分支已切换（{binding.observedBranch ?? '新分支'}），当前仍锁存原事项，未自动改绑。
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '4px 8px', borderRadius: 6, background: 'var(--wn-pain-warning-bg, rgba(245, 158, 11, 0.16))', color: 'var(--wn-pain-warning, #f59e0b)', fontSize: 11.5 }}>
+            <span>分支已切换（{binding.observedBranch ?? '新分支'}），当前仍锁存原事项，未自动改绑。</span>
+            {typeof storeAccessor !== 'function' && storeAccessor.onConfirmRebind && (
+              <button type="button" data-testid="wn-panel-branch-drift-rebind" onClick={() => storeAccessor.onConfirmRebind?.(binding.sessionId, rebindTarget, binding.observedBranch)} style={{ border: 'none', background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11.5, fontWeight: 600, padding: 0, flexShrink: 0 }}>改绑</button>
+            )}
           </div>
         )}
 

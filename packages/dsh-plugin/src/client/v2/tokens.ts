@@ -241,13 +241,15 @@ export const WORKNERVE_V2_TOKENS_CSS = `
 .wn-vleaf-rel-btn { text-align: left; padding: 2px 0; border: 0; background: transparent; cursor: pointer; font: inherit; display: flex; flex-direction: column; gap: 1px; }
 .wn-vleaf-rel-btn:hover span:first-child { text-decoration: underline; }
 .wn-vleaf-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--wn-bg-page); }
+.wn-vleaf-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; background: var(--wn-bg-page); }
+.wn-vleaf-notice { padding: 4px 14px; font-size: 11px; color: var(--wn-text-secondary); background: var(--wn-bg-rail); border-bottom: 1px solid var(--wn-border-hairline); }
 .wn-vleaf [data-tone="pass"] { --wn-tone: var(--wn-accent); }
 .wn-vleaf [data-tone="active"] { --wn-tone: var(--wn-mode-incident); }
 .wn-vleaf [data-tone="blocked"] { --wn-tone: var(--wn-pain-warning); }
 .wn-vleaf [data-tone="fail"] { --wn-tone: var(--wn-pain-danger); }
 .wn-vleaf [data-tone="waiting"] { --wn-tone: var(--wn-text-muted); }
 .wn-vleaf [data-tone="note"] { --wn-tone: var(--wn-mode-debt); }
-.wn-vleaf-ruler { flex: none; position: relative; height: 54px; display: flex; overflow: hidden; border-bottom: 1px solid var(--wn-border-hairline); background: var(--wn-bg-page); font-variant-numeric: tabular-nums; }
+.wn-vleaf-ruler { position: sticky; top: 0; z-index: 6; height: 54px; display: flex; overflow: hidden; border-bottom: 1px solid var(--wn-border-hairline); background: var(--wn-bg-page); font-variant-numeric: tabular-nums; }
 .wn-vleaf-day { position: relative; flex: 1 0 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-right: 1px solid var(--wn-grid-line); font-size: 11.5px; color: var(--wn-text-secondary); }
 .wn-vleaf-day[data-kind="weekend"] { background: var(--wn-weekend-bg); }
 .wn-vleaf-day[data-kind="holiday"] { background: var(--wn-holiday-bg); color: var(--wn-holiday-fg); }
@@ -261,7 +263,7 @@ export const WORKNERVE_V2_TOKENS_CSS = `
 .wn-vleaf-diamond i { display: block; width: 9px; height: 9px; border-radius: 2px; border: 1.5px solid var(--wn-tone); background: var(--wn-bg-page); transform: rotate(45deg); box-shadow: 0 0 0 2px var(--wn-bg-page); transition: transform 180ms var(--wn-ease-spring), background 170ms ease, border-color 170ms ease, box-shadow 180ms ease; }
 .wn-vleaf-diamond:is([data-tone="fail"],[data-tone="pass"],[data-tone="blocked"]) i { background: var(--wn-tone); }
 .wn-vleaf-diamond[aria-current="step"] i { background: var(--wn-tone); transform: rotate(45deg) scale(1.15); box-shadow: 0 0 0 2px var(--wn-bg-page), 0 0 0 4.5px color-mix(in srgb, var(--wn-tone) 28%, transparent); }
-.wn-journal { position: relative; flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 44px 0 96px; font-variant-numeric: tabular-nums; background: var(--wn-bg-page); }
+.wn-journal { position: relative; min-width: 0; padding: 44px 0 96px; font-variant-numeric: tabular-nums; background: var(--wn-bg-page); }
 .wn-strands { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; position: relative; }
 .wn-strand { grid-area: 1 / 1; position: relative; align-self: start; color: var(--wn-text-muted); }
 .wn-strand:before { content: ''; position: absolute; width: 1px; top: 0; bottom: 18px; left: 54px; background: var(--wn-border-strong); pointer-events: none; }

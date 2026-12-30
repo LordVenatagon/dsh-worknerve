@@ -15,6 +15,12 @@ export const ENTERPRISE_CONFIG_SCHEMA_VERSION = 'worknerve.enterprise-config/v2'
 export const SUBSCRIPTIONS_SCHEMA_VERSION = 'worknerve.subscriptions/v2';
 export const PERSONAL_PROFILE_SCHEMA_VERSION = 'worknerve.personal-profile/v2';
 export const DEFAULT_ENTERPRISE_CONFIG_FILENAME = 'worknerve.enterprise.json';
+export const ENTERPRISE_CONFIG_CANDIDATE_FILENAMES = Object.freeze([
+  'worknerve.enterprise.json',
+  'worknerve.enterprise-config.json',
+  'enterprise-config.json',
+  '.worknerve/config.json'
+] as const);
 
 export type EnterpriseSubscriptionSourceKind = 'git' | 'http-json' | 'local-file' | 'deploy-token';
 
@@ -50,7 +56,7 @@ export type EnterpriseConfigValidationResult =
   | Readonly<{ ok: true; config: EnterpriseConfigV2; digest: string }>
   | Readonly<{ ok: false; errors: readonly string[]; secretViolations: readonly string[] }>;
 export type GitOpsSubscribeResult =
-  | Readonly<{ ok: true; subscription: EnterpriseSubscription; config: EnterpriseConfigV2; previous: EnterpriseSubscription | null }>
+  | Readonly<{ ok: true; subscription: EnterpriseSubscription; config: EnterpriseConfigV2; previous: EnterpriseSubscription | null; summary: string }>
   | Readonly<{ ok: false; authRequired?: boolean; reason: string; errors?: readonly string[]; secretViolations?: readonly string[] }>;
 export type GitOpsCheckUpdateResult = Readonly<{
   ok: boolean; authRequired?: boolean; hasUpdate: boolean;
@@ -318,11 +324,28 @@ export function createEnterpriseGitOpsManager(options: EnterpriseGitOpsManagerOp
     await options.onConfigChanged?.({ reason, active: state.active, previous: state.previous, config: activeConfig });
   };
 
+  const resolveConfigPathInDir = (dirPath: string, configSubpath?: string): string | null => {
+    if (configSubpath && configSubpath.trim()) {
+      const explicit = join(dirPath, configSubpath.trim());
+      return existsSync(explicit) ? explicit : null;
+    }
+    for (const candidate of ENTERPRISE_CONFIG_CANDIDATE_FILENAMES) {
+      const full = join(dirPath, candidate);
+      if (existsSync(full)) return full;
+    }
+    return null;
+  };
+
   const fetchLocal = (urlOrPath: string, configSubpath?: string, ref?: string): FetchOutcome => {
     const resolvedPath = resolve(urlOrPath);
     if (!existsSync(resolvedPath)) return Object.freeze({ ok: false, reason: `Local enterprise config path not found: ${resolvedPath}` });
-    const cfgPath = statSync(resolvedPath).isDirectory() ? join(resolvedPath, configSubpath ?? DEFAULT_ENTERPRISE_CONFIG_FILENAME) : resolvedPath;
-    if (!existsSync(cfgPath)) return Object.freeze({ ok: false, reason: `Config file not found inside directory: ${cfgPath}` });
+    const cfgPath = statSync(resolvedPath).isDirectory()
+      ? resolveConfigPathInDir(resolvedPath, configSubpath)
+      : resolvedPath;
+    if (!cfgPath || !existsSync(cfgPath)) {
+      const expected = configSubpath ?? ENTERPRISE_CONFIG_CANDIDATE_FILENAMES.join(' | ');
+      return Object.freeze({ ok: false, reason: `Config file not found inside directory (${expected}): ${resolvedPath}` });
+    }
     try {
       const text = readFileSync(cfgPath, 'utf8');
       return Object.freeze({ ok: true, rawConfig: JSON.parse(text), pinnedRef: ref ?? 'local', pinnedSha: sha256Hex(text), etag: null });
@@ -391,8 +414,11 @@ export function createEnterpriseGitOpsManager(options: EnterpriseGitOpsManagerOp
         if (!coRes.ok) return gitFail(coRes, 'git checkout sha failed');
       }
       const headRes = await execCommand({ command: 'git', args: ['rev-parse', 'HEAD'], cwd: stagingDir, timeoutMs: 5_000 });
-      const cfgPath = join(stagingDir, opts.configSubpath ?? DEFAULT_ENTERPRISE_CONFIG_FILENAME);
-      if (!existsSync(cfgPath)) return Object.freeze({ ok: false, reason: `Missing ${opts.configSubpath ?? DEFAULT_ENTERPRISE_CONFIG_FILENAME} in repository` });
+      const cfgPath = resolveConfigPathInDir(stagingDir, opts.configSubpath);
+      if (!cfgPath) {
+        const expected = opts.configSubpath ?? ENTERPRISE_CONFIG_CANDIDATE_FILENAMES.join(' | ');
+        return Object.freeze({ ok: false, reason: `Missing enterprise config (${expected}) in repository` });
+      }
       return Object.freeze({ ok: true, rawConfig: JSON.parse(readFileSync(cfgPath, 'utf8')), pinnedRef: targetRef, pinnedSha: headRes.ok && headRes.stdout.trim() ? headRes.stdout.trim() : remoteRes.sha, etag: null });
     } catch (err) {
       return Object.freeze({ ok: false, reason: `Git config load error: ${err instanceof Error ? err.message : String(err)}` });
@@ -430,7 +456,13 @@ export function createEnterpriseGitOpsManager(options: EnterpriseGitOpsManagerOp
     await commitSwap('subscribe', nextSub, prev, val.config, true, () => {
       if (input.sourceKind === 'deploy-token' && deployToken) runtimeDeployTokens.set(cleanUrl, deployToken);
     });
-    return Object.freeze({ ok: true, subscription: nextSub, config: val.config, previous: prev });
+    return Object.freeze({
+      ok: true,
+      subscription: nextSub,
+      config: val.config,
+      previous: prev,
+      summary: `Subscribed to ${val.config.name} (${val.config.version})`
+    });
   };
 
   const checkForUpdates = async (opts?: { deployToken?: string }): Promise<GitOpsCheckUpdateResult> => {
