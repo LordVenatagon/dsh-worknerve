@@ -14,7 +14,8 @@ export type HierarchyTreeRow = Readonly<{
   groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number;
   isUnscheduledGroup?: boolean; painCount?: number; isSelfParticipant?: boolean;
   attentionTier?: 'peak' | 'near' | 'periphery'; attentionWeight?: number; attentionReason?: string; popOut?: boolean;
-  urgencyLabel?: string; urgencyTone?: 'overdue' | 'today' | 'soon' | 'normal'; relationCount?: number; primaryPainText?: string;
+  urgencyLabel?: string; urgencyTone?: 'overdue' | 'today' | 'soon' | 'normal'; relationCount?: number;
+  primaryPainText?: string; primaryPainSeverity?: 'danger' | 'warning';
 }>;
 export type HierarchyTreeProps = Readonly<{
   rows: readonly HierarchyTreeRow[]; prefixY: Float64Array; totalHeight: number; scrollY: number;
@@ -24,6 +25,7 @@ export type HierarchyTreeProps = Readonly<{
   onHoverEntity: (entityId: string | null) => void; onEnterVerticalLeaf: (entityId: string) => void;
   onScrollYChange: (scrollY: number) => void; totalEntities?: number;
   activePainCountByEntity?: Readonly<Record<string, number>>; activeLayers?: readonly LayerId[];
+  peopleById?: Readonly<Record<string, string>>;
   hideEmptyMessage?: boolean; className?: string;
 }>;
 
@@ -65,7 +67,7 @@ export const HierarchyTree = React.memo(function HierarchyTree({
   rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding, topOffset = 56,
   selectedEntityId, hoveredEntityId, onToggleGroup, onSelectEntity,
   onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity,
-  activeLayers, hideEmptyMessage = false, className
+  activeLayers, peopleById, hideEmptyMessage = false, className
 }: HierarchyTreeProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const syncingRef = useRef(false);
@@ -164,12 +166,12 @@ export const HierarchyTree = React.memo(function HierarchyTree({
           if (row.kind === 'group') {
             const gid = row.groupId ?? row.id;
             return (
-              <div key={row.id} className="wn-tree-row" role="row" aria-level={1} aria-expanded={!row.collapsed} data-row-kind="group" data-group-id={gid} data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', display: 'flex', alignItems: 'center', padding: '0 14px', pointerEvents: 'none' }}>
+              <div key={row.id} className="wn-tree-row" role="row" aria-level={1} aria-expanded={!row.collapsed} data-row-kind="group" data-group-id={gid} data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', display: 'flex', alignItems: 'center', padding: '0 18px', pointerEvents: 'none' }}>
                 <button
                   type="button" role="gridcell" onClick={() => { setFocusedIndex(absIndex); onToggleGroup(gid); }}
-                  style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, height: 22, padding: '0 10px', borderRadius: 999, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-capsule-bg, rgba(255, 255, 255, 0.78))', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', color: 'var(--wn-text-secondary, #526072)' }}
+                  style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, padding: '0 8px', borderRadius: 5, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-bg-surface, #ffffff)', color: 'var(--wn-text-secondary, #526072)' }}
                 >
-                  <span aria-hidden="true" style={{ fontSize: 9.5, color: 'var(--wn-text-muted, #94a3b8)' }}>{row.collapsed ? '▸' : '▾'}</span>
+                  <span aria-hidden="true" style={{ fontSize: 9, color: 'var(--wn-text-muted, #94a3b8)' }}>{row.collapsed ? '▸' : '▾'}</span>
                   <span>{formatGroupPillLabel(row)}</span>
                 </button>
               </div>
@@ -184,78 +186,92 @@ export const HierarchyTree = React.memo(function HierarchyTree({
           const portalLabel = formatStatusLabel(entity.portalStatus);
           const tier = row.attentionTier ?? 'near', isPeak = tier === 'peak', isPeriphery = tier === 'periphery';
           const rowOpacity = isPeriphery && !row.popOut && !isHovered && !isSelected
-            ? Math.max(0.65, row.attentionWeight ?? 0.72)
+            ? Math.max(0.68, row.attentionWeight ?? 0.74)
             : (entity.staleSource && !isHovered && !isSelected && !row.popOut ? 0.78 : 1);
           const latestRev = entity.scheduleRevisions.length > 0 ? entity.scheduleRevisions[entity.scheduleRevisions.length - 1] : null;
           const revFrom = entity.originalPlanDate ?? latestRev?.fromDate ?? '未排期', revTo = entity.currentPlanDate ?? latestRev?.toDate ?? '未排期';
           const hasReschedule = Boolean(showDelivery && latestRev && revFrom !== revTo);
           const relCount = row.relationCount ?? 0;
           const painBadgeText = row.primaryPainText ? `${row.primaryPainText}${painCount > 1 ? ` +${painCount - 1}` : ''}` : `${painCount} 项异常`;
+          const isCriticalPain = row.primaryPainSeverity === 'danger' || entity.epistemicState === 'drifted';
+          const primaryParticipant = entity.participants.find((p) => p.role === 'owner' || p.role === 'assignee') ?? entity.participants[0];
+          const ownerLabel = primaryParticipant ? (peopleById?.[primaryParticipant.personId] ?? primaryParticipant.personId) : null;
+          const showOwnerCue = Boolean(showPersonal && ownerLabel && (!row.isSelfParticipant || Boolean(peopleById?.[primaryParticipant!.personId])));
+          const hasTrailingMeta = Boolean((showDelivery && row.urgencyLabel) || (showPain && painCount > 0) || hasReschedule || (showCode && entity.advancedByCodeOrCi) || relCount > 0);
+          const compactRow = row.height <= 64;
 
           return (
             <div key={row.id} className="wn-tree-row" role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id} data-attention-tier={tier} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}>
-              <div role="gridcell" style={{ height: 36, boxSizing: 'border-box', padding: '8px 18px 0', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden', pointerEvents: 'none', opacity: rowOpacity, transition: 'opacity 150ms ease' }}>
-                <button
-                  type="button" data-testid="wn-row-title" title={entity.title}
-                  onMouseEnter={() => onHoverEntity(entity.id)} onMouseLeave={() => onHoverEntity(null)}
-                  onPointerDown={(e) => { pointerDownRef.current = { x: e.clientX, y: e.clientY }; }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const down = pointerDownRef.current; pointerDownRef.current = null;
-                    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
-                    if ((e.currentTarget.ownerDocument?.defaultView ?? window).getSelection?.()?.toString().trim()) return;
-                    setFocusedIndex(absIndex); onEnterVerticalLeaf(entity.id);
-                  }}
-                  style={{
-                    pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(44vw, 420px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: isPeak ? 15.5 : isPeriphery ? 13.5 : 14.5,
-                    fontWeight: isPeak ? 660 : isPeriphery ? 550 : 600, lineHeight: '22px', textAlign: 'left',
-                    color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)', cursor: 'pointer', userSelect: 'text'
-                  }}
-                >
-                  {entity.title}
-                </button>
-                <span style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-                  <CopyChip value={entity.id} label={entity.id} title={`复制编号 ${entity.id}`} />
+              <div role="gridcell" style={{ height: compactRow ? 30 : 36, boxSizing: 'border-box', padding: compactRow ? '5px 18px 0' : '10px 18px 0', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden', pointerEvents: 'none', opacity: rowOpacity, transition: 'opacity 150ms ease' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, marginRight: 8, pointerEvents: 'none' }}>
+                  <button
+                    type="button" data-testid="wn-row-title" title={entity.title}
+                    onMouseEnter={() => onHoverEntity(entity.id)} onMouseLeave={() => onHoverEntity(null)}
+                    onPointerDown={(e) => { pointerDownRef.current = { x: e.clientX, y: e.clientY }; }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const down = pointerDownRef.current; pointerDownRef.current = null;
+                      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+                      if ((e.currentTarget.ownerDocument?.defaultView ?? window).getSelection?.()?.toString().trim()) return;
+                      setFocusedIndex(absIndex); onEnterVerticalLeaf(entity.id);
+                    }}
+                    style={{
+                      pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(42vw, 400px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: isPeak ? 14.5 : 14,
+                      fontWeight: 650, lineHeight: '21px', textAlign: 'left',
+                      color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #0f172a)', cursor: 'pointer', userSelect: 'text'
+                    }}
+                  >
+                    {entity.title}
+                  </button>
+                  <span style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                    <CopyChip value={entity.id} label={entity.id} title={`复制编号 ${entity.id}`} />
+                  </span>
+                  {entity.workMode !== 'requirement' ? <WorkModeGlyph mode={entity.workMode} size={13} /> : null}
                 </span>
-                <WorkModeGlyph mode={entity.workMode} size={13} />
                 {showPersonal && row.isSelfParticipant ? (
-                  <span data-testid={`wn-self-tag-${entity.id}`} title="我参与的事项" style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 650, padding: '1px 6px', lineHeight: '16px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>我</span>
+                  <span data-testid={`wn-self-tag-${entity.id}`} title={ownerLabel ? `我参与的事项 · ${ownerLabel}` : '我参与的事项'} style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 650, padding: '1px 5px', lineHeight: '16px', borderRadius: 4, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>我</span>
+                ) : null}
+                {showOwnerCue && ownerLabel ? (
+                  <span data-testid={`wn-owner-cue-${entity.id}`} title={`协作人：${ownerLabel}`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 500, padding: '1px 5px', lineHeight: '16px', borderRadius: 4, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', background: 'var(--wn-bg-subtle, #edf1f5)' }}>{ownerLabel}</span>
                 ) : null}
                 {statusLabel ? (
-                  <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ flexShrink: 0, fontSize: 12, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 96 }}>
+                  <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ flexShrink: 0, fontSize: 12, fontWeight: 550, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 96 }}>
                     {statusLabel}
                   </span>
+                ) : null}
+                {statusLabel && hasTrailingMeta ? (
+                  <span aria-hidden="true" style={{ flexShrink: 0, width: 1, height: 11, background: 'var(--wn-text-muted, #94a3b8)', opacity: 0.38 }} />
                 ) : null}
                 {showDelivery && row.urgencyLabel ? (
                   <span
                     data-testid={`wn-urgency-badge-${entity.id}`} data-urgency={row.urgencyTone ?? 'normal'}
                     style={row.urgencyTone === 'overdue'
-                      ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-danger, #c0392b)', background: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid color-mix(in srgb, var(--wn-pain-danger, #c0392b) 28%, transparent)' }
+                      ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 6px', lineHeight: '16px', borderRadius: 5, whiteSpace: 'nowrap', color: 'var(--wn-pain-danger, #c0392b)', background: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid color-mix(in srgb, var(--wn-pain-danger, #c0392b) 24%, transparent)' }
                       : row.urgencyTone === 'today' || row.urgencyTone === 'soon'
-                        ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', border: '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 28%, transparent)' }
-                        : { flexShrink: 0, fontSize: 11.5, fontWeight: 450, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)' }}
+                        ? { flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 6px', lineHeight: '16px', borderRadius: 5, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', border: '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 24%, transparent)' }
+                        : { flexShrink: 0, fontSize: 11.5, fontWeight: 450, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', fontVariantNumeric: 'tabular-nums' }}
                   >
                     {row.urgencyLabel}
                   </span>
                 ) : null}
                 {showPain && painCount > 0 ? (
-                  <span data-testid={`wn-pain-badge-${entity.id}`} title={`${painCount} 项风险提醒${row.primaryPainText ? `：${row.primaryPainText}` : ''}`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
+                  <span data-testid={`wn-pain-badge-${entity.id}`} title={`${painCount} 项风险提醒${row.primaryPainText ? `：${row.primaryPainText}` : ''}`} style={{ flexShrink: 0, fontSize: 11.5, fontWeight: 600, lineHeight: '16px', whiteSpace: 'nowrap', color: isCriticalPain ? 'var(--wn-pain-danger, #c0392b)' : 'var(--wn-pain-warning, #a14807)' }}>
                     ⚠ {painBadgeText}
                   </span>
                 ) : null}
                 {hasReschedule ? (
-                  <span data-testid={`wn-reschedule-chip-${entity.id}`} title={`排期调整（共 ${entity.scheduleRevisions.length} 次）：${revFrom} → ${revTo}`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 550, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)' }}>
+                  <span data-testid={`wn-reschedule-chip-${entity.id}`} title={`排期调整（共 ${entity.scheduleRevisions.length} 次）：${revFrom} → ${revTo}`} style={{ flexShrink: 0, fontSize: 11.5, fontWeight: 450, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', fontVariantNumeric: 'tabular-nums' }}>
                     ⇄ {shortDate(revFrom)} → {shortDate(revTo)}
                   </span>
                 ) : null}
                 {showCode && entity.advancedByCodeOrCi ? (
-                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
+                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '1px 6px', lineHeight: '16px', borderRadius: 5, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
                     进展已推进
                   </span>
                 ) : null}
                 {relCount > 0 ? (
-                  <span data-testid={`wn-rel-count-${entity.id}`} title={`存在 ${relCount} 条关联关系`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 500, padding: '0 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', background: 'var(--wn-bg-subtle, #edf1f5)' }}>
+                  <span data-testid={`wn-rel-count-${entity.id}`} title={`存在 ${relCount} 条关联关系`} style={{ flexShrink: 0, fontSize: 11.5, fontWeight: 450, whiteSpace: 'nowrap', color: 'var(--wn-text-secondary, #526072)', fontVariantNumeric: 'tabular-nums' }}>
                     关联 {relCount}
                   </span>
                 ) : null}

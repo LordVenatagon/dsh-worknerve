@@ -8,21 +8,15 @@ import { HierarchyTree } from './HierarchyTree.tsx';
 import { VerticalLeafTimeline } from './VerticalLeafTimeline.tsx';
 import { UnifiedLoginModal, type ConnectedSourceInventoryItem, type PlatformHint, type UnifiedGitOpsAction, type UnifiedGitOpsResult, type UnifiedLoginPrefill, type UnifiedLoginResult, type UnifiedLoginSubmitPayload, type UnifiedOssProbeResult, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult } from './UnifiedLoginModal.tsx';
 import { BottomCapsule } from './BottomCapsule.tsx';
-import { ColdStartDiscoveryCard, MapWayfindingBar, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
+import { ColdStartDiscoveryCard, MapWayfindingBar, STAGE_LEGEND_ITEMS, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
 
 /** Layer 4 Track B: Zen Single-Bar Top Chrome + Full-Width Layered Hybrid Stage + Omni-Island Shell. */
 
 const RESTING_BOTTOM_SAFE_PADDING = 72;
-const ZOOM_PX: Readonly<Record<ViewZoomPreset, number>> = Object.freeze({ day: 48, week: 18, month: 7.5, quarter: 3.6 });
+const ZOOM_PX: Readonly<Record<ViewZoomPreset, number>> = Object.freeze({ day: 64, week: 22, month: 8.5, quarter: 4 });
 const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[] = Object.freeze([{ preset: 'day', label: '日' }, { preset: 'week', label: '周' }, { preset: 'month', label: '月' }, { preset: 'quarter', label: '季' }]);
 const GROUP_OPTIONS: readonly CustomSelectOption<ViewGroupBy>[] = Object.freeze([{ value: 'flat', label: '自由地图（默认）' }, { value: 'risk', label: '按风险归类' }, { value: 'release-train', label: '按交付批次' }, { value: 'space', label: '按业务空间' }, { value: 'owner', label: '按协作人' }]);
 const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({ delivery: '交付', code: '代码', ci: '构建', calendar: '日历', pain: '风险预警', personal: '个人' });
-const LEGEND_ITEMS = Object.freeze([
-  { label: '已完成', bg: 'var(--wn-bar-past-bg, #e3e9ef)', border: 'var(--wn-bar-past-border, #cfd8e3)' },
-  { label: '当前阶段', bg: 'var(--wn-bar-active-bg, #0c7a6b)', border: 'var(--wn-bar-active-bg, #0c7a6b)' },
-  { label: '事实推进', bg: 'var(--wn-bar-next-bg, #e7f5f2)', border: 'var(--wn-bar-next-border, #a7d9cf)' },
-  { label: '后续', bg: 'var(--wn-bar-future-bg, #ffffff)', border: 'var(--wn-bar-future-border, #cbd5e1)' }
-]);
 
 export type WorkNerveV2AppProps = Readonly<{ store?: WorkNerveV2Store; dshCtx?: any; basePath?: string; themeId?: string | null; initialSnapshot?: ProjectedWorkspaceSnapshot; initialViewSpec?: ViewSpecV2; fetchImpl?: typeof fetch; enableSse?: boolean }>;
 
@@ -59,7 +53,7 @@ function inferExpiredPrefill(src: SourceWatermark | undefined): UnifiedLoginPref
   const bare = stripSourcePrefix(src.sourceId);
   return { platform, ...(bare.includes('.') ? { url: bare.includes('://') ? bare : `https://${bare}` } : {}) };
 }
-const layerToggleStyle = (active: boolean): React.CSSProperties => ({ height: 24, padding: '0 9px', borderRadius: 999, fontSize: 12, fontWeight: active ? 600 : 500, cursor: 'pointer', whiteSpace: 'nowrap', border: active ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid var(--wn-border-hairline, #eaf0f5)', background: active ? 'var(--wn-accent-soft, #e7f5f2)' : 'transparent', color: active ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-secondary, #526072)' });
+const layerToggleStyle = (active: boolean): React.CSSProperties => ({ height: 24, padding: '0 9px', borderRadius: 6, fontSize: 12, fontWeight: active ? 600 : 500, cursor: 'pointer', whiteSpace: 'nowrap', border: active ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid var(--wn-border-hairline, #eaf0f5)', background: active ? 'var(--wn-accent-soft, #e7f5f2)' : 'transparent', color: active ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-secondary, #526072)' });
 const primaryBtnStyle: React.CSSProperties = { height: 28, padding: '0 12px', borderRadius: 8, border: 'none', fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', background: 'var(--wn-accent-active, #0b7a6b)', color: 'var(--wn-accent-on, #ffffff)' };
 
 export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
@@ -85,7 +79,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const [exitingLeaf, setExitingLeaf] = useState<ProjectedEntity | null>(null), [returningToStage, setReturningToStage] = useState(false);
   const [loginPrefill, setLoginPrefill] = useState<UnifiedLoginPrefill | null>(null);
   const [camera, setCamera] = useState<TimelineCamera>(() => ({ centerDateMs: props.initialSnapshot?.evalTimeMs ?? Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'day'], scrollY: 0, viewportWidth: 1200, viewportHeight: 620, bottomSafePadding: RESTING_BOTTOM_SAFE_PADDING }));
-  const capsuleClearancePx = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 116 : capsuleFocused ? 98 : 64;
+  const capsuleClearancePx = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 116 : capsuleFocused ? 98 : 62;
   const dockStacked = !state.viewSpec.verticalLeafEntityId && !exitingLeaf && (state.snapshot?.entities.length ?? 0) > 0 && camera.viewportWidth <= 1140;
   const baseBottomSafePadding = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 118 : capsuleFocused ? 102 : RESTING_BOTTOM_SAFE_PADDING;
   const effectiveBottomSafePadding = dockStacked ? Math.max(baseBottomSafePadding, capsuleClearancePx + 46) : baseBottomSafePadding;
@@ -163,6 +157,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const layout = useMemo(() => (state.snapshot ? buildTimelineLayout(state.snapshot, effectiveViewSpec, state.collapsedGroups) : null), [state.snapshot, effectiveViewSpec, state.collapsedGroups]);
   const activePainCountByEntity = useMemo(() => { const c: Record<string, number> = {}; for (const p of state.snapshot?.pains ?? []) if (!p.presentationMuted && p.entityId) c[p.entityId] = (c[p.entityId] ?? 0) + 1; return c; }, [state.snapshot]);
   const activePainTotal = useMemo(() => (state.snapshot?.pains ?? []).filter(p => !p.presentationMuted).length, [state.snapshot]);
+  const peopleById = useMemo<Readonly<Record<string, string>>>(() => Object.fromEntries((state.snapshot?.people ?? []).map(p => [p.personId, p.displayName])), [state.snapshot]);
   const evalTimeMs = state.snapshot?.evalTimeMs ?? Date.now();
   const realSources = useMemo(() => (state.snapshot?.sources ?? []).filter(s => !(s.sourceId === 'l0-local-git' && (s.entityCount ?? 0) === 0)), [state.snapshot]);
   const driftedSources = useMemo(() => realSources.filter(s => s.health === 'schema-drift'), [realSources]);
@@ -322,7 +317,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     let minMs = Infinity, maxMs = -Infinity, pts = 0;
     for (const r of l?.rows ?? []) if (r.kind === 'entity' && r.entity && r.entity.scheduleState !== 'tbd') for (const d of [r.entity.startDate, r.entity.currentPlanDate, r.entity.originalPlanDate]) { const ms = parseCivilDateMs(d); if (ms !== null) { if (ms < minMs) minMs = ms; if (ms > maxMs) maxMs = ms; pts++; } }
     if (pts < 2) { minMs = Math.min(minMs, evalMs); maxMs = Math.max(maxMs, evalMs); }
-    const spanDays = Math.max(0, (maxMs - minMs) / MS_PER_DAY), targetPxPerDay = Math.max(3.6, Math.min(48, Math.max(120, c.viewportWidth - 180) / Math.max(5, spanDays + 4)));
+    const spanDays = Math.max(0, (maxMs - minMs) / MS_PER_DAY), targetPxPerDay = Math.max(3.6, Math.min(64, Math.max(120, c.viewportWidth - 180) / Math.max(5, spanDays + 4)));
     animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: (minMs + maxMs) / 2, pxPerDay: targetPxPerDay }, 280); syncZoomLod(targetPxPerDay);
   }, [animator, applyCamera, store, syncZoomLod]);
   const handleApplyViewSpec = useCallback((patch: Partial<ViewSpecV2>) => { if (patch.searchQuery === '') setLiveSearch(null); void store.updateViewSpec(patch); }, [store]);
@@ -352,7 +347,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const connDotColor = realSources.length === 0 ? 'var(--wn-text-muted, #94a3b8)' : (expiredSources.length > 0 || driftedSources.length > 0) ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)';
 
   return (
-    <div ref={containerRef} className="wn-v2-root" data-wn-theme={themeMode} data-testid="wn-v2-app" tabIndex={-1}>
+    <div ref={containerRef} className="wn-v2-root" data-wn-theme={themeMode} data-leaf-view={activeLeaf ? 'true' : undefined} data-testid="wn-v2-app" tabIndex={-1}>
       <header data-testid="wn-topbar" className="wn-head" style={{ minWidth: 0, overflow: 'hidden' }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
           <span className="wn-logo" aria-hidden="true">
@@ -362,11 +357,14 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           {activeLeaf ? (
             <span data-testid="wn-leaf-breadcrumb" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)' }}>
               <span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)' }}>/</span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeLeaf.title}</span>
+              <button type="button" className="wn-head-back" data-testid="wn-topbar-back-overview" onClick={handleExitVerticalLeaf}>业务地图</button>
+              <span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)' }}>/</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--wn-text-primary, #111827)', fontWeight: 600 }}>{activeLeaf.title}</span>
             </span>
           ) : (
             <>
               <span data-testid="wn-map-breadcrumb" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)', whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)', fontWeight: 400 }}>/</span><span>业务地图</span></span>
+              <span className="wn-head-sep" aria-hidden="true" />
               <span style={{ fontSize: 12, color: 'var(--wn-text-muted, #94a3b8)', whiteSpace: 'nowrap' }}>{layout ? `共 ${layout.visibleEntities} 项` : '加载中…'}</span>
               {(activePainTotal > 0 || isAbnormalFiltered) && (
                 <button type="button" data-testid="wn-header-pain-toggle" onClick={() => void store.updateViewSpec(isAbnormalFiltered ? { filterEpistemic: [], reason: '恢复全部状态' } : { filterEpistemic: ['drifted', 'blind'], reason: '查看异常' })} style={{ border: 'none', borderRadius: 999, padding: '2px 8px', fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', background: isAbnormalFiltered ? 'var(--wn-pain-warning-bg, #fef3e2)' : 'transparent', color: 'var(--wn-pain-warning, #a14807)' }}>⚠ {activePainTotal} 异常</button>
@@ -409,12 +407,12 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>图层</span>
-              <div role="group" aria-label="图层开关" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <div role="group" aria-label="图层开关" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                 {LAYER_IDS.map(layer => <button key={layer} type="button" data-testid={`wn-layer-${layer}`} style={layerToggleStyle(state.viewSpec.activeLayers.includes(layer))} onClick={() => handleToggleLayer(layer)}>{LAYER_LABELS[layer]}</button>)}
               </div>
             </div>
             <div aria-label="阶段图例" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 10, borderTop: '1px solid var(--wn-border-hairline, #eaf0f5)', color: 'var(--wn-text-secondary, #526072)', fontSize: 11 }}>
-              {LEGEND_ITEMS.map(item => <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 11, height: 7, borderRadius: 3, background: item.bg, border: `1px solid ${item.border}` }} /><span>{item.label}</span></span>)}
+              {STAGE_LEGEND_ITEMS.map(item => <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 11, height: 7, borderRadius: 3, background: item.bg, border: `1px solid ${item.border}` }} /><span>{item.label}</span></span>)}
             </div>
           </div>
         </OwnerDocumentPortal>
@@ -434,7 +432,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             bottomSafePadding={effectiveBottomSafePadding} spatialBackDepth={state.spatialBackStack.length} escapeDisabled={state.loginModalOpen || viewMenuOpen} />
         </div>
       ) : (
-        <div ref={stageRef} className={returningToStage ? 'wn-stage wn-stage-return' : 'wn-stage'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #f8fafb)', ['--wn-dock-bottom' as string]: `${capsuleClearancePx}px` }}>
+        <div ref={stageRef} className={returningToStage ? 'wn-stage wn-stage-return' : 'wn-stage'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #ffffff)', ['--wn-dock-bottom' as string]: `${capsuleClearancePx}px` }}>
           <canvas ref={canvasRef} data-testid="wn-timeline-canvas"
             onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerCancel}
             onPointerLeave={() => { if (!hoverCardPinned) scheduleHoverClear(); }} onDoubleClick={handleCanvasDoubleClick}
@@ -442,7 +440,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           {layout ? (
             <HierarchyTree rows={layout.rows} prefixY={layout.prefixY} totalHeight={layout.totalHeight} scrollY={camera.scrollY}
               viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)} bottomSafePadding={effectiveBottomSafePadding}
-              topOffset={TIMELINE_HEADER_HEIGHT} totalEntities={state.snapshot?.entities.length ?? 0} activeLayers={effectiveViewSpec.activeLayers}
+              topOffset={TIMELINE_HEADER_HEIGHT} totalEntities={state.snapshot?.entities.length ?? 0} activeLayers={effectiveViewSpec.activeLayers} peopleById={peopleById}
               hideEmptyMessage={Boolean(state.snapshot && state.snapshot.entities.length === 0) || Boolean(layout.unscheduledEntities.length > 0)}
               selectedEntityId={state.selectedEntityId} hoveredEntityId={state.hoveredEntityId}
               activePainCountByEntity={activePainCountByEntity} onToggleGroup={store.toggleGroup} onSelectEntity={store.selectEntity}

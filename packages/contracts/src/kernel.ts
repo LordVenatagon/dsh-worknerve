@@ -83,8 +83,11 @@ export type LayerId = (typeof LAYER_IDS)[number];
 
 export const DEFAULT_ACTIVE_LAYERS: readonly LayerId[] = Object.freeze([
   'delivery',
+  'code',
+  'ci',
   'calendar',
-  'pain'
+  'pain',
+  'personal'
 ]);
 
 export const WORK_MODES = Object.freeze([

@@ -275,8 +275,9 @@ export function CopyChip({ value, label, title, testId, className }: CopyChipPro
       title={title ?? `复制 ${value}`} aria-label={copied ? '已复制' : `复制 ${label ?? value}`}
       onClick={handleCopy} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       style={{
-        display: 'inline-flex', alignItems: 'center', padding: '1px 5px', borderRadius: 5, fontSize: 11,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursor: 'pointer', lineHeight: '16px',
+        display: 'inline-flex', alignItems: 'center', padding: '1px 5px', borderRadius: 5, fontSize: 11.5,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontVariantNumeric: 'tabular-nums',
+        cursor: 'pointer', lineHeight: '16px',
         border: copied ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid transparent',
         whiteSpace: 'nowrap', userSelect: 'text',
         background: copied ? 'var(--wn-accent-soft, #e7f5f2)' : hovered ? 'var(--wn-bg-subtle, #edf1f5)' : 'transparent',
@@ -312,20 +313,20 @@ export type EpistemicPillProps = Readonly<{ state: EpistemicState; staleSource?:
 export function EpistemicPill({ state, staleSource = false, className }: EpistemicPillProps): React.JSX.Element {
   const spec =
     state === 'blind'
-      ? { text: '盲区', color: 'var(--wn-pain-danger, #c0392b)', bg: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid var(--wn-pain-danger, #c0392b)' }
+      ? { text: '盲区', color: 'var(--wn-pain-danger, #c0392b)', bg: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid color-mix(in srgb, var(--wn-pain-danger, #c0392b) 26%, transparent)' }
       : state === 'drifted'
-        ? { text: '偏离', color: 'var(--wn-pain-warning, #a14807)', bg: 'var(--wn-pain-warning-bg, #fef3e2)', border: staleSource ? '1.5px dotted var(--wn-pain-warning, #a14807)' : '1px solid var(--wn-pain-warning, #a14807)' }
+        ? { text: '偏离', color: 'var(--wn-pain-warning, #a14807)', bg: 'var(--wn-pain-warning-bg, #fef3e2)', border: staleSource ? '1px dotted color-mix(in srgb, var(--wn-pain-warning, #a14807) 44%, transparent)' : '1px solid color-mix(in srgb, var(--wn-pain-warning, #a14807) 26%, transparent)' }
         : staleSource
-          ? { text: '陈旧', color: 'var(--wn-text-secondary, #526072)', bg: 'var(--wn-bg-subtle, #edf1f5)', border: '1.5px dotted var(--wn-border-strong, #dde4ec)' }
+          ? { text: '陈旧', color: 'var(--wn-text-secondary, #526072)', bg: 'var(--wn-bg-subtle, #edf1f5)', border: '1px dotted var(--wn-border-strong, #dde4ec)' }
           : state === 'unknown'
             ? { text: '未知', color: 'var(--wn-text-secondary, #526072)', bg: 'var(--wn-bg-subtle, #edf1f5)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }
-            : { text: '正常', color: 'var(--wn-accent, #0b7a6b)', bg: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' };
+            : { text: '正常', color: 'var(--wn-accent, #0b7a6b)', bg: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid color-mix(in srgb, var(--wn-accent, #0b7a6b) 24%, transparent)' };
   return (
     <span
       className={className} data-epistemic={state} data-stale={staleSource ? 'true' : 'false'}
       title={staleSource ? `${spec.text}（关联数据源已过期/陈旧）` : `认知状态：${spec.text}`}
       style={{
-        display: 'inline-flex', alignItems: 'center', padding: '1px 7px', borderRadius: 999,
+        display: 'inline-flex', alignItems: 'center', padding: '1px 6px', borderRadius: 5,
         fontSize: 11, fontWeight: 600, lineHeight: '16px', whiteSpace: 'nowrap',
         color: spec.color, background: spec.bg, border: spec.border
       }}

@@ -155,17 +155,17 @@ export function ColdStartDiscoveryCard({
 
   return (
     <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${topOffset}px 16px ${bottomSafePadding}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
-      <div className="wn-pop-in" style={{ pointerEvents: 'auto', width: '100%', maxWidth: 468, boxSizing: 'border-box', padding: '20px 22px', borderRadius: 16, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="wn-pop-in" style={{ pointerEvents: 'auto', width: '100%', maxWidth: 496, boxSizing: 'border-box', padding: '20px 22px', borderRadius: 16, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 660, color: 'var(--wn-text-primary, #111827)' }}>
             {isScanning ? <span className="wn-scan-dot" aria-hidden="true" /> : null}
             <span>{isScanning ? '正在自动扫描当前工作环境…' : '已完成初始环境扫描'}</span>
           </div>
-          <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--wn-text-secondary, #526072)' }}>
+          <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--wn-text-secondary, #526072)', textWrap: 'balance' }}>
             已自动检查本机工作区、已登录工具与工作日历；可按需补充业务平台或导入团队配置
           </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '10px 12px', borderRadius: 10, background: 'var(--wn-bg-canvas, #f8fafb)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '10px 12px', borderRadius: 10, background: 'var(--wn-bg-rail, #f4f6f9)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
           <div style={checkRow}>
             <span aria-hidden="true" style={markStyle(true)}>✓</span>
             <span style={{ flex: 1, minWidth: 0 }}>
@@ -231,6 +231,13 @@ const painChipStyle: React.CSSProperties = {
   background: 'var(--wn-pain-warning-bg, #fef3e2)', color: 'var(--wn-pain-warning, #a14807)'
 };
 
+export const STAGE_LEGEND_ITEMS = Object.freeze([
+  { label: '已完成', bg: 'var(--wn-bar-past-bg, #e3e9ef)', border: 'var(--wn-bar-past-border, #cfd8e3)' },
+  { label: '当前阶段', bg: 'var(--wn-bar-active-bg, #0c7a6b)', border: 'var(--wn-bar-active-bg, #0c7a6b)' },
+  { label: '事实推进', bg: 'var(--wn-bar-next-bg, #e7f5f2)', border: 'var(--wn-bar-next-border, #a7d9cf)' },
+  { label: '后续', bg: 'var(--wn-bar-future-bg, #ffffff)', border: 'var(--wn-bar-future-border, #cbd5e1)' }
+]);
+
 export function MapWayfindingBar({
   pxPerDay, unscheduledEntities, activePainCountByEntity, onZoomIn, onZoomOut, onJumpToday, onFitAll, onOpenEntity
 }: MapWayfindingBarProps): React.JSX.Element {
@@ -238,7 +245,7 @@ export function MapWayfindingBar({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const count = unscheduledEntities.length;
-  const zoomLabel = `${(pxPerDay / 48).toFixed(2).replace(/\.00$/, '.0')}×`;
+  const zoomLabel = `${(pxPerDay / 64).toFixed(2).replace(/\.00$/, '.0')}×`;
 
   useEffect(() => { if (count === 0 && open) setOpen(false); }, [count, open]);
   useEffect(() => {
@@ -251,45 +258,56 @@ export function MapWayfindingBar({
   }, [open]);
 
   return (
-    <div ref={wrapRef} className="wn-map-dock-wrap" data-testid="wn-map-dock-wrap">
-      <div className="wn-map-dock" role="toolbar" aria-label="地图导航控制" data-testid="wn-map-wayfinding">
-        <button type="button" aria-label="缩小时间尺度" title="缩小时间尺度" data-testid="wn-map-zoom-out" onClick={onZoomOut}>−</button>
-        <span className="wn-map-zoom-val" data-testid="wn-map-zoom-readout">{zoomLabel}</span>
-        <button type="button" aria-label="放大时间尺度" title="放大时间尺度" data-testid="wn-map-zoom-in" onClick={onZoomIn}>+</button>
-        <span className="wn-map-dock-sep" aria-hidden="true" />
-        <button type="button" data-testid="wn-map-today" onClick={onJumpToday}>今天</button>
-        <button type="button" data-testid="wn-map-fit-all" onClick={onFitAll}>全景</button>
-      </div>
-      {count > 0 && (
-        <div className="wn-map-dock" style={{ padding: '0 3px' }}>
-          <button ref={triggerRef} type="button" data-testid="wn-unscheduled-dock" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-            <span>未排期 · {count} {open ? '▴' : '▾'}</span>
-          </button>
-        </div>
-      )}
-      {open && count > 0 && (
-        <div className="wn-unsched-popover wn-pop-in" role="dialog" aria-label="未排期事项" data-testid="wn-unscheduled-popover">
-          <div style={{ padding: '4px 9px 5px', fontSize: 11, fontWeight: 600, color: 'var(--wn-text-muted, #94a3b8)', borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
-            未排期事项 · {count} 项
-          </div>
-          {unscheduledEntities.map((entity) => {
-            const pains = activePainCountByEntity?.[entity.id] ?? 0;
-            const showPain = pains > 0 || entity.epistemicState === 'drifted';
-            return (
-              <button key={entity.id} type="button" className="wn-unsched-row" data-testid={`wn-unsched-item-${entity.id}`} onClick={() => { setOpen(false); onOpenEntity(entity.id); }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0 }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entity.title}</span>
-                  {showPain && <span style={painChipStyle}>⚠ {pains > 0 ? pains : '异常'}</span>}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--wn-text-secondary, #526072)' }}>
-                  <span style={idChipStyle}>{entity.id}</span>
-                  <span>{formatStatusLabel(entity.displayStatus || entity.portalStatus)}</span>
-                </div>
+    <>
+      <div ref={wrapRef} className="wn-map-dock-wrap" data-testid="wn-map-dock-wrap">
+        <div className="wn-map-dock" role="toolbar" aria-label="地图导航控制" data-testid="wn-map-wayfinding">
+          <button type="button" aria-label="缩小时间尺度" title="缩小时间尺度" data-testid="wn-map-zoom-out" onClick={onZoomOut}>−</button>
+          <span className="wn-map-zoom-val" data-testid="wn-map-zoom-readout">{zoomLabel}</span>
+          <button type="button" aria-label="放大时间尺度" title="放大时间尺度" data-testid="wn-map-zoom-in" onClick={onZoomIn}>+</button>
+          <span className="wn-map-dock-sep" aria-hidden="true" />
+          <button type="button" data-testid="wn-map-today" onClick={onJumpToday}>今天</button>
+          <button type="button" data-testid="wn-map-fit-all" onClick={onFitAll}>全景</button>
+          {count > 0 && (
+            <>
+              <span className="wn-map-dock-sep" aria-hidden="true" />
+              <button ref={triggerRef} type="button" data-testid="wn-unscheduled-dock" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+                <span>未排期 · {count} {open ? '▴' : '▾'}</span>
               </button>
-            );
-          })}
+            </>
+          )}
         </div>
-      )}
-    </div>
+        {open && count > 0 && (
+          <div className="wn-unsched-popover wn-pop-in" role="dialog" aria-label="未排期事项" data-testid="wn-unscheduled-popover">
+            <div style={{ padding: '4px 9px 5px', fontSize: 11, fontWeight: 600, color: 'var(--wn-text-muted, #94a3b8)', borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
+              未排期事项 · {count} 项
+            </div>
+            {unscheduledEntities.map((entity) => {
+              const pains = activePainCountByEntity?.[entity.id] ?? 0;
+              const showPain = pains > 0 || entity.epistemicState === 'drifted';
+              return (
+                <button key={entity.id} type="button" className="wn-unsched-row" data-testid={`wn-unsched-item-${entity.id}`} onClick={() => { setOpen(false); onOpenEntity(entity.id); }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0 }}>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entity.title}</span>
+                    {showPain && <span style={painChipStyle}>⚠ {pains > 0 ? pains : '异常'}</span>}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--wn-text-secondary, #526072)' }}>
+                    <span style={idChipStyle}>{entity.id}</span>
+                    <span>{formatStatusLabel(entity.displayStatus || entity.portalStatus)}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <div className="wn-map-legend-dock" role="note" aria-label="阶段图例" data-testid="wn-map-legend-dock">
+        {STAGE_LEGEND_ITEMS.map((item) => (
+          <span key={item.label} className="wn-map-legend-item">
+            <span className="wn-map-legend-swatch" aria-hidden="true" style={{ background: item.bg, border: `1px solid ${item.border}` }} />
+            <span>{item.label}</span>
+          </span>
+        ))}
+      </div>
+    </>
   );
 }

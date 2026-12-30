@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ViewSpecV2 } from '@worknerve/contracts/kernel';
 
 /**
- * Layer 4 Track B — Jewel-Like 38px Apple Liquid Glass Bottom Pill.
+ * Layer 4 Track B — Jewel-Like 36px Apple Liquid Glass Bottom Pill.
  * Unified entry for live filtering, anchored layout commands, local fact Q&A,
  * and Decision A5 explicit promotion into a native DSH sidebar session (ZERO pre-promote pollution).
  */
@@ -262,7 +262,7 @@ export const BottomCapsule = React.memo(function BottomCapsule(props: BottomCaps
             <div className="wn-island-divider" aria-hidden="true" />
           </>
         )}
-        <form onSubmit={handleSubmit} style={{ height: 38, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, padding: '0 7px 0 13px' }}>
+        <form onSubmit={handleSubmit} style={{ height: 34, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, padding: '0 6px 0 13px' }}>
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0, color: 'var(--wn-accent, #0b7a6b)' }}>
             <path d="M8 1.2 9.7 6.3 14.8 8 9.7 9.7 8 14.8 6.3 9.7 1.2 8 6.3 6.3Z" fill="currentColor">
               {busy ? <animate attributeName="opacity" values="0.32;1;0.32" dur="1.15s" repeatCount="indefinite" /> : null}
@@ -280,7 +280,7 @@ export const BottomCapsule = React.memo(function BottomCapsule(props: BottomCaps
             <button type="button" data-testid="wn-capsule-clear" aria-label="清除输入" onClick={handleClearInput} style={{ width: 20, height: 20, borderRadius: '50%', border: 'none', flexShrink: 0, background: 'transparent', color: 'var(--wn-text-muted, #94a3b8)', cursor: 'pointer', fontSize: 13.5, lineHeight: 1 }}>×</button>
           )}
           {hasText && (
-            <button type="submit" className="wn-send-btn" data-testid="wn-capsule-submit" aria-label={busy ? '分析中' : '发送提问'} title={busy ? '分析中…' : '发送提问'} disabled={busy} style={{ width: 26, height: 26, borderRadius: '50%', border: 'none', flexShrink: 0, display: 'inline-grid', placeItems: 'center', fontSize: 13, fontWeight: 700, lineHeight: 1, background: 'var(--wn-accent-active, #0b7a6b)', color: 'var(--wn-accent-on, #ffffff)', cursor: busy ? 'wait' : 'pointer' }}>↑</button>
+            <button type="submit" className="wn-send-btn" data-testid="wn-capsule-submit" aria-label={busy ? '分析中' : '发送提问'} title={busy ? '分析中…' : '发送提问'} disabled={busy} style={{ width: 24, height: 24, borderRadius: '50%', border: 'none', flexShrink: 0, display: 'inline-grid', placeItems: 'center', fontSize: 12.5, fontWeight: 700, lineHeight: 1, background: 'var(--wn-accent-active, #0b7a6b)', color: 'var(--wn-accent-on, #ffffff)', cursor: busy ? 'wait' : 'pointer' }}>↑</button>
           )}
         </form>
       </div>
