@@ -12,6 +12,7 @@ const canonicalPath = realpathSync.native;
 const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin'];
 const coreEntry = 'worknerve/src/index.ts';
 const enterpriseHostEntries = new Set([
+  'dsh-plugin/src/backend/dsh-unified-host.ts',
   'dsh-plugin/src/backend/enterprise-workshop-host.ts',
   'dsh-plugin/src/backend/adapter-packager.ts',
   'dsh-plugin/src/backend/dsh-workshop-plugin.ts',
@@ -37,8 +38,8 @@ const forbiddenLegacyV2Targets = [
 ];
 const V2_MAX_INTERNAL_FANOUT = 14;
 const V2_MAX_FILE_LINES = 700;
-const DSH_CLIENT_MAX_BYTES = 2_400_000;
-const DSH_HOST_MAX_BYTES = 3_800_000;
+const DSH_CLIENT_MAX_BYTES = 800_000;
+const DSH_HOST_MAX_BYTES = 1_200_000;
 function isV2Module(file) {
   return file.includes('/v2/');
 }
@@ -532,6 +533,9 @@ if (mode !== '--bundle-only') {
         if (/['"]username-password['"]\s*\?\s*['"]basic['"]/.test(sourceText)) {
           throw new Error(`Silent authMode rewrite (username-password -> basic) is forbidden: ${from}`);
         }
+      }
+      if (from.startsWith('dsh-plugin/src/client/v2/') && /<select\b/i.test(sourceText)) {
+        throw new Error(`Raw native <select> element is forbidden in client/v2 (use CustomSelect): ${from}`);
       }
     }
 

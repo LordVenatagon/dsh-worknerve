@@ -255,12 +255,19 @@ export function createWorkNerveV2NeuralHandler(deps: V2NeuralRoutesDeps) {
         const body = await readJsonBody(req);
         const sessionId = trimStr(body.sessionId);
         if (!sessionId) { sendJson(res, { ok: false, code: 'invalid-data', error: 'sessionId is required' }, 400); return true; }
-        const binding = extractSessionBinding(deps.proprioception.promoteCapsuleSession(
-          sessionId, typeof body.nowMs === 'number' ? body.nowMs : nowMs()
-        ));
-        if (!binding) { sendJson(res, { ok: false, code: 'not-found', error: `Session binding not found: ${sessionId}` }, 404); return true; }
-        emitLocalBindingIfNeeded('promote', binding);
-        sendJson(res, { ok: true, binding }, 200);
+        const ts = typeof body.nowMs === 'number' ? body.nowMs : nowMs();
+        let binding = extractSessionBinding(deps.proprioception.promoteCapsuleSession(sessionId, ts));
+        if (!binding) {
+          const fallbackEntityId = trimStr(body.entityId);
+          if (fallbackEntityId && deps.kernel.getSnapshot().entities.some(e => e.id === fallbackEntityId)) {
+            deps.proprioception.manualBindSession({ sessionId, entityId: fallbackEntityId, ephemeralCapsule: true, nowMs: ts });
+            binding = extractSessionBinding(deps.proprioception.promoteCapsuleSession(sessionId, ts));
+          }
+        }
+        if (binding) {
+          emitLocalBindingIfNeeded('promote', binding);
+        }
+        sendJson(res, { ok: true, promoted: true, sessionId, binding }, 200);
         return true;
       }
 

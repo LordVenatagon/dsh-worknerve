@@ -1,0 +1,476 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { build } from 'esbuild';
+import { chromium } from '@playwright/test';
+
+import { buildScale100EnterpriseFixture } from '../fixtures/scale-100-enterprise.mjs';
+import { startSimulatedIntranet } from '../fixtures/simulated-intranet.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const root = resolve(__dirname, '../..');
+
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+async function buildReact19HostShim() {
+  const res = await build({
+    absWorkingDir: root,
+    stdin: {
+      contents: `
+        import * as React from 'react';
+        import * as ReactDOM from 'react-dom';
+        import * as ReactDOMClient from 'react-dom/client';
+        import * as JsxRuntime from 'react/jsx-runtime';
+        window.__DSH_REACT_MODULES__ = {
+          'react': React,
+          'react-dom': ReactDOM,
+          'react-dom/client': ReactDOMClient,
+          'react/jsx-runtime': JsxRuntime
+        };
+      `,
+      resolveDir: root,
+      loader: 'js'
+    },
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    write: false
+  });
+  return res.outputFiles[0].text;
+}
+
+test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js on 100-item fixture at 1440px@1.25x & 680px@1.5x DPR', async (t) => {
+  const tmp = makeTempDir('worknerve-l4-e2e-');
+  const intranet = await startSimulatedIntranet();
+  let v2Host = null;
+  let server = null;
+  let browser = null;
+  t.after(async () => {
+    try { if (browser) await browser.close(); } catch { /* ignore */ }
+    try {
+      if (server) {
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        await new Promise(r => server.close(r));
+      }
+    } catch { /* ignore */ }
+    try { if (v2Host) v2Host.dispose(); } catch { /* ignore */ }
+    try { await intranet.close(); } catch { /* ignore */ }
+    try { tmp.cleanup(); } catch { /* ignore */ }
+  });
+
+  // Import the REAL built dist/dsh/host.js (zero source shortcut!)
+  const hostModule = await import(new URL('../../packages/dsh-plugin/dist/dsh/host.js', import.meta.url).href);
+  const clientBundleCode = readFileSync(join(root, 'packages/dsh-plugin/dist/dsh/client.js'), 'utf8');
+  const reactShimCode = await buildReact19HostShim();
+
+  const middlewares = [];
+  const cordisListeners = new Map();
+  const fakeHostCtx = {
+    connection: { admit: () => ({ ok: true }) },
+    webServer: {
+      use(fn) {
+        middlewares.push(fn);
+        return () => {};
+      }
+    },
+    on(event, fn) {
+      cordisListeners.set(event, fn);
+      return () => cordisListeners.delete(event);
+    },
+    tools: {
+      register() { return () => {}; }
+    },
+    systemPrompt: {
+      context() { return () => {}; }
+    }
+  };
+
+  v2Host = await hostModule.apply(fakeHostCtx, {
+    dataDir: tmp.dir,
+    repoPaths: []
+  });
+
+  // Seed the real SQLite WAL Kernel V2 with the 100-item hostile enterprise stress fixture!
+  const fixture = buildScale100EnterpriseFixture();
+  const baseMs = Date.parse('2026-12-30T08:00:00Z');
+  const seedFacts = [];
+  const authorSeqMap = new Map();
+  let hlc = baseMs;
+  const nextSeq = (author) => {
+    const n = (authorSeqMap.get(author) ?? 0) + 1;
+    authorSeqMap.set(author, n);
+    return n;
+  };
+  for (const sp of fixture.spaces) {
+    seedFacts.push({
+      id: `sp:${sp.id}`, author: 'adapter:topology', authorKind: 'adapter', authorSeq: nextSeq('adapter:topology'), occHlc: ++hlc,
+      kind: 'space.upsert',
+      payload: { spaceId: sp.id, parentId: sp.parentId, name: sp.name }
+    });
+  }
+  for (const day of fixture.calendarDays) {
+    seedFacts.push({
+      id: `cal:${day.civilDate}`, author: 'adapter:calendar', authorKind: 'adapter', authorSeq: nextSeq('adapter:calendar'), occHlc: ++hlc,
+      kind: 'calendar.day',
+      payload: day
+    });
+  }
+  for (const src of fixture.sources) {
+    seedFacts.push({
+      id: `wm:${src.id}`, author: `adapter:${src.id}`, authorKind: 'adapter', authorSeq: nextSeq(`adapter:${src.id}`), occHlc: ++hlc,
+      kind: 'source.watermark',
+      payload: {
+        sourceId: src.id,
+        kind: src.kind,
+        health: src.health,
+        observedMs: Date.parse(src.watermarkAt),
+        watermarkAt: src.watermarkAt,
+        ttlMs: 30 * 60 * 1000,
+        httpStatus: src.httpStatus,
+        reason: src.reason
+      }
+    });
+  }
+  const personById = new Map(fixture.people.map(p => [p.id, p]));
+  for (const item of fixture.items) {
+    const participants = item.participants.map(pr => {
+      const p = personById.get(pr.personId);
+      return { sourceInstanceId: item.sourceId, externalId: p.email, email: p.email, displayName: p.name, kind: p.kind };
+    });
+    seedFacts.push({
+      id: `ent:${item.id}`, author: `adapter:${item.sourceId}`, authorKind: 'adapter', authorSeq: nextSeq(`adapter:${item.sourceId}`), occHlc: ++hlc,
+      kind: 'entity.claim',
+      payload: {
+        entityId: item.id,
+        workMode: item.workMode,
+        spaceId: item.spaceId,
+        title: item.title,
+        sourceId: item.sourceId,
+        facet: 'portal.lifecycle',
+        status: item.portalStatus,
+        observedMs: baseMs,
+        scheduleState: item.scheduleState,
+        startDate: null,
+        plannedDate: item.originalPlanDate,
+        participants
+      }
+    });
+  }
+  // Inject explicit A4 code-merged progress advance + CI failure pain on first developing item
+  const devItem = fixture.items.find(i => i.portalStatus === 'developing' && i.scheduleState === 'scheduled') ?? fixture.items[0];
+  seedFacts.push({
+    id: `vcs-merge:${devItem.id}`, author: 'adapter:gitlab-e2e', authorKind: 'adapter', authorSeq: nextSeq('adapter:gitlab-e2e'), occHlc: ++hlc,
+    kind: 'entity.claim',
+    payload: {
+      entityId: devItem.id,
+      workMode: devItem.workMode,
+      spaceId: devItem.spaceId,
+      title: devItem.title,
+      sourceId: 'src-gitlab',
+      facet: 'vcs.merge',
+      status: 'merged',
+      observedMs: baseMs + 500
+    }
+  });
+  seedFacts.push({
+    id: `ci-fail:${devItem.id}`, author: 'adapter:jenkins-e2e', authorKind: 'adapter', authorSeq: nextSeq('adapter:jenkins-e2e'), occHlc: ++hlc,
+    kind: 'entity.claim',
+    payload: {
+      entityId: devItem.id,
+      workMode: devItem.workMode,
+      spaceId: devItem.spaceId,
+      title: devItem.title,
+      sourceId: 'src-jenkins-sit',
+      facet: 'ci.deploy.sit',
+      status: 'failed',
+      observedMs: baseMs + 600
+    }
+  });
+  const appended = v2Host.kernel.appendFacts(seedFacts);
+  assert.equal(appended.rejected.length, 0);
+  const snap = v2Host.kernel.getSnapshot();
+  assert.equal(snap.entities.length, 100);
+  const codeAdvancedEntity = snap.entities.find(e => e.advancedByCodeOrCi);
+  assert.ok(codeAdvancedEntity, '100-item fixture must include at least one A4 code-advanced entity');
+
+  // Host HTML harness mounting the REAL dist/dsh/client.js via window.__ModuleLoader__
+  const harnessHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>WorkNerve v2 Real Bundle E2E</title>
+  <style>html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="/react19-host-shim.js"></script>
+  <script>
+    window.__E2E_STATE__ = {
+      theme: 'dark',
+      themeListeners: [],
+      selectedPanel: 'worknerve',
+      promotedSessions: [],
+      createdSessions: [],
+      registeredSlots: []
+    };
+    let loadedPlugin = null;
+    window.__ModuleLoader__ = {
+      load({ id, factory }) {
+        loadedPlugin = factory((modId) => {
+          const m = window.__DSH_REACT_MODULES__[modId];
+          if (!m) throw new Error('DSH host missing module: ' + modId);
+          return m;
+        });
+      }
+    };
+  </script>
+  <script src="/dist-client.js"></script>
+  <script>
+    (function boot() {
+      const React = window.__DSH_REACT_MODULES__['react'];
+      const ReactDOMClient = window.__DSH_REACT_MODULES__['react-dom/client'];
+      let MainPanel = null;
+      const dshCtx = {
+        theme: {
+          getTheme: () => window.__E2E_STATE__.theme,
+          setTheme: (id) => {
+            window.__E2E_STATE__.theme = id;
+            for (const fn of window.__E2E_STATE__.themeListeners) fn();
+          }
+        },
+        on(ev, fn) {
+          if (ev === 'theme/change') window.__E2E_STATE__.themeListeners.push(fn);
+          return () => {};
+        },
+        layout: {
+          selectPanel(id) { window.__E2E_STATE__.selectedPanel = id; }
+        },
+        sessions: {
+          async create() {
+            const id = 'dsh-ephemeral-' + (window.__E2E_STATE__.createdSessions.length + 1);
+            window.__E2E_STATE__.createdSessions.push(id);
+            return {
+              id,
+              retain() { return () => {}; },
+              async prompt(text) { return { ok: true, summary: '已处理：' + text }; }
+            };
+          }
+        },
+        slots: {
+          inject(slotName, fn) { return fn(); },
+          register(meta, Component) {
+            window.__E2E_STATE__.registeredSlots.push(meta.name);
+            if (meta.name === 'main' && meta.key === 'worknerve') {
+              MainPanel = Component;
+            }
+            return () => {};
+          }
+        },
+        effect() {}
+      };
+      loadedPlugin.apply(dshCtx);
+      window.__SET_DSH_THEME__ = (t) => dshCtx.theme.setTheme(t);
+      const root = ReactDOMClient.createRoot(document.getElementById('root'));
+      root.render(React.createElement(MainPanel));
+    })();
+  </script>
+</body>
+</html>`;
+
+  const notFoundPaths = [];
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/favicon.ico') {
+      res.writeHead(204).end();
+      return;
+    }
+    if (url.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(harnessHtml);
+      return;
+    }
+    if (url.pathname === '/react19-host-shim.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(reactShimCode);
+      return;
+    }
+    if (url.pathname === '/dist-client.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(clientBundleCode);
+      return;
+    }
+    let idx = 0;
+    const next = () => {
+      const mw = middlewares[idx++];
+      if (!mw) {
+        notFoundPaths.push(`${req.method} ${url.pathname}`);
+        res.writeHead(404).end('Not Found');
+        return;
+      }
+      mw(req, res, next);
+    };
+    next();
+  });
+
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}/`;
+
+  async function launchHeadlessChromium() {
+    for (const opts of [
+      { headless: true },
+      { headless: true, channel: 'msedge' },
+      { headless: true, channel: 'chrome' }
+    ]) {
+      try { return await chromium.launch(opts); } catch { /* try next */ }
+    }
+    throw new Error('No headless Chromium/Edge/Chrome executable available');
+  }
+  browser = await launchHeadlessChromium();
+
+  // --- Viewport 1: 1440x900 @ 1.25x DPR (standard desktop HiDPI) ---
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1.25
+  });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('pageerror', err => pageErrors.push(err.message));
+
+  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+  await page.waitForSelector('[role="treegrid"]', { timeout: 10_000 });
+  await page.waitForSelector('canvas', { timeout: 10_000 });
+  await page.waitForSelector('[data-testid="wn-bottom-capsule"]', { timeout: 10_000 });
+
+  // 1) Verify ZERO raw <select> elements & virtualized treegrid bounds (<50 rendered rows for 100 items) & exact 1.25x DPR canvas!
+  const initialMetrics = await page.evaluate(() => {
+    const rawSelects = document.querySelectorAll('select').length;
+    const rows = document.querySelectorAll('[role="treegrid"] [role="row"]').length;
+    const canvas = document.querySelector('canvas');
+    const rect = canvas.getBoundingClientRect();
+    const capsule = document.querySelector('[data-testid="wn-bottom-capsule"]');
+    const capsuleStyle = capsule ? getComputedStyle(capsule) : null;
+    return {
+      rawSelects,
+      renderedRows: rows,
+      canvasWidthAttr: canvas.width,
+      expectedCanvasWidth: Math.round(rect.width * window.devicePixelRatio),
+      dpr: window.devicePixelRatio,
+      hasBackdrop: Boolean(capsuleStyle && (capsuleStyle.backdropFilter.includes('blur') || capsuleStyle.webkitBackdropFilter?.includes('blur'))),
+      registeredSlots: window.__E2E_STATE__.registeredSlots
+    };
+  });
+  assert.equal(initialMetrics.rawSelects, 0, 'MUST have 0 raw <select> elements');
+  assert.ok(initialMetrics.renderedRows > 5 && initialMetrics.renderedRows < 55, `Expected virtualized DOM rows (<55 for 100 items), got ${initialMetrics.renderedRows}`);
+  assert.ok(Math.abs(initialMetrics.canvasWidthAttr - initialMetrics.expectedCanvasWidth) <= 2, `Canvas DPR mismatch: ${initialMetrics.canvasWidthAttr} vs ${initialMetrics.expectedCanvasWidth}`);
+  assert.ok(initialMetrics.registeredSlots.includes('conversation.session.header.actions'), 'must mount lightweight header.actions slot');
+  assert.ok(initialMetrics.registeredSlots.includes('conversation.session.panel.section'), 'must mount panel.section slot');
+
+  // 2) Smooth drag pan + pointer-anchored wheel zoom on Canvas (zero errors)
+  const canvasBox = await page.locator('canvas').boundingBox();
+  assert.ok(canvasBox && canvasBox.width > 400);
+  await page.mouse.move(canvasBox.x + 300, canvasBox.y + 180);
+  await page.mouse.down();
+  await page.mouse.move(canvasBox.x + 180, canvasBox.y + 180, { steps: 6 });
+  await page.mouse.up();
+  await page.mouse.wheel(0, -120);
+
+  // 3) Bottom Capsule quick action: "按风险分组" -> ViewSpec updates -> "撤销布局变更" restores!
+  await page.getByRole('button', { name: '按风险分组' }).click();
+  await page.waitForSelector('button:has-text("撤销布局变更")', { timeout: 5_000 });
+  await page.getByRole('button', { name: '撤销布局变更' }).click();
+
+  // 4) Persistent top hidden-items filter badge ("只看异常") -> shows hidden count -> clear restores!
+  await page.getByRole('button', { name: '只看异常' }).click();
+  const badge = page.locator('[data-testid="wn-hidden-filter-badge"]');
+  await badge.waitFor({ state: 'visible', timeout: 5_000 });
+  const badgeText = await badge.textContent();
+  assert.ok(badgeText && badgeText.includes('已筛选隐藏'), `Expected hidden filter badge text, got: ${badgeText}`);
+  await badge.click();
+  await badge.waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // 5) Bottom Capsule submit -> 1-3 line floating takeaway pill + Decision A5 explicit promote button!
+  const capsuleInput = page.locator('[data-testid="wn-bottom-capsule"] input');
+  await capsuleInput.fill('查询 REQ 异常');
+  await capsuleInput.press('Enter');
+  await page.waitForSelector('[data-testid="wn-capsule-takeaway"]', { timeout: 5_000 });
+  const promoteBtn = page.locator('[data-testid="wn-promote-session"]');
+  await promoteBtn.waitFor({ state: 'visible', timeout: 5_000 });
+  await promoteBtn.click();
+
+  // 6) Decision A2 (Full-Screen Vertical Leaf Timeline) + Decision A4 callout + crisp 1-click Back!
+  // Focus inside container, then press container-scoped Ctrl+F to bring our code-advanced entity into view!
+  await page.locator('[data-testid="wn-v2-app"]').focus();
+  await page.keyboard.press('Control+f');
+  const searchInput = page.locator('input[type="search"], input[placeholder*="搜索"]').first();
+  await searchInput.waitFor({ state: 'visible', timeout: 5_000 });
+  await searchInput.fill(codeAdvancedEntity.id);
+  await page.waitForTimeout(200);
+  const verticalTrigger = page.locator('[role="treegrid"] button:has-text("纵向")').first();
+  await verticalTrigger.waitFor({ state: 'visible', timeout: 5_000 });
+  await verticalTrigger.click();
+
+  await page.waitForSelector('[data-testid="wn-vertical-back"]', { timeout: 5_000 });
+  const a4Callout = page.locator('[data-testid="wn-a4-callout"]');
+  await a4Callout.waitFor({ state: 'visible', timeout: 5_000 });
+  const a4Text = await a4Callout.textContent();
+  assert.ok(a4Text && a4Text.includes('门户尚未更新'), `Expected A4 callout text, got: ${a4Text}`);
+  await page.locator('[data-testid="wn-vertical-back"]').click();
+  await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
+
+  // 7) Single Unified Login Modal: 0 raw <select>, strict 422 fail-closed error, 1% maintainer tab!
+  await page.getByRole('button', { name: /连接与维护/ }).click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  const modalSelects = await page.evaluate(() => document.querySelectorAll('select').length);
+  assert.equal(modalSelects, 0, 'UnifiedLoginModal MUST have 0 raw <select>');
+  await page.getByRole('tab', { name: /企业配置/ }).click();
+  await page.keyboard.press('Escape');
+
+  // 8) DSH light/dark theme switching
+  await page.evaluate(() => window.__SET_DSH_THEME__('light'));
+  await page.waitForTimeout(100);
+  const themeAttr = await page.locator('.wn-v2-root').first().getAttribute('data-wn-theme');
+  assert.equal(themeAttr, 'light');
+
+  await context.close();
+
+  // --- Viewport 2: 680x820 @ 1.5x DPR (split-screen narrow width + 150% Windows HiDPI) ---
+  const narrowCtx = await browser.newContext({
+    viewport: { width: 680, height: 820 },
+    deviceScaleFactor: 1.5
+  });
+  const narrowPage = await narrowCtx.newPage();
+  narrowPage.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  narrowPage.on('pageerror', err => pageErrors.push(err.message));
+
+  await narrowPage.goto(baseUrl, { waitUntil: 'networkidle' });
+  await narrowPage.waitForSelector('[role="treegrid"]', { timeout: 10_000 });
+  const narrowMetrics = await narrowPage.evaluate(() => {
+    const canvas = document.querySelector('canvas');
+    const rect = canvas.getBoundingClientRect();
+    return {
+      canvasWidth: rect.width,
+      canvasAttrWidth: canvas.width,
+      expectedAttrWidth: Math.round(rect.width * window.devicePixelRatio),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth
+    };
+  });
+  assert.ok(narrowMetrics.canvasWidth >= 320, `Split-screen canvas too narrow: ${narrowMetrics.canvasWidth}px`);
+  assert.ok(Math.abs(narrowMetrics.canvasAttrWidth - narrowMetrics.expectedAttrWidth) <= 2, '1.5x DPR canvas mismatch');
+  assert.equal(narrowMetrics.overflowX, false, 'Must have zero horizontal page overflow at 680px split-screen');
+  await narrowCtx.close();
+
+  assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+  assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
+});
