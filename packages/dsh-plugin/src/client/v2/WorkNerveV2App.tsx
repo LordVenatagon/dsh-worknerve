@@ -357,7 +357,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           {activeLeaf ? (
             <span data-testid="wn-leaf-breadcrumb" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)' }}>
               <span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)' }}>/</span>
-              <button type="button" className="wn-head-back" data-testid="wn-topbar-back-overview" onClick={handleExitVerticalLeaf}>业务地图</button>
+              <button type="button" className="wn-head-back" data-testid="wn-vertical-back" onClick={handleExitVerticalLeaf}>{state.spatialBackStack.length > 1 ? '← 返回上一级' : '← 业务地图'}</button>
               <span aria-hidden="true" style={{ color: 'var(--wn-text-muted, #94a3b8)' }}>/</span>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--wn-text-primary, #111827)', fontWeight: 600 }}>{activeLeaf.title}</span>
             </span>

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarDayFacet, ClaimFacet, CivilDate, ProjectedEntity, ProjectedWorkspaceSnapshot, RelationEdgePayload } from '@worknerve/contracts/kernel';
-import { CopyChip, EpistemicPill, WorkModeGlyph, formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
+import { CopyChip, EpistemicPill, formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
 import { MS_PER_DAY, parseCivilDateMs } from './timeline-engine.ts';
 
 /** Layer 4 Track B — Decision A2 Spatial Vertical Leaf Timeline (`横向按时间刻度，纵向按发生顺序`). */
@@ -150,7 +150,7 @@ function spreadDiamondXs(xs: readonly number[], minGap: number, lo: number, hi: 
 }
 
 export function VerticalLeafTimeline({
-  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 96, spatialBackDepth = 1, escapeDisabled = false, exiting = false
+  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 96, escapeDisabled = false, exiting = false
 }: VerticalLeafTimelineProps): React.JSX.Element {
   const sectionRef = useRef<HTMLElement | null>(null), paneRef = useRef<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState(860), [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -220,9 +220,18 @@ export function VerticalLeafTimeline({
 
   const datedEvents = useMemo(() => timelineEvents.filter((e) => !e.unknownTime && e.civilDate !== null), [timelineEvents]);
   const activeKey = useMemo(() => (selectedKey && timelineEvents.some((e) => e.key === selectedKey) ? selectedKey : timelineEvents.find((e) => e.tone === 'fail')?.key ?? timelineEvents[timelineEvents.length - 1]?.key ?? null), [selectedKey, timelineEvents]);
-  const activeEvent = useMemo(() => timelineEvents.find((e) => e.key === activeKey) ?? null, [timelineEvents, activeKey]);
   const relatedEdges = useMemo<readonly RelationEdgePayload[]>(() => snapshot.relations.filter((r) => r.fromId === entity.id || r.toId === entity.id), [snapshot.relations, entity.id]);
   const entityPains = useMemo(() => { const ids = new Set(entity.painIds); return snapshot.pains.filter((p) => p.entityId === entity.id || ids.has(p.painId)); }, [snapshot.pains, entity.id, entity.painIds]);
+  const { painsByEventKey, unattachedPains } = useMemo(() => {
+    const byKey = new Map<string, (typeof entityPains)[number][]>(), rest: (typeof entityPains)[number][] = [];
+    for (const pain of entityPains) {
+      const target = timelineEvents.find((ev) => ev.key.startsWith('claim:') && pain.painId.includes(ev.key.slice(6)))
+        ?? (pain.kind === 'ci-failure' ? timelineEvents.find((ev) => ev.tone === 'fail') : undefined);
+      if (target) { const list = byKey.get(target.key) ?? []; list.push(pain); byKey.set(target.key, list); }
+      else rest.push(pain);
+    }
+    return { painsByEventKey: byKey, unattachedPains: rest };
+  }, [entityPains, timelineEvents]);
 
   const { dayCells, spanStartMs, totalSpanMs, spanTruncated, xPx } = useMemo(() => {
     const dates: number[] = [];
@@ -314,66 +323,44 @@ export function VerticalLeafTimeline({
   const anchorCivil = todayIdx >= 0 ? todayCivil : (dayCells[Math.floor(dayCells.length / 2)]?.civil ?? todayCivil);
   const cornerMonth = `${anchorCivil.slice(0, 4)}年 ${Number(anchorCivil.slice(5, 7))}月`, displayStatusText = formatStatusLabel(entity.displayStatus), portalStatusText = formatStatusLabel(entity.portalStatus);
 
+  const participantsText = entity.participants.map((p) => { const n = peopleMap.get(p.personId)?.displayName ?? p.personId, r = ROLE_LABELS[p.role] ?? '参与人'; return r === '参与人' ? n : `${n}（${r}）`; }).join('、');
+  const showEpistemic = entity.epistemicState === 'drifted' || entity.epistemicState === 'blind' || entity.staleSource;
+
   return (
     <section ref={sectionRef} data-testid="wn-vertical-leaf-timeline" className={exiting ? 'wn-vleaf wn-vleaf-exit' : 'wn-vleaf wn-vleaf-enter'} aria-label={`纵向时间线：${entity.title}`}>
-      <aside className="wn-vleaf-aside">
-        <button type="button" data-testid="wn-vertical-back" className="wn-vleaf-back" onClick={onBack}>{spatialBackDepth > 1 ? '← 返回上一级' : '← 全部事项'}</button>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}><span style={{ paddingTop: 2 }}><WorkModeGlyph mode={entity.workMode} size={15} /></span><h2 style={{ margin: 0, fontSize: 15, fontWeight: 680, lineHeight: 1.35, color: 'var(--wn-text-primary)', overflowWrap: 'anywhere' }}>{entity.title}</h2></div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}><CopyChip value={entity.id} label={entity.id} title={`复制条目编号 ${entity.id}`} /><EpistemicPill state={entity.epistemicState} staleSource={entity.staleSource} /></div>
-        </div>
-        <dl className="wn-vleaf-meta">
-          <dt>当前进度</dt><dd style={{ fontWeight: 600, color: 'var(--wn-accent)' }}>{displayStatusText}</dd>
-          {portalStatusText !== displayStatusText ? (<><dt>门户状态</dt><dd style={{ fontWeight: 550 }}>{portalStatusText}</dd></>) : null}
-          <dt>当前排期</dt><dd>{entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)}</dd>
-          {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? (<><dt>原排期</dt><dd style={{ fontWeight: 600, color: 'var(--wn-pain-warning)' }}>{entity.originalPlanDate}</dd></>) : null}
-          {entity.participants.length > 0 ? (<><dt>参与人</dt><dd style={{ color: 'var(--wn-text-body)' }}>{entity.participants.map((p) => { const n = peopleMap.get(p.personId)?.displayName ?? p.personId, r = ROLE_LABELS[p.role] ?? '参与人'; return r === '参与人' ? n : `${n}（${r}）`; }).join('、')}</dd></>) : null}
-        </dl>
-        {activeEvent ? (
-          <div data-testid="wn-vleaf-inspector" data-tone={activeEvent.tone} style={{ padding: '2px 0 10px', borderBottom: '1px solid var(--wn-border-hairline)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--wn-text-primary)', minWidth: 0 }}><span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', flex: 'none', background: 'var(--wn-tone)' }} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeEvent.badge}</span></span>
-              <span style={{ fontSize: 11, color: 'var(--wn-text-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{activeEvent.civilDate ? `${formatMd(activeEvent.civilDate)} ${activeEvent.timeText}` : activeEvent.timeText}</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5, paddingLeft: 12 }}><span style={{ padding: '1px 6px', borderRadius: 4, background: 'var(--wn-bg-subtle)', color: 'var(--wn-text-secondary)', fontSize: 10.5, fontWeight: 550 }}>{activeEvent.sourceLabel}</span><span style={{ color: 'var(--wn-tone)', fontWeight: 600 }}>{activeEvent.title}</span></div>
-            {activeEvent.note ? <div style={{ paddingLeft: 12, fontSize: 11.5, color: 'var(--wn-text-body)', lineHeight: 1.48, overflowWrap: 'anywhere' }}>{activeEvent.note}</div> : null}
-          </div>
-        ) : null}
-        {entity.advancedByCodeOrCi ? (
-          <div role="status" data-testid="wn-a4-callout" className="wn-vleaf-a4"><div style={{ fontWeight: 650, color: 'var(--wn-accent)', marginBottom: 3 }}>{entity.portalNotYetUpdatedNote ?? '由自动事实推进 · 门户尚未更新'}</div><div style={{ color: 'var(--wn-text-body)', lineHeight: 1.45 }}>门户状态 <strong>{portalStatusText}</strong> · 当前进度 <strong>{displayStatusText}</strong></div></div>
-        ) : null}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 650, color: 'var(--wn-text-secondary)' }}>风险提醒 ({entityPains.length})</div>
-          {entityPains.map((pain) => {
-            const isDanger = pain.severity === 'danger', evidence = formatPainEvidence(pain.evidence, sourceKindMap);
-            return (
-              <div key={pain.painId} data-pain-id={pain.painId} data-severity={pain.severity} className="wn-vleaf-pain" style={{ padding: '7px 0', borderRadius: 0, border: 0, borderBottom: '1px solid var(--wn-border-hairline)', background: 'transparent', opacity: pain.presentationMuted ? 0.56 : 1, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}><span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', flex: 'none', marginTop: 5, background: isDanger ? 'var(--wn-pain-danger)' : 'var(--wn-pain-warning)' }} /><strong style={{ fontSize: 12, fontWeight: 620, color: isDanger ? 'var(--wn-pain-danger)' : 'var(--wn-pain-warning)', lineHeight: 1.4, overflowWrap: 'break-word', textWrap: 'pretty' }}>{formatPainSummary(pain.summary)}</strong></div>
-                {evidence ? <div style={{ paddingLeft: 13, fontSize: 11.5, color: 'var(--wn-text-secondary)', lineHeight: 1.45, overflowWrap: 'break-word' }}>{evidence}</div> : null}
-                <button type="button" className="wn-vleaf-ack-btn" disabled={pain.presentationMuted || !onAckPain} onClick={() => onAckPain?.(entity.id, pain.painId)}>{pain.presentationMuted ? '已静音' : '忽略提示'}</button>
-              </div>
-            );
-          })}
-          {entityPains.length === 0 ? <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted)' }}>当前无风险提醒</div> : null}
-        </div>
+      <div data-testid="wn-vleaf-context" className="wn-vleaf-ctx">
+        <CopyChip value={entity.id} label={entity.id} title={`复制条目编号 ${entity.id}`} />
+        <span className="wn-vleaf-ctx-sep" aria-hidden="true" />
+        <span>当前进度 <strong style={{ color: 'var(--wn-accent)', fontWeight: 600 }}>{displayStatusText}</strong></span>
+        {portalStatusText !== displayStatusText ? <span>门户 <strong style={{ color: 'var(--wn-text-primary)', fontWeight: 550 }}>{portalStatusText}</strong></span> : null}
+        <span className="wn-vleaf-ctx-sep" aria-hidden="true" />
+        <span>排期 <strong style={{ color: 'var(--wn-text-primary)', fontWeight: 550 }}>{entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)}</strong></span>
+        {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? <span style={{ color: 'var(--wn-pain-warning)', fontWeight: 550 }}>原 {entity.originalPlanDate}</span> : null}
+        {participantsText ? (<><span className="wn-vleaf-ctx-sep" aria-hidden="true" /><span>参与人 <strong style={{ color: 'var(--wn-text-primary)', fontWeight: 550 }}>{participantsText}</strong></span></>) : null}
+        {showEpistemic ? <EpistemicPill state={entity.epistemicState} staleSource={entity.staleSource} /> : null}
+        {entity.advancedByCodeOrCi ? <span data-testid="wn-a4-callout" style={{ padding: '1px 7px', borderRadius: 5, fontSize: 11, fontWeight: 600, color: 'var(--wn-accent)', background: 'var(--wn-accent-soft)', border: '1px solid var(--wn-accent-line)' }}>{entity.portalNotYetUpdatedNote ?? '由自动事实推进 · 门户尚未更新'}</span> : null}
+        {unattachedPains.map((pain) => (
+          <span key={pain.painId} data-pain-id={pain.painId} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, opacity: pain.presentationMuted ? 0.56 : 1 }}>
+            <span style={{ color: pain.severity === 'danger' ? 'var(--wn-pain-danger)' : 'var(--wn-pain-warning)', fontWeight: 600 }}>⚠ {formatPainSummary(pain.summary)}</span>
+            <button type="button" className="wn-vleaf-ack-btn" disabled={pain.presentationMuted || !onAckPain} onClick={() => onAckPain?.(entity.id, pain.painId)}>{pain.presentationMuted ? '已静音' : '忽略'}</button>
+          </span>
+        ))}
         {relatedEdges.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <div style={{ fontSize: 11.5, fontWeight: 650, color: 'var(--wn-text-secondary)' }}>上下游关联 ({relatedEdges.length})</div>
-            {relatedEdges.map((edge) => {
-              const isOut = edge.fromId === entity.id, peerId = isOut ? edge.toId : edge.fromId, peer = entityMap.get(peerId), relLabel = REL_LABELS[edge.relationKind] ?? '关联';
-              const arrow = edge.relationKind === 'depends-on' ? (isOut ? '依赖 →' : '被依赖 ←') : edge.relationKind === 'blocks' ? (isOut ? '阻塞 →' : '被阻塞 ←') : (isOut ? `→ ${relLabel}` : `← ${relLabel}`);
-              return (
-                <div key={edge.edgeId} className="wn-vleaf-rel">
-                  <span style={{ color: 'var(--wn-text-muted)', fontSize: 11 }}>{arrow}</span>
-                  {peer && onSelectRelated && peer.id !== entity.id ? (
-                    <button type="button" className="wn-vleaf-rel-btn" onClick={() => onSelectRelated(peer.id)}><span style={{ color: 'var(--wn-accent)', fontWeight: 600, fontSize: 12 }}>{peer.title}</span><span style={{ fontSize: 10.5, color: 'var(--wn-text-secondary)' }}>{peer.id} · {formatStatusLabel(peer.displayStatus)}</span></button>
-                  ) : <CopyChip value={peerId} label={peer ? `${peer.id}（当前项）` : peerId} />}
-                </div>
-              );
-            })}
-          </div>
+          <>
+            <span style={{ flex: 1, minWidth: 8 }} />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--wn-text-muted)' }}>关联</span>
+              {relatedEdges.map((edge) => {
+                const isOut = edge.fromId === entity.id, peerId = isOut ? edge.toId : edge.fromId, peer = entityMap.get(peerId), relLabel = REL_LABELS[edge.relationKind] ?? '关联';
+                const pfx = edge.relationKind === 'depends-on' ? (isOut ? '依赖' : '被依赖') : edge.relationKind === 'blocks' ? (isOut ? '阻塞' : '被阻塞') : relLabel;
+                return peer && onSelectRelated && peer.id !== entity.id
+                  ? <button key={edge.edgeId} type="button" className="wn-vleaf-ctx-rel" onClick={() => onSelectRelated(peer.id)}><span style={{ color: 'var(--wn-text-muted)', fontWeight: 450 }}>{pfx}</span><span>{peer.title}</span></button>
+                  : <CopyChip key={edge.edgeId} value={peerId} label={peer ? `${peer.id}（当前项）` : peerId} />;
+              })}
+            </span>
+          </>
         ) : null}
-      </aside>
+      </div>
 
       <div className="wn-vleaf-main">
         <div ref={paneRef} className="wn-vleaf-scroll" style={{ display: 'flex', flexDirection: 'column' }}>
@@ -459,9 +446,20 @@ export function VerticalLeafTimeline({
                             ) : null}
                             <div className="wn-moment-content">
                               <time dateTime={ev.unknownTime ? undefined : ev.dateOnly ? (ev.civilDate ?? undefined) : new Date(ev.sortMs).toISOString()}>{ev.timeText}</time>
-                              <button type="button" className="wn-reading-line" data-tone={ev.tone} aria-current={ev.key === activeKey ? 'step' : undefined} onClick={() => setSelectedKey(ev.key)}>
-                                <i /><span><b>{ev.badge}</b><span className="wn-title">{ev.title}</span>{ev.note ? <small>{ev.note}</small> : !sharedSrc ? <small>{ev.sourceLabel}</small> : null}</span>
-                              </button>
+                              <div style={{ minWidth: 0 }}>
+                                <button type="button" className="wn-reading-line" data-tone={ev.tone} aria-current={ev.key === activeKey ? 'step' : undefined} onClick={() => setSelectedKey(ev.key)}>
+                                  <i /><span><b>{ev.badge}</b><span className="wn-title">{ev.title}</span>{ev.note ? <small>{ev.note}</small> : !sharedSrc ? <small>{ev.sourceLabel}</small> : null}</span>
+                                </button>
+                                {(painsByEventKey.get(ev.key) ?? []).map((pain) => {
+                                  const evidence = formatPainEvidence(pain.evidence, sourceKindMap);
+                                  return (
+                                    <div key={pain.painId} data-pain-id={pain.painId} className="wn-vleaf-inline-pain" style={{ opacity: pain.presentationMuted ? 0.56 : 1 }}>
+                                      <span style={{ overflowWrap: 'anywhere', lineHeight: 1.4 }}>{evidence || formatPainSummary(pain.summary)}</span>
+                                      <button type="button" className="wn-vleaf-ack-btn" disabled={pain.presentationMuted || !onAckPain} onClick={() => onAckPain?.(entity.id, pain.painId)}>{pain.presentationMuted ? '已静音' : '忽略提示'}</button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
                           </div>
                         );
