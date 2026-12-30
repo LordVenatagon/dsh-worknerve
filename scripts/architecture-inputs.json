@@ -48,10 +48,6 @@
     "runtimeImports": {},
     "assets": {},
     "externalImports": {
-      "effect": {
-        "source": "worknerve/src/runtime/foundation-scope.ts",
-        "dependency": "effect"
-      },
       "node:sqlite": {
         "source": "worknerve/src/infrastructure/sqlite-foundation.ts"
       }

@@ -7,9 +7,11 @@ export async function buildExports(directory, write) {
   const manifest = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
   const policies = JSON.parse(await readFile(resolve(directory, '../../scripts/architecture-inputs.json'), 'utf8'));
   const nodeExternals = Object.values(policies).flatMap(policy => Object.keys(policy.externalImports ?? {}));
+  const hostReactExternals = ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime'];
   const graph = {};
   for (const [subpath, entry] of Object.entries(manifest.exports)) {
     const browser = manifest.name === '@worknerve/presentation' || subpath === './client';
+    const dshClient = manifest.name === '@worknerve/dsh-plugin' && subpath === './client';
     const result = await build({
       absWorkingDir: directory,
       entryPoints: [entry['worknerve-source']],
@@ -17,9 +19,10 @@ export async function buildExports(directory, write) {
       bundle: true,
       format: 'esm',
       platform: browser ? 'browser' : 'node',
-      target: 'es2022',
+      target: browser ? 'es2022' : 'node24',
+      ...(dshClient ? { jsx: 'automatic', jsxDev: false } : {}),
       conditions: ['worknerve-source'],
-      external: browser ? [] : nodeExternals,
+      external: dshClient ? hostReactExternals : (browser ? [] : nodeExternals),
       metafile: true,
       write
     });

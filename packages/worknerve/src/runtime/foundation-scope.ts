@@ -1,27 +1,58 @@
-import { Context, Effect, Layer, ManagedRuntime } from 'effect';
-
-/** Own one bootstrap resource and interrupt tasks before disposing its layer. */
-export function createFoundationScope<Resource>(acquire: () => Resource, release: (resource: Resource) => void | Promise<void>) {
-  const service = Context.Service<Resource>('WorkNerve/FoundationResource');
-  const layer = Layer.effect(service, Effect.acquireRelease(
-    Effect.try({ try: acquire, catch: () => new Error('Foundation resource unavailable') }),
-    resource => Effect.promise(async () => { await release(resource); })
-  ));
-  const runtime = ManagedRuntime.make(layer);
+/** Own one bootstrap resource and interrupt tasks before disposing it (zero external deps, Node 24+). */
+export function createFoundationScope<Resource>(
+  acquire: () => Resource,
+  release: (resource: Resource) => void | Promise<void>
+) {
   const shutdown = new AbortController();
+  let acquired = false;
+  let closed = false;
+  let resourceValue: Resource | undefined;
+  let releasePromise: Promise<void> | undefined;
+
+  const ensureResource = (): Resource => {
+    if (closed || shutdown.signal.aborted) {
+      throw new Error('Foundation resource unavailable');
+    }
+    if (!acquired) {
+      try {
+        resourceValue = acquire();
+        acquired = true;
+      } catch {
+        throw new Error('Foundation resource unavailable');
+      }
+    }
+    return resourceValue as Resource;
+  };
 
   return {
-    ready: () => runtime.runPromise(service),
-    run<T>(task: (resource: Resource, signal: AbortSignal) => Promise<T>, signal?: AbortSignal) {
-      const lifetime = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
-      return runtime.runPromise(Effect.flatMap(service, resource => Effect.tryPromise({
-        try: task.bind(undefined, resource),
-        catch: () => new Error('Foundation operation unavailable')
-      })), { signal: lifetime });
+    async ready(): Promise<Resource> {
+      return ensureResource();
     },
-    async close() {
+    async run<T>(task: (resource: Resource, signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+      const resource = ensureResource();
+      const lifetime = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+      if (lifetime.aborted) {
+        throw new Error('Foundation operation unavailable');
+      }
+      try {
+        return await task(resource, lifetime);
+      } catch {
+        throw new Error('Foundation operation unavailable');
+      }
+    },
+    async close(): Promise<void> {
+      if (releasePromise) return releasePromise;
+      closed = true;
       shutdown.abort();
-      await runtime.dispose();
+      releasePromise = (async () => {
+        if (acquired) {
+          acquired = false;
+          const r = resourceValue as Resource;
+          resourceValue = undefined;
+          await release(r);
+        }
+      })();
+      await releasePromise;
     }
   };
 }

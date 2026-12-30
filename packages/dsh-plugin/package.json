@@ -22,7 +22,6 @@
     "@worknerve/contracts": "workspace:*",
     "@worknerve/core": "workspace:*",
     "@worknerve/presentation": "workspace:*",
-    "effect": "catalog:",
     "ical.js": "catalog:"
   }
 }

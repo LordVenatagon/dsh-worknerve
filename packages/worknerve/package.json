@@ -15,6 +15,6 @@
     "build": "node ../../scripts/build.mjs"
   },
   "dependencies": {
-    "@worknerve/contracts": "workspace:*", "effect": "catalog:"
+    "@worknerve/contracts": "workspace:*"
   }
 }

@@ -1,20 +1,32 @@
 import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-// Build the formal DSH-loadable package for the WorkNerve requirements
-// workbench (#106). The existing @worknerve/dsh-plugin/backend and /client
-// exports stay unchanged; this adds dist/dsh as a self-contained DSH Loader
-// package containing the product Host entry (real managed R-101 runtime +
-// authenticated routes) and the browser client module (shell.overlay slot).
+// Build the formal DSH-loadable packages (ADR-0008 v2):
+// 1) `dist/dsh` (@worknerve/dsh-plugin): lean everyday Workbench & Member runtime
+//    targeting Node 24.22.3 + DSH host React 19.3.1 singleton (`jsx: automatic`).
+// 2) `dist/dsh-workshop` (@worknerve/dsh-workshop-plugin): standalone headless
+//    Adapter Workshop plugin.
+// Obsolete `dist/workshop` and `dist/enterprise-workshop` bundles are retired.
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const plugin = resolve(root, 'packages/dsh-plugin');
 const out = resolve(plugin, 'dist/dsh');
 
+// Clean retired obsolete bundle directories if present on disk.
+await rm(resolve(plugin, 'dist/workshop'), { recursive: true, force: true });
+await rm(resolve(plugin, 'dist/enterprise-workshop'), { recursive: true, force: true });
+
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
+
+const DSH_HOST_REACT_EXTERNALS = [
+  'react',
+  'react-dom',
+  'react-dom/client',
+  'react/jsx-runtime'
+];
 
 const host = await build({
   absWorkingDir: plugin,
@@ -23,10 +35,8 @@ const host = await build({
   bundle: true,
   format: 'esm',
   platform: 'node',
-  target: 'es2022',
+  target: 'node24',
   conditions: ['worknerve-source'],
-  // node:* builtins stay external; workspace code and effect are bundled so
-  // the profile package has no dependency on the worktree node_modules.
   external: ['node:*'],
   metafile: true,
   write: true
@@ -39,19 +49,25 @@ const client = await build({
   format: 'cjs',
   platform: 'browser',
   target: 'es2022',
+  jsx: 'automatic',
+  jsxDev: false,
   conditions: ['worknerve-source'],
-  external: [],
+  external: DSH_HOST_REACT_EXTERNALS,
   write: false,
   metafile: true
 });
 
-const start = 'window.__ModuleLoader__.load({ id: "@worknerve/dsh-plugin", factory(require) {\n' +
+const start =
+  'window.__ModuleLoader__.load({ id: "@worknerve/dsh-plugin", factory(require) {\n' +
   'const React = require("react");\n' +
-  'const module = { exports: {} };\n';
-const end = '\nconst plugin = module.exports.createWorkbenchPlugin(React);\n' +
+  'const module = { exports: {} };\n' +
+  'const exports = module.exports;\n';
+const end =
+  '\nconst plugin = module.exports.createWorkbenchPlugin(React);\n' +
   'module.exports = plugin;\n' +
   'return module.exports;\n}});\n';
-await writeFile(resolve(out, 'client.js'), start + client.outputFiles[0].text + end);
+const clientCode = start + client.outputFiles[0].text + end;
+await writeFile(resolve(out, 'client.js'), clientCode);
 
 await writeFile(resolve(out, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-plugin',
@@ -83,8 +99,6 @@ await writeFile(resolve(out, 'cordis.patch.yml'), [
   '        llmMode: live'
 ].join('\n') + '\n');
 
-// Include the unmodified library's license and source location with the
-// self-contained host build. The declaration-only patch is not bundled.
 const ical = resolve(plugin, 'node_modules/ical.js');
 await copyFile(resolve(ical, 'LICENSE'), resolve(out, 'LICENSE-ical.js'));
 await writeFile(resolve(out, 'NOTICE-ical.js.md'), [
@@ -92,71 +106,18 @@ await writeFile(resolve(out, 'NOTICE-ical.js.md'), [
   '[Source distribution](https://registry.npmjs.org/ical.js/-/ical.js-2.2.1.tgz) · [License](LICENSE-ical.js)', ''
 ].join('\n'));
 
+const hostOutputMeta = Object.values(host.metafile.outputs)[0];
+const clientInputs = Object.keys(client.metafile.inputs);
 await writeFile(resolve(out, 'graph.json'), JSON.stringify({
   host: Object.keys(host.metafile.inputs).length,
-  client: Object.keys(client.metafile.inputs).length,
-  hostInputs: Object.keys(host.metafile.inputs)
+  client: clientInputs.length,
+  hostBytes: hostOutputMeta?.bytes ?? 0,
+  clientBytes: Buffer.byteLength(clientCode, 'utf8'),
+  hostInputs: Object.keys(host.metafile.inputs),
+  clientInputs
 }, null, 2) + '\n');
-
-// Physical split (ADR-0005, P1-4): bundled Workshop skills belong strictly to
-// `dist/dsh-workshop/skills` (and legacy `dist/enterprise-workshop/skills`),
-// keeping `dist/dsh` a lean everyday Workbench & Member runtime.
-
-// Host-only native engineering tool, never copied into the workbench package.
-const workshop = resolve(plugin, 'dist/workshop');
-await build({
-  absWorkingDir: plugin, entryPoints: ['src/backend/native-workshop.ts'],
-  outfile: resolve(workshop, 'host.js'), bundle: true, format: 'esm', platform: 'node', target: 'es2022'
-});
-await writeFile(resolve(workshop, 'package.json'), JSON.stringify({
-  name: '@worknerve/dsh-plugin', version: '0.0.0', private: true, type: 'module',
-  exports: { '.': './host.js', './package.json': './package.json' }
-}, null, 2) + '\n');
-
-// Formal DSH-loadable Enterprise Adapter & Workshop Host package (ADR-0005).
-// Kept strictly isolated from dist/dsh and dist/workshop while bundling the
-// real enterprise-workshop-host.ts entry (SQLite/WAL foundation, audited
-// ical.js parser, public platform plugins, authenticated DSH routes, native
-// turn tool, operator IPC bridge) and the 6 bundled WorkNerve product skills.
-const enterpriseOut = resolve(plugin, 'dist/enterprise-workshop');
-await rm(enterpriseOut, { recursive: true, force: true });
-await mkdir(enterpriseOut, { recursive: true });
-
-await build({
-  absWorkingDir: plugin,
-  entryPoints: ['src/backend/enterprise-workshop-host.ts'],
-  outfile: resolve(enterpriseOut, 'host.js'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'es2022',
-  conditions: ['worknerve-source'],
-  external: ['node:*'],
-  write: true
-});
-
-await writeFile(resolve(enterpriseOut, 'package.json'), JSON.stringify({
-  name: '@worknerve/dsh-plugin',
-  version: '0.0.0',
-  private: true,
-  type: 'module',
-  exports: {
-    '.': './host.js',
-    './package.json': './package.json'
-  }
-}, null, 2) + '\n');
-
-await copyFile(resolve(ical, 'LICENSE'), resolve(enterpriseOut, 'LICENSE-ical.js'));
-await writeFile(resolve(enterpriseOut, 'NOTICE-ical.js.md'), [
-  'ical.js · MPL-2.0 · Portions Copyright (C) Philipp Kewisch',
-  '[Source distribution](https://registry.npmjs.org/ical.js/-/ical.js-2.2.1.tgz) · [License](LICENSE-ical.js)', ''
-].join('\n'));
-
-await cp(resolve(plugin, 'skills'), resolve(enterpriseOut, 'skills'), { recursive: true });
 
 // Standalone WorkNerve Enterprise Workshop DSH Plugin (`@worknerve/dsh-workshop-plugin`).
-// Independently installable & toggleable alongside `@worknerve/dsh-plugin` in DSH `插件`.
-// Pure headless workspace-scoped plugin: `host.js` + `cordis.patch.yml` + `skills/`.
 const workshopPluginOut = resolve(plugin, 'dist/dsh-workshop');
 await rm(workshopPluginOut, { recursive: true, force: true });
 await mkdir(workshopPluginOut, { recursive: true });
@@ -168,7 +129,7 @@ await build({
   bundle: true,
   format: 'esm',
   platform: 'node',
-  target: 'es2022',
+  target: 'node24',
   conditions: ['worknerve-source'],
   external: ['node:*'],
   write: true
@@ -177,7 +138,7 @@ await build({
 await writeFile(resolve(workshopPluginOut, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-workshop-plugin',
   version: '0.1.0',
-  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立无头工作区插件：仅在可信 Adapter 工作坊工作区激活、内置基础企业模板、6 个工作坊、规范提炼与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
+  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立无头工作区插件）',
   license: 'Apache-2.0',
   private: true,
   type: 'module',
@@ -202,4 +163,3 @@ await cp(resolve(plugin, 'skills'), resolve(workshopPluginOut, 'skills'), { recu
 
 console.log('Built DSH workbench package at ' + out);
 console.log('Built DSH workshop plugin package at ' + workshopPluginOut);
-console.log('Built DSH enterprise-workshop package at ' + enterpriseOut);

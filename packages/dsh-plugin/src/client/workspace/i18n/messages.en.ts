@@ -1689,4 +1689,8 @@ export const english = {
   '检测到企业代理阻断或配置异常': 'Corporate proxy blocked or misconfigured',
   '如何排查代理': 'How to fix proxy',
   '请检查环境变量 HTTPS_PROXY / HTTP_PROXY 与 NO_PROXY（建议将内网域名加入 NO_PROXY，避免内网请求被代理拦截），调整后重新检查连通状态。': 'Check HTTPS_PROXY / HTTP_PROXY and NO_PROXY (add internal corporate domains to NO_PROXY to avoid proxy interception), then refresh reachability.',
+  '按编号或标题搜索': 'Search by ID or title',
+  '请选择': 'Please select',
+  '在搜索结果、选中记录或详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。': 'Click "Watch" in search results, selected items, or details to compare items across requirements and levels on the shared time axis below. Watching never alters ownership, assignments, or relations; Home or "Back to My Work" only resets camera focus without clearing watched items.',
+  '点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（': 'Click people, reschedules, or deliverables for details. Today and time follow local device time (',
 } as const;

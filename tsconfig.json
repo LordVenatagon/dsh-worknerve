@@ -3,6 +3,7 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": true,
@@ -12,6 +13,7 @@
     "resolveJsonModule": true
   },
   "include": [
-    "packages/**/*.ts"
+    "packages/**/*.ts",
+    "packages/**/*.tsx"
   ]
 }

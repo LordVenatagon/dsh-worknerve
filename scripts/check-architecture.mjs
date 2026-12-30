@@ -19,8 +19,29 @@ const enterpriseHostEntries = new Set([
 ]);
 const enterpriseHostPrefixes = [
   'dsh-plugin/src/backend/enterprise-runtime/',
-  'dsh-plugin/src/backend/workshop-plugin/'
+  'dsh-plugin/src/backend/workshop-plugin/',
+  'dsh-plugin/src/backend/v2/'
 ];
+const dshClientReactExternals = new Set([
+  'react',
+  'react-dom',
+  'react-dom/client',
+  'react/jsx-runtime'
+]);
+const forbiddenLegacyV2Targets = [
+  'r101-store',
+  'ask-map-analyzer',
+  'copilot-session-bridge',
+  'browser-exploration',
+  'atlas/WorkbenchApp'
+];
+const V2_MAX_INTERNAL_FANOUT = 14;
+const V2_MAX_FILE_LINES = 700;
+const DSH_CLIENT_MAX_BYTES = 2_400_000;
+const DSH_HOST_MAX_BYTES = 3_800_000;
+function isV2Module(file) {
+  return file.includes('/v2/');
+}
 function isEnterpriseHostEntry(file) {
   return enterpriseHostEntries.has(file) ||
     enterpriseHostPrefixes.some(prefix => file.startsWith(prefix));
@@ -353,6 +374,9 @@ function checkBundle(pkg, subpath, entry, meta, sources, nameFromPackage) {
   }
   for (const output of Object.values(meta.outputs)) {
     for (const edge of output.imports) {
+      if (pkg === 'dsh-plugin' && subpath === './client' && edge.external && dshClientReactExternals.has(edge.path)) {
+        continue;
+      }
       const owner = externalInputs.get(edge.path)?.source;
       const ownerInput = Object.keys(meta.inputs).find(path => nameFromPackage(path) === owner);
       if (category !== 'node-runtime' || !edge.external || edge.kind !== 'import-statement' ||
@@ -373,6 +397,9 @@ function checkBundle(pkg, subpath, entry, meta, sources, nameFromPackage) {
       throw new Error('Forbidden bundle input in ' + pkg + subpath + ': ' + source);
     }
     for (const edge of input.imports) {
+      if (pkg === 'dsh-plugin' && subpath === './client' && edge.external && dshClientReactExternals.has(edge.path)) {
+        continue;
+      }
       if (edge.external && category === 'node-runtime' && externalInputs.get(edge.path)?.source === source) {
         const { dependency } = externalInputs.get(edge.path);
         if (dependency && manifests.get(pkg).dependencies?.[dependency] !== 'catalog:') {
@@ -487,9 +514,33 @@ if (mode !== '--bundle-only') {
   const graph = new Map();
   for (const [from, file] of sources) {
     const pkg = from.split('/')[0];
-    const imports = inspectImports(from, await readFile(file, 'utf8'));
+    const sourceText = await readFile(file, 'utf8');
+    const imports = inspectImports(from, sourceText);
+
+    // ADR-0008 v2 Anti-Goodhart static gates on all v2 modules.
+    if (isV2Module(from)) {
+      const lineCount = sourceText.split(/\r?\n/).length;
+      if (lineCount > V2_MAX_FILE_LINES) {
+        throw new Error(`v2 module exceeds max line ceiling (${lineCount} > ${V2_MAX_FILE_LINES}): ${from}`);
+      }
+      if (pkg !== 'contracts') {
+        if (/\b(?:VALID_[A-Z0-9_]*AUTH_MODES|STATIC_API_AUTH_MODES|PORTAL_FORM_MODES)\s*=/.test(sourceText)) {
+          throw new Error(`Duplicate protocol authMode whitelist forbidden outside @worknerve/contracts: ${from}`);
+        }
+        if (/['"]username-password['"]\s*\?\s*['"]basic['"]/.test(sourceText)) {
+          throw new Error(`Silent authMode rewrite (username-password -> basic) is forbidden: ${from}`);
+        }
+      }
+    }
+
     const targets = [];
     for (const specifier of imports) {
+      if (specifier === 'react/jsx-dev-runtime') {
+        throw new Error('DSH host __ModuleLoader__ does not expose react/jsx-dev-runtime: ' + from);
+      }
+      if (from.startsWith('dsh-plugin/src/client/') && dshClientReactExternals.has(specifier)) {
+        continue;
+      }
       if (externalInputs.get(specifier)?.source === from) continue;
       if (isEnterpriseHostEntry(from) && enterpriseHostNodeBuiltins.has(specifier)) continue;
       const inputRule = policiesBySource.get(from);
@@ -504,11 +555,20 @@ if (mode !== '--bundle-only') {
       const declared = local ? pkg === dst :
         pkg === dst || manifests.get(pkg).dependencies?.[manifests.get(dst)?.name] === 'workspace:*';
       const targetRule = policiesBySource.get(to);
+      if (isV2Module(from) && to && forbiddenLegacyV2Targets.some(marker => to.includes(marker))) {
+        throw new Error(`Forbidden legacy import in v2 module: ${from} -> ${to}`);
+      }
       if (!to || !sources.has(to) || targetRule && targetRule.category !== sourceCategory(from) ||
           !declared || !allowsEdge(from, to)) {
         throw new Error('Forbidden or unresolved import: ' + from + ' -> ' + specifier);
       }
       targets.push(to);
+    }
+    if (isV2Module(from)) {
+      const uniqueFanout = new Set(targets).size;
+      if (uniqueFanout > V2_MAX_INTERNAL_FANOUT) {
+        throw new Error(`v2 module exceeds internal import fan-out (${uniqueFanout} > ${V2_MAX_INTERNAL_FANOUT}): ${from}`);
+      }
     }
     graph.set(from, targets);
   }
@@ -528,6 +588,7 @@ if (mode !== '--source-only') {
   }
 
   const dshHostFile = resolve(packages, 'dsh-plugin/dist/dsh/host.js');
+  const dshClientFile = resolve(packages, 'dsh-plugin/dist/dsh/client.js');
   const dshWorkshopHostFile = resolve(packages, 'dsh-plugin/dist/dsh-workshop/host.js');
   const dshGraphFile = resolve(packages, 'dsh-plugin/dist/dsh/graph.json');
   const forbiddenLeanHostMarkers = [
@@ -540,10 +601,37 @@ if (mode !== '--source-only') {
   ];
   if (existsSync(dshHostFile) && existsSync(dshWorkshopHostFile)) {
     const leanHostCode = await readFile(dshHostFile, 'utf8');
+    const hostBytes = Buffer.byteLength(leanHostCode, 'utf8');
+    if (hostBytes > DSH_HOST_MAX_BYTES) {
+      throw new Error(`dist/dsh/host.js exceeds byte budget (${hostBytes} > ${DSH_HOST_MAX_BYTES})`);
+    }
+    if (/\bfrom\s+["']effect["']/.test(leanHostCode)) {
+      throw new Error('Retired effect runtime leaked into dist/dsh/host.js');
+    }
     for (const marker of forbiddenLeanHostMarkers) {
       if (leanHostCode.includes(marker)) {
         throw new Error('Forbidden Workshop artifact leaked into lean dist/dsh/host.js: ' + marker);
       }
+    }
+    if (existsSync(dshClientFile)) {
+      const clientCode = await readFile(dshClientFile, 'utf8');
+      const clientBytes = Buffer.byteLength(clientCode, 'utf8');
+      if (clientBytes > DSH_CLIENT_MAX_BYTES) {
+        throw new Error(`dist/dsh/client.js exceeds byte budget (${clientBytes} > ${DSH_CLIENT_MAX_BYTES})`);
+      }
+      if (!clientCode.includes('const exports = module.exports;')) {
+        throw new Error('dist/dsh/client.js missing CJS `const exports = module.exports;` wrapper binding');
+      }
+      if (clientCode.includes('react/jsx-dev-runtime')) {
+        throw new Error('dist/dsh/client.js references react/jsx-dev-runtime (unsupported by DSH host)');
+      }
+      if (/react\.production(?:\.min)?\.js|react\.development\.js/.test(clientCode)) {
+        throw new Error('dist/dsh/client.js bundled a duplicate React runtime instead of using DSH host singleton');
+      }
+    }
+    if (existsSync(resolve(packages, 'dsh-plugin/dist/workshop')) ||
+        existsSync(resolve(packages, 'dsh-plugin/dist/enterprise-workshop'))) {
+      throw new Error('Retired obsolete bundle directory present under packages/dsh-plugin/dist/');
     }
     if (existsSync(dshGraphFile)) {
       const rawGraph = JSON.parse(await readFile(dshGraphFile, 'utf8'));
@@ -565,6 +653,6 @@ if (mode !== '--source-only') {
     if (workshopHostCode.trim().length === 0) {
       throw new Error('Empty Workshop bundle at dist/dsh-workshop/host.js');
     }
-    console.log('@worknerve/dsh-plugin dist/dsh/host.js physical split: lean everyday host verified');
+    console.log('@worknerve/dsh-plugin dist/dsh host+client physical split & ADR-0008 budgets verified');
   }
 }

@@ -15,6 +15,7 @@
     "typecheck": "node ./node_modules/typescript/bin/tsc -p tsconfig.json",
     "build": "nx run-many -t build --exclude dsh-worknerve",
     "architecture-check": "node scripts/check-architecture.mjs && node --test tests/architecture/*.test.mjs",
+    "test:layer0": "node scripts/check-architecture.mjs && node --test tests/architecture/*.test.mjs tests/integration/layer0-gates.test.mjs",
     "test": "node scripts/check-architecture.mjs && node --test tests/architecture/*.test.mjs tests/integration/*.test.mjs && pnpm test:unit && pnpm test:foundation && pnpm test:handover",
     "test:unit": "node --conditions=worknerve-source --test tests/unit/*.test.mjs",
     "test:integration": "node --test tests/integration/*.test.mjs",

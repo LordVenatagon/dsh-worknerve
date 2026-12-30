@@ -569,12 +569,12 @@ export function createLiveEnterpriseBindings(
       const outcome = detachSession(p.workspaceId, p.sessionId, p.target);
       onProposalEvent?.('proposal-resolved', { proposalId, status: 'confirmed', action: 'propose_unbind', subject });
       return Object.freeze({
+        ...outcome,
         ok: true as const,
         status: 200 as const,
         proposalId,
         resolution: 'confirmed' as const,
-        action: 'propose_unbind' as const,
-        ...outcome
+        action: 'propose_unbind' as const
       });
     }
 
