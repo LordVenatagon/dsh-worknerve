@@ -20,7 +20,31 @@ import { WORKNERVE_V2_BASE_PATH, type V2RouterAdmission } from './v2-http-router
  * - `GET /gitops/status`, `POST /gitops/subscribe`, `POST /gitops/check-update`,
  *   `POST /gitops/update`, `POST /gitops/rollback`
  * - `GET /profile/export`, `POST /profile/import`
+ * - `GET /discovery`, `POST /discovery/rescan`
  */
+
+export type ColdStartDiscoveredTool = Readonly<{
+  tool: 'git' | 'gh' | 'glab';
+  available: boolean;
+  authenticated: boolean;
+  label: string;
+}>;
+
+export type ColdStartDiscoveryReport = Readonly<{
+  ok: true;
+  status: 'scanning' | 'ready';
+  scannedAtMs: number;
+  calendarReady: boolean;
+  calendarDayCount: number;
+  workspaceDirs: readonly string[];
+  discoveredRepos: readonly Readonly<{ repoName: string; branch: string; remoteHost?: string }>[];
+  discoveredConfigFiles: readonly string[];
+  discoveredIcsFiles: readonly string[];
+  signedInTools: readonly ColdStartDiscoveredTool[];
+  connectedPlatformCount: number;
+  hasTeamConfig: boolean;
+  entityCount: number;
+}>;
 
 export type LoginRouteResult = Readonly<{
   ok: boolean;
@@ -62,6 +86,8 @@ export type V2Layer2RoutesDeps = Readonly<{
   gitops?: EnterpriseGitOpsManager;
   getProfileExportInput?: () => Promise<PersonalProfileExportInput> | PersonalProfileExportInput;
   applyImportedProfile?: (profile: PersonalProfileV2) => Promise<void> | void;
+  getColdStartDiscovery?: () => Promise<ColdStartDiscoveryReport> | ColdStartDiscoveryReport;
+  rescanColdStartDiscovery?: () => Promise<ColdStartDiscoveryReport> | ColdStartDiscoveryReport;
   fetchFn?: typeof fetch;
 }>;
 
@@ -186,8 +212,21 @@ const HANDLED_ROUTES = new Set([
   'POST /gitops/update',
   'POST /gitops/rollback',
   'GET /profile/export',
-  'POST /profile/import'
+  'POST /profile/import',
+  'GET /discovery',
+  'POST /discovery/rescan'
 ]);
+
+function createDefaultColdStartDiscoveryReport(): ColdStartDiscoveryReport {
+  return Object.freeze({
+    ok: true, status: 'ready', scannedAtMs: Date.now(),
+    calendarReady: false, calendarDayCount: 0,
+    workspaceDirs: Object.freeze([]), discoveredRepos: Object.freeze([]),
+    discoveredConfigFiles: Object.freeze([]), discoveredIcsFiles: Object.freeze([]),
+    signedInTools: Object.freeze([]),
+    connectedPlatformCount: 0, hasTeamConfig: false, entityCount: 0
+  });
+}
 
 export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
   const basePath = (deps.basePath ?? WORKNERVE_V2_BASE_PATH).replace(/\/+$/, '');
@@ -334,6 +373,22 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
         }
         await deps.applyImportedProfile?.(imported.profile);
         sendJson(res, { ok: true, profile: imported.profile }, 200);
+        return true;
+      }
+
+      if (routeKey === 'GET /discovery') {
+        const report = deps.getColdStartDiscovery
+          ? await deps.getColdStartDiscovery()
+          : createDefaultColdStartDiscoveryReport();
+        sendJson(res, report, 200);
+        return true;
+      }
+
+      if (routeKey === 'POST /discovery/rescan') {
+        const report = deps.rescanColdStartDiscovery
+          ? await deps.rescanColdStartDiscovery()
+          : (deps.getColdStartDiscovery ? await deps.getColdStartDiscovery() : createDefaultColdStartDiscoveryReport());
+        sendJson(res, report, 200);
         return true;
       }
 

@@ -86,7 +86,7 @@ async function openEphemeralDshSession(dshCtx: any): Promise<EphemeralSessionHan
   return { sessionId: `wn-capsule-${Date.now().toString(36)}` };
 }
 
-export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
+export const BottomCapsule = React.memo(function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
   const {
     dshCtx, viewSpec, canUndoView, selectedEntityId, lastTakeaway,
     onApplyViewSpec, onUndoView, onJumpToday, onQueryFacts, onPromoteSession,
@@ -193,7 +193,7 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
   const actions = [
     { id: 'risk', testId: 'wn-chip-group-risk', label: '按风险分组', active: viewSpec.groupBy === 'risk', onClick: () => runSpatial(() => onApplyViewSpec({ groupBy: 'risk', reason: '按风险分组' }), '已按风险维度重排') },
     { id: 'abn', testId: 'wn-chip-only-abnormal', label: '只看异常', active: isAbnormalOnly, onClick: () => runSpatial(() => onApplyViewSpec(isAbnormalOnly ? { filterEpistemic: [], reason: '恢复全部状态' } : { filterEpistemic: ['drifted', 'blind'], reason: '只看异常' }), isAbnormalOnly ? '已恢复全部事项' : '仅显示偏离与盲区事项') },
-    { id: 'owner', testId: 'wn-chip-group-owner', label: '按人分组', active: viewSpec.groupBy === 'owner', onClick: () => runSpatial(() => onApplyViewSpec({ groupBy: 'owner', reason: '按人分组' }), '已按负责人重排') },
+    { id: 'train', testId: 'wn-chip-group-train', label: '按交付批次', active: viewSpec.groupBy === 'release-train', onClick: () => runSpatial(() => onApplyViewSpec({ groupBy: 'release-train', reason: '按交付批次' }), '已按交付批次重排') },
     { id: 'today', testId: 'wn-chip-jump-today', label: '回到今天', active: false, onClick: () => runSpatial(onJumpToday, '已定位至今日基线') }
   ];
 
@@ -206,7 +206,7 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
       <div className="wn-island" data-expanded={expanded ? 'true' : 'false'} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ pointerEvents: 'auto', width: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {takeawayLines && (
           <>
-            <div data-testid="wn-capsule-takeaway" data-takeaway-kind={takeawayKind} role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: isSpatial ? 6 : 8, padding: isSpatial ? '5px 10px 5px 13px' : '8px 12px 8px 14px', fontSize: isSpatial ? 12 : 12.5, lineHeight: isSpatial ? 1.35 : 1.4, color: 'var(--wn-text-primary, #111827)' }}>
+            <div className="wn-island-reveal" data-testid="wn-capsule-takeaway" data-takeaway-kind={takeawayKind} role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: isSpatial ? 6 : 8, padding: isSpatial ? '5px 10px 5px 13px' : '8px 12px 8px 14px', fontSize: isSpatial ? 12 : 12.5, lineHeight: isSpatial ? 1.35 : 1.4, color: 'var(--wn-text-primary, #111827)' }}>
               <div style={isSpatial
                 ? { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--wn-text-secondary, #526072)' }
                 : { flex: 1, minWidth: 0, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', color: 'var(--wn-text-body, #334155)' }}>{takeawayLines}</div>
@@ -223,7 +223,7 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
         )}
         {showSuggestions && (
           <>
-            <div style={{ minHeight: 30, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', padding: '2px 10px' }}>
+            <div className="wn-island-reveal" style={{ minHeight: 30, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', padding: '2px 10px' }}>
               {actions.map(item => (
                 <button key={item.id} type="button" className="wn-island-action" data-testid={item.testId} data-active={item.active ? 'true' : 'false'} aria-pressed={item.active} onMouseDown={e => e.preventDefault()} onClick={item.onClick}>{item.label}</button>
               ))}
@@ -260,4 +260,4 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
       </div>
     </section>
   );
-}
+});

@@ -8,6 +8,7 @@ import { HierarchyTree } from './HierarchyTree.tsx';
 import { VerticalLeafTimeline } from './VerticalLeafTimeline.tsx';
 import { UnifiedLoginModal, type UnifiedGitOpsAction, type UnifiedGitOpsResult, type UnifiedLoginResult, type UnifiedLoginSubmitPayload, type UnifiedOssProbeResult, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult } from './UnifiedLoginModal.tsx';
 import { BottomCapsule } from './BottomCapsule.tsx';
+import { ColdStartDiscoveryCard, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
 
 /** Layer 4 Track B: Zen Single-Bar Top Chrome + Full-Width Layered Hybrid Stage + Omni-Island Shell. */
 
@@ -17,7 +18,7 @@ const ZOOM_ITEMS: readonly Readonly<{ preset: ViewZoomPreset; label: string }>[]
   { preset: 'day', label: '日' }, { preset: 'week', label: '周' }, { preset: 'month', label: '月' }, { preset: 'quarter', label: '季' }
 ]);
 const GROUP_OPTIONS: readonly CustomSelectOption<ViewGroupBy>[] = Object.freeze([
-  { value: 'space', label: '按空间' }, { value: 'risk', label: '按风险' }, { value: 'owner', label: '按负责人' }, { value: 'release-train', label: '按发版列车' }
+  { value: 'space', label: '按业务空间' }, { value: 'risk', label: '按风险紧迫度' }, { value: 'release-train', label: '按交付批次' }, { value: 'owner', label: '按协作人' }
 ]);
 const LAYER_LABELS: Readonly<Record<LayerId, string>> = Object.freeze({ delivery: '交付', code: '代码', ci: '构建', calendar: '日历', pain: '风险预警', personal: '个人' });
 const LEGEND_ITEMS = Object.freeze([
@@ -34,12 +35,10 @@ export type WorkNerveV2AppProps = Readonly<{
 }>;
 
 const SUMMARY_REPS: readonly [RegExp, string][] = [
-  [/\(\s*ci\.deploy\.sit\s*:\s*(?:failure|failed)\s*\)/gi, '（测试环境发布失败）'],
-  [/\(\s*ci\.deploy\.uat\s*:\s*(?:failure|failed)\s*\)/gi, '（预发环境发布失败）'],
-  [/\(\s*ci\.deploy\.prod\s*:\s*(?:failure|failed)\s*\)/gi, '（正式环境发布失败）'],
-  [/\bci\.deploy\.sit\b/gi, '测试环境发布'], [/\bci\.deploy\.uat\b/gi, '预发环境发布'], [/\bci\.deploy\.prod\b/gi, '正式环境发布'],
-  [/\bvcs\.merge\b/gi, '代码合入'], [/\bportal\.lifecycle\b/gi, '门户状态'],
-  [/\s*\[anchored=([^,\]]+),\s*fanout=(\d+)\]/gi, '（波及 $2 项关联）'], [/\(fail-closed drifted\)/gi, '（已保护性标记偏离）']
+  [/\(\s*ci\.deploy\.sit\s*:\s*(?:failure|failed)\s*\)/gi, '（测试环境发布失败）'], [/\(\s*ci\.deploy\.uat\s*:\s*(?:failure|failed)\s*\)/gi, '（预发环境发布失败）'],
+  [/\(\s*ci\.deploy\.prod\s*:\s*(?:failure|failed)\s*\)/gi, '（正式环境发布失败）'], [/\bci\.deploy\.sit\b/gi, '测试环境发布'],
+  [/\bci\.deploy\.uat\b/gi, '预发环境发布'], [/\bci\.deploy\.prod\b/gi, '正式环境发布'], [/\bvcs\.merge\b/gi, '代码合入'],
+  [/\bportal\.lifecycle\b/gi, '门户状态'], [/\s*\[anchored=([^,\]]+),\s*fanout=(\d+)\]/gi, '（波及 $2 项关联）'], [/\(fail-closed drifted\)/gi, '（已保护性标记偏离）']
 ];
 const readDshCtxTheme = (dshCtx: any): 'dark' | 'light' => {
   try {
@@ -54,13 +53,10 @@ function formatToolTakeaway(query: string, res: Readonly<Record<string, unknown>
   if (!res || res.ok === false) return `查询未命中：${typeof res?.error === 'string' ? res.error : query}`;
   const entities = Array.isArray(res.entities) ? (res.entities as Array<Record<string, unknown>>) : [];
   const pains = Array.isArray(res.activePains) ? (res.activePains as Array<Record<string, unknown>>) : [];
-  const lines: string[] = [
-    entities.length > 0
-      ? `命中 ${entities.length} 项：${entities.slice(0, 2).map(e => `${String(e.id ?? '')} ${String(e.title ?? '')} [${formatStatusLabel(String(e.displayStatus ?? ''))}]${e.advancedByCodeOrCi ? '（进展已自动推进·门户未更新）' : ''}`).join('；')}`
-      : `未找到与「${query}」直接匹配的事项。`
-  ];
-  if (pains.length > 0) lines.push(`风险提醒 ${pains.length} 项：${humanizeSummaryText(String(pains[0]?.summary ?? ''))}`);
-  return lines.slice(0, 2).join('\n');
+  const head = entities.length > 0
+    ? `命中 ${entities.length} 项：${entities.slice(0, 2).map(e => `${String(e.id ?? '')} ${String(e.title ?? '')} [${formatStatusLabel(String(e.displayStatus ?? ''))}]${e.advancedByCodeOrCi ? '（进展已自动推进·门户未更新）' : ''}`).join('；')}`
+    : `未找到与「${query}」直接匹配的事项。`;
+  return pains.length > 0 ? `${head}\n风险提醒 ${pains.length} 项：${humanizeSummaryText(String(pains[0]?.summary ?? ''))}` : head;
 }
 
 const layerToggleStyle = (active: boolean): React.CSSProperties => ({
@@ -72,58 +68,71 @@ const primaryBtnStyle: React.CSSProperties = {
   height: 28, padding: '0 12px', borderRadius: 8, border: 'none', fontSize: 12, fontWeight: 600,
   cursor: 'pointer', whiteSpace: 'nowrap', background: 'var(--wn-accent-active, #0b7a6b)', color: 'var(--wn-accent-on, #ffffff)'
 };
-const subtleBtnStyle: React.CSSProperties = {
-  height: 28, padding: '0 11px', borderRadius: 8, fontSize: 12, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap',
-  border: '1px solid var(--wn-border-strong, #dde4ec)', background: 'var(--wn-bg-page, #ffffff)', color: 'var(--wn-text-body, #334155)'
-};
 
 export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const { dshCtx, themeId, basePath = '/__worknerve/v2', fetchImpl } = props;
   const ownedStoreRef = useRef<WorkNerveV2Store | null>(null);
   if (!props.store && !ownedStoreRef.current) {
-    ownedStoreRef.current = createWorkNerveV2Store({
-      basePath, initialSnapshot: props.initialSnapshot, initialViewSpec: props.initialViewSpec,
-      fetchImpl, enableSse: props.enableSse ?? !props.initialSnapshot
-    });
+    ownedStoreRef.current = createWorkNerveV2Store({ basePath, initialSnapshot: props.initialSnapshot, initialViewSpec: props.initialViewSpec, fetchImpl, enableSse: props.enableSse ?? !props.initialSnapshot });
   }
   const store = props.store ?? ownedStoreRef.current!;
-  useEffect(() => () => { if (ownedStoreRef.current) { ownedStoreRef.current.destroy(); ownedStoreRef.current = null; } }, []);
+  useEffect(() => () => { ownedStoreRef.current?.destroy(); ownedStoreRef.current = null; }, []);
 
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const containerRef = useRef<HTMLDivElement | null>(null), stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null), rendererRef = useRef<TimelineCanvasRenderer | null>(null);
-  const capsuleInputRef = useRef<HTMLInputElement | null>(null);
-  const viewTriggerRef = useRef<HTMLButtonElement | null>(null), viewPopoverRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ x: number; y: number; centerDateMs: number; scrollY: number; moved: boolean } | null>(null);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const capsuleInputRef = useRef<HTMLInputElement | null>(null), viewTriggerRef = useRef<HTMLButtonElement | null>(null), viewPopoverRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ x: number; y: number; centerDateMs: number; scrollY: number; moved: boolean; lastX: number; lastY: number; lastT: number; vx: number; vy: number } | null>(null);
+  const dragRafRef = useRef<number | null>(null), pendingCamRef = useRef<TimelineCamera | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null), exitLeafTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null), returnStageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [hoverCard, setHoverCard] = useState<{ entityId: string; x: number; y: number } | null>(null);
-  const [hoverCardPinned, setHoverCardPinned] = useState(false);
-  const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
-  const [capsuleFocused, setCapsuleFocused] = useState(false);
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [viewMenuPos, setViewMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [liveSearch, setLiveSearch] = useState<string | null>(null);
-  const [clearSignal, setClearSignal] = useState(0);
+  const [hoverCard, setHoverCard] = useState<{ entityId: string; x: number; y: number } | null>(null), [hoverCardPinned, setHoverCardPinned] = useState(false);
+  const [isDraggingCanvas, setIsDraggingCanvas] = useState(false), [capsuleFocused, setCapsuleFocused] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false), [viewMenuPos, setViewMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [liveSearch, setLiveSearch] = useState<string | null>(null), [clearSignal, setClearSignal] = useState(0);
+  const [exitingLeaf, setExitingLeaf] = useState<ProjectedEntity | null>(null), [returningToStage, setReturningToStage] = useState(false);
   const effectiveBottomSafePadding = state.lastTakeaway && capsuleFocused ? 148 : state.lastTakeaway ? 118 : capsuleFocused ? 102 : RESTING_BOTTOM_SAFE_PADDING;
-  const [camera, setCamera] = useState<TimelineCamera>(() => ({
-    centerDateMs: Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'day'],
-    scrollY: 0, viewportWidth: 1200, viewportHeight: 620, bottomSafePadding: RESTING_BOTTOM_SAFE_PADDING
-  }));
+  const [camera, setCamera] = useState<TimelineCamera>(() => ({ centerDateMs: Date.now(), pxPerDay: ZOOM_PX[state.viewSpec.zoomPreset ?? 'day'], scrollY: 0, viewportWidth: 1200, viewportHeight: 620, bottomSafePadding: RESTING_BOTTOM_SAFE_PADDING }));
+  const cameraRef = useRef(camera), prevCameraStateRef = useRef(camera);
+  if (prevCameraStateRef.current !== camera) { prevCameraStateRef.current = camera; cameraRef.current = camera; }
+  const latestRenderInputsRef = useRef<{ layout: ReturnType<typeof buildTimelineLayout> | null; snapshot: ProjectedWorkspaceSnapshot | null; viewSpec: ViewSpecV2; themeMode: 'dark' | 'light'; selectedEntityId: string | null; hoveredEntityId: string | null; activeLeaf: boolean }>({ layout: null, snapshot: null, viewSpec: state.viewSpec, themeMode: 'light', selectedEntityId: null, hoveredEntityId: null, activeLeaf: false });
+  const resolveWin = () => containerRef.current?.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+  const animator = useMemo(() => createCameraAnimator(() => containerRef.current?.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)), []);
+  const prevZoomPresetRef = useRef(state.viewSpec.zoomPreset);
+
+  const paintCanvasDirect = useCallback((nextCam: TimelineCamera) => {
+    cameraRef.current = nextCam; const r = rendererRef.current, inp = latestRenderInputsRef.current;
+    if (r && inp.layout && inp.snapshot && !inp.activeLeaf) r.render(inp.layout, inp.snapshot, inp.viewSpec, nextCam, inp.themeMode, inp.selectedEntityId, inp.hoveredEntityId);
+  }, []);
+  const cancelDragRaf = useCallback(() => {
+    if (dragRafRef.current !== null) { const w = resolveWin(); (w?.cancelAnimationFrame?.bind(w) ?? (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null))?.(dragRafRef.current); dragRafRef.current = null; }
+    pendingCamRef.current = null;
+  }, []);
+  const scheduleHorizontalPaint = useCallback((nextCam: TimelineCamera) => {
+    cameraRef.current = nextCam; pendingCamRef.current = nextCam;
+    if (dragRafRef.current !== null) return;
+    const w = resolveWin(), req = w?.requestAnimationFrame?.bind(w) ?? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+    if (!req) { pendingCamRef.current = null; paintCanvasDirect(nextCam); return; }
+    dragRafRef.current = req(() => { dragRafRef.current = null; const cam = pendingCamRef.current; pendingCamRef.current = null; if (cam) paintCanvasDirect(cam); });
+  }, [paintCanvasDirect]);
+  const applyCamera = useCallback((updater: (prev: TimelineCamera) => TimelineCamera, commitReact = false) => {
+    const prev = cameraRef.current, next = updater(prev);
+    if (next === prev) { if (commitReact) setCamera(next); return; }
+    if (!commitReact && next.scrollY === prev.scrollY && next.viewportWidth === prev.viewportWidth && next.viewportHeight === prev.viewportHeight && next.bottomSafePadding === prev.bottomSafePadding) paintCanvasDirect(next);
+    else { cameraRef.current = next; setCamera(next); }
+  }, [paintCanvasDirect]);
 
   const clearHoverTimer = useCallback(() => { if (hoverTimerRef.current !== null) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; } }, []);
-  const scheduleHoverClear = useCallback(() => {
-    clearHoverTimer();
-    hoverTimerRef.current = setTimeout(() => { hoverTimerRef.current = null; setHoverCard(null); store.hoverEntity(null); }, 200);
-  }, [clearHoverTimer, store]);
-  const handleTreeHoverEntity = useCallback((entityId: string | null) => {
-    clearHoverTimer(); setHoverCardPinned(false); setHoverCard(null); store.hoverEntity(entityId);
-  }, [clearHoverTimer, store]);
-  useEffect(() => clearHoverTimer, [clearHoverTimer]);
-  useEffect(() => { setCamera(prev => (prev.bottomSafePadding === effectiveBottomSafePadding ? prev : { ...prev, bottomSafePadding: effectiveBottomSafePadding })); }, [effectiveBottomSafePadding]);
+  const scheduleHoverClear = useCallback(() => { clearHoverTimer(); hoverTimerRef.current = setTimeout(() => { hoverTimerRef.current = null; setHoverCard(null); store.hoverEntity(null); }, 200); }, [clearHoverTimer, store]);
+  const handleTreeHoverEntity = useCallback((entityId: string | null) => { clearHoverTimer(); setHoverCardPinned(false); setHoverCard(null); store.hoverEntity(entityId); }, [clearHoverTimer, store]);
+  useEffect(() => () => {
+    clearHoverTimer(); animator.cancel(); cancelDragRaf();
+    if (exitLeafTimerRef.current !== null) { clearTimeout(exitLeafTimerRef.current); exitLeafTimerRef.current = null; }
+    if (returnStageTimerRef.current !== null) { clearTimeout(returnStageTimerRef.current); returnStageTimerRef.current = null; }
+  }, [animator, cancelDragRaf, clearHoverTimer]);
+  useEffect(() => { setCamera(() => { const b = cameraRef.current; return b.bottomSafePadding === effectiveBottomSafePadding ? b : { ...b, bottomSafePadding: effectiveBottomSafePadding }; }); }, [effectiveBottomSafePadding]);
 
-  const [domThemeOverride, setDomThemeOverride] = useState<'dark' | 'light' | null>(null);
-  const [hostTheme, setHostTheme] = useState<'dark' | 'light'>(() => readDshCtxTheme(dshCtx));
+  const [domThemeOverride, setDomThemeOverride] = useState<'dark' | 'light' | null>(null), [hostTheme, setHostTheme] = useState<'dark' | 'light'>(() => readDshCtxTheme(dshCtx));
   const themeMode: 'dark' | 'light' = domThemeOverride ?? (typeof themeId === 'string' ? resolveDshThemeMode(themeId) : hostTheme);
   const themeModeRef = useRef(themeMode); themeModeRef.current = themeMode;
   useEffect(() => { setDomThemeOverride(null); }, [themeId]);
@@ -133,30 +142,13 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     const offs = [dshCtx?.theme?.onDidChange?.(syncHost), dshCtx?.theme?.subscribe?.(syncHost)];
     return () => { for (const o of offs) { try { if (typeof o === 'function') o(); else o?.dispose?.(); } catch { /* ignore */ } } };
   }, [dshCtx]);
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof MutationObserver === 'undefined') return;
-    const mo = new MutationObserver(() => {
-      const attr = el.getAttribute('data-wn-theme');
-      if ((attr === 'dark' || attr === 'light') && attr !== themeModeRef.current) setDomThemeOverride(attr);
-    });
-    mo.observe(el, { attributes: true, attributeFilter: ['data-wn-theme'] });
-    return () => mo.disconnect();
-  }, []);
+  useEffect(() => { const el = containerRef.current; if (!el || typeof MutationObserver === 'undefined') return; const mo = new MutationObserver(() => { const attr = el.getAttribute('data-wn-theme'); if ((attr === 'dark' || attr === 'light') && attr !== themeModeRef.current) setDomThemeOverride(attr); }); mo.observe(el, { attributes: true, attributeFilter: ['data-wn-theme'] }); return () => mo.disconnect(); }, []);
   useEffect(() => { ensureWorkNerveV2Styles(containerRef.current?.ownerDocument); }, []);
-  useEffect(() => { const p = state.viewSpec.zoomPreset; if (p && ZOOM_PX[p]) setCamera(prev => ({ ...prev, pxPerDay: ZOOM_PX[p] })); }, [state.viewSpec.zoomPreset]);
+  useEffect(() => { const p = state.viewSpec.zoomPreset; if (p && ZOOM_PX[p] && prevZoomPresetRef.current !== p) { prevZoomPresetRef.current = p; animator.glideTo(() => cameraRef.current, applyCamera, { pxPerDay: ZOOM_PX[p] }, 240); } }, [state.viewSpec.zoomPreset, animator, applyCamera]);
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
-        e.preventDefault();
-        const input = capsuleInputRef.current ?? el.querySelector<HTMLInputElement>('[data-testid="wn-bottom-capsule"] input');
-        input?.focus(); input?.select();
-      }
-    };
-    el.addEventListener('keydown', onKeyDown);
-    return () => el.removeEventListener('keydown', onKeyDown);
+    const el = containerRef.current; if (!el) return;
+    const onKeyDown = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) { e.preventDefault(); const input = capsuleInputRef.current ?? el.querySelector<HTMLInputElement>('[data-testid="wn-bottom-capsule"] input'); input?.focus(); input?.select(); } };
+    el.addEventListener('keydown', onKeyDown); return () => el.removeEventListener('keydown', onKeyDown);
   }, []);
   const syncViewPopoverPos = useCallback(() => {
     const trigger = viewTriggerRef.current;
@@ -168,10 +160,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   useEffect(() => {
     if (!viewMenuOpen) return;
     const doc = viewTriggerRef.current?.ownerDocument ?? document, win = doc.defaultView ?? window;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node | null;
-      if (!viewTriggerRef.current?.contains(t) && !viewPopoverRef.current?.contains(t) && !(t instanceof Element && t.closest('[role="listbox"]'))) setViewMenuOpen(false);
-    };
+    const onDown = (e: MouseEvent) => { const t = e.target as Node | null; if (!viewTriggerRef.current?.contains(t) && !viewPopoverRef.current?.contains(t) && !(t instanceof Element && t.closest('[role="listbox"]'))) setViewMenuOpen(false); };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); setViewMenuOpen(false); viewTriggerRef.current?.focus(); } };
     doc.addEventListener('mousedown', onDown, true); doc.addEventListener('keydown', onKey); win.addEventListener('resize', syncViewPopoverPos);
     return () => { doc.removeEventListener('mousedown', onDown, true); doc.removeEventListener('keydown', onKey); win.removeEventListener('resize', syncViewPopoverPos); };
@@ -187,57 +176,70 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const activePainTotal = useMemo(() => (state.snapshot?.pains ?? []).filter(p => !p.presentationMuted).length, [state.snapshot]);
   const staleSources = useMemo(() => (state.snapshot?.sources ?? []).filter(s => s.health !== 'fresh'), [state.snapshot]);
   const leafEntity = useMemo<ProjectedEntity | null>(() => (state.viewSpec.verticalLeafEntityId && state.snapshot ? (state.snapshot.entities.find(e => e.id === state.viewSpec.verticalLeafEntityId) ?? null) : null), [state.snapshot, state.viewSpec.verticalLeafEntityId]);
+  const activeLeaf = leafEntity ?? exitingLeaf;
+  latestRenderInputsRef.current = { layout, snapshot: state.snapshot, viewSpec: effectiveViewSpec, themeMode, selectedEntityId: state.selectedEntityId, hoveredEntityId: state.hoveredEntityId, activeLeaf: Boolean(activeLeaf) };
   const hoveredCardEntity = useMemo<ProjectedEntity | null>(() => (hoverCard && state.snapshot ? (state.snapshot.entities.find(e => e.id === hoverCard.entityId) ?? null) : null), [hoverCard, state.snapshot]);
   const clampScrollY = useCallback((rawY: number, totalHeight: number, viewportHeight: number) => Math.max(0, Math.min(Math.max(0, totalHeight + effectiveBottomSafePadding - Math.max(120, viewportHeight - TIMELINE_HEADER_HEIGHT)), rawY)), [effectiveBottomSafePadding]);
-  useEffect(() => { const ms = parseCivilDateMs(state.viewSpec.scrollToDate); if (ms !== null) setCamera(prev => ({ ...prev, centerDateMs: ms })); }, [state.viewSpec.scrollToDate]);
+  useEffect(() => { const ms = parseCivilDateMs(state.viewSpec.scrollToDate); if (ms !== null) animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: ms }, 260); }, [state.viewSpec.scrollToDate, animator, applyCamera]);
 
   const focusTargetId = state.selectedEntityId ?? state.viewSpec.focusEntityId ?? null;
   useEffect(() => {
-    if (!focusTargetId || !layout) return;
+    if (!focusTargetId || !layout || activeLeaf) return;
     const row = layout.rows.find(r => r.kind === 'entity' && r.entity?.id === focusTargetId);
     if (!row?.entity) return;
-    const dateMs = parseCivilDateMs(row.entity.currentPlanDate ?? row.entity.startDate);
-    setCamera(prev => {
-      const safeVisH = Math.max(60, prev.viewportHeight - TIMELINE_HEADER_HEIGHT - effectiveBottomSafePadding);
-      let nextScrollY = prev.scrollY;
-      if (row.topY < prev.scrollY) nextScrollY = clampScrollY(row.topY, layout.totalHeight, prev.viewportHeight);
-      else if (row.topY + row.height > prev.scrollY + safeVisH) nextScrollY = clampScrollY(row.topY + row.height - safeVisH, layout.totalHeight, prev.viewportHeight);
-      let nextCenter = prev.centerDateMs;
-      if (dateMs !== null) {
-        const halfSpanMs = ((prev.viewportWidth / 2) / prev.pxPerDay) * MS_PER_DAY;
-        if (dateMs < prev.centerDateMs - halfSpanMs * 0.85 || dateMs > prev.centerDateMs + halfSpanMs * 0.85) nextCenter = dateMs;
-      }
-      return nextScrollY === prev.scrollY && nextCenter === prev.centerDateMs ? prev : { ...prev, scrollY: nextScrollY, centerDateMs: nextCenter };
-    });
-  }, [focusTargetId, layout, effectiveBottomSafePadding, clampScrollY]);
+    const prev = cameraRef.current, dateMs = parseCivilDateMs(row.entity.currentPlanDate ?? row.entity.startDate);
+    const safeVisH = Math.max(60, prev.viewportHeight - TIMELINE_HEADER_HEIGHT - effectiveBottomSafePadding);
+    let nextScrollY = prev.scrollY, nextCenter = prev.centerDateMs;
+    if (row.topY < prev.scrollY) nextScrollY = clampScrollY(row.topY, layout.totalHeight, prev.viewportHeight);
+    else if (row.topY + row.height > prev.scrollY + safeVisH) nextScrollY = clampScrollY(row.topY + row.height - safeVisH, layout.totalHeight, prev.viewportHeight);
+    if (dateMs !== null) {
+      const halfSpanMs = ((prev.viewportWidth / 2) / prev.pxPerDay) * MS_PER_DAY;
+      if (dateMs < prev.centerDateMs - halfSpanMs * 0.85 || dateMs > prev.centerDateMs + halfSpanMs * 0.85) nextCenter = dateMs;
+    }
+    if (nextScrollY !== prev.scrollY || nextCenter !== prev.centerDateMs) {
+      animator.glideTo(() => cameraRef.current, applyCamera, { ...(nextScrollY !== prev.scrollY ? { scrollY: nextScrollY } : {}), ...(nextCenter !== prev.centerDateMs ? { centerDateMs: nextCenter } : {}) }, 260);
+    }
+  }, [focusTargetId, layout, activeLeaf, effectiveBottomSafePadding, clampScrollY, animator, applyCamera]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-    const syncSize = () => {
-      const rect = stage.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) setCamera(prev => Math.abs(prev.viewportWidth - rect.width) < 1 && Math.abs(prev.viewportHeight - rect.height) < 1 ? prev : { ...prev, viewportWidth: Math.round(rect.width), viewportHeight: Math.round(rect.height) });
-    };
+    const syncSize = () => { const w = stage.clientWidth, h = stage.clientHeight; if (w > 0 && h > 0) setCamera(() => { const b = cameraRef.current; return Math.abs(b.viewportWidth - w) < 1 && Math.abs(b.viewportHeight - h) < 1 ? b : { ...b, viewportWidth: Math.round(w), viewportHeight: Math.round(h) }; }); };
     syncSize();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncSize); ro.observe(stage);
-    return () => ro.disconnect();
-  }, [leafEntity]);
-  useEffect(() => {
+    const ro = new ResizeObserver(syncSize); ro.observe(stage); return () => ro.disconnect();
+  }, [activeLeaf]);
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || leafEntity) { rendererRef.current?.destroy(); rendererRef.current = null; return; }
+    if (!canvas || activeLeaf) { rendererRef.current?.destroy(); rendererRef.current = null; return; }
     const renderer = createTimelineCanvasRenderer(canvas); rendererRef.current = renderer;
     return () => { renderer.destroy(); if (rendererRef.current === renderer) rendererRef.current = null; };
-  }, [leafEntity]);
-  useEffect(() => {
-    if (!rendererRef.current || !layout || !state.snapshot || leafEntity) return;
-    const draw = () => rendererRef.current?.render(layout, state.snapshot!, effectiveViewSpec, camera, themeMode, state.selectedEntityId, state.hoveredEntityId);
-    if (typeof requestAnimationFrame === 'function') { const raf = requestAnimationFrame(draw); return () => cancelAnimationFrame(raf); }
-    draw();
-  }, [layout, state.snapshot, effectiveViewSpec, camera, themeMode, state.selectedEntityId, state.hoveredEntityId, leafEntity]);
+  }, [activeLeaf]);
+  useLayoutEffect(() => {
+    if (!rendererRef.current || !layout || !state.snapshot || activeLeaf) return;
+    rendererRef.current.render(layout, state.snapshot, effectiveViewSpec, cameraRef.current, themeMode, state.selectedEntityId, state.hoveredEntityId);
+  }, [layout, state.snapshot, effectiveViewSpec, camera, themeMode, state.selectedEntityId, state.hoveredEntityId, activeLeaf]);
+  useEffect(() => { if (exitingLeaf && state.viewSpec.verticalLeafEntityId && state.viewSpec.verticalLeafEntityId !== exitingLeaf.id) { if (exitLeafTimerRef.current !== null) { clearTimeout(exitLeafTimerRef.current); exitLeafTimerRef.current = null; } setExitingLeaf(null); } }, [exitingLeaf, state.viewSpec.verticalLeafEntityId]);
 
-  const handleEnterVerticalLeaf = useCallback((entityId: string) => { clearHoverTimer(); setHoverCardPinned(false); setHoverCard(null); setIsDraggingCanvas(false); store.enterVerticalLeaf(entityId, { scrollY: camera.scrollY, centerDateMs: camera.centerDateMs, pxPerDay: camera.pxPerDay }); }, [camera.centerDateMs, camera.pxPerDay, camera.scrollY, clearHoverTimer, store]);
-  const handleExitVerticalLeaf = useCallback(() => { const r = store.exitVerticalLeaf(); if (r) setCamera(prev => ({ ...prev, scrollY: r.scrollY, centerDateMs: r.centerDateMs, pxPerDay: r.pxPerDay })); }, [store]);
+  const handleEnterVerticalLeaf = useCallback((entityId: string) => {
+    clearHoverTimer(); animator.cancel(); cancelDragRaf();
+    if (exitLeafTimerRef.current !== null) { clearTimeout(exitLeafTimerRef.current); exitLeafTimerRef.current = null; }
+    setExitingLeaf(null); setReturningToStage(false); setHoverCardPinned(false); setHoverCard(null); setIsDraggingCanvas(false);
+    const c = cameraRef.current; store.enterVerticalLeaf(entityId, { scrollY: c.scrollY, centerDateMs: c.centerDateMs, pxPerDay: c.pxPerDay });
+  }, [animator, cancelDragRaf, clearHoverTimer, store]);
+  const handleExitVerticalLeaf = useCallback(() => {
+    if (exitLeafTimerRef.current !== null) return;
+    const win = resolveWin();
+    const finishExit = () => {
+      exitLeafTimerRef.current = null; const r = store.exitVerticalLeaf(); setExitingLeaf(null);
+      if (r) { animator.cancel(); setCamera(() => ({ ...cameraRef.current, scrollY: r.scrollY, centerDateMs: r.centerDateMs, pxPerDay: r.pxPerDay })); }
+      if (!store.getState().viewSpec.verticalLeafEntityId && !prefersReducedMotion(win)) {
+        setReturningToStage(true); if (returnStageTimerRef.current !== null) clearTimeout(returnStageTimerRef.current);
+        returnStageTimerRef.current = setTimeout(() => { returnStageTimerRef.current = null; setReturningToStage(false); }, 240);
+      }
+    };
+    if (leafEntity && !prefersReducedMotion(win)) { setExitingLeaf(leafEntity); exitLeafTimerRef.current = setTimeout(finishExit, 150); } else finishExit();
+  }, [animator, leafEntity, store]);
   const handleToggleLayer = useCallback((layerId: LayerId) => {
     const cur = state.viewSpec.activeLayers, next = cur.includes(layerId) ? cur.filter(id => id !== layerId) : [...cur, layerId];
     if (next.length > 0) void store.updateViewSpec({ activeLayers: next });
@@ -245,70 +247,64 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
   useEffect(() => {
     const stage = stageRef.current;
-    if (!stage || leafEntity) return;
+    if (!stage || activeLeaf) return;
     const onWheel = (e: WheelEvent) => {
       if (!layout) return;
-      e.preventDefault();
-      if (e.ctrlKey || e.metaKey) setCamera(prev => zoomCameraAtPointer(prev, e.clientX - stage.getBoundingClientRect().left, e.deltaY < 0 ? 1.15 : 1 / 1.15));
-      else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        setCamera(prev => ({ ...prev, centerDateMs: prev.centerDateMs + (delta / prev.pxPerDay) * MS_PER_DAY }));
-      } else setCamera(prev => ({ ...prev, scrollY: clampScrollY(prev.scrollY + e.deltaY, layout.totalHeight, prev.viewportHeight) }));
+      e.preventDefault(); animator.cancel(); const prev = cameraRef.current;
+      if (e.ctrlKey || e.metaKey) scheduleHorizontalPaint(zoomCameraAtPointer(prev, e.clientX - stage.getBoundingClientRect().left, e.deltaY < 0 ? 1.15 : 1 / 1.15));
+      else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) scheduleHorizontalPaint({ ...prev, centerDateMs: prev.centerDateMs + ((Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / prev.pxPerDay) * MS_PER_DAY });
+      else { cancelDragRaf(); const sy = clampScrollY(prev.scrollY + e.deltaY, layout.totalHeight, prev.viewportHeight); if (sy !== prev.scrollY) { const next = { ...prev, scrollY: sy }; cameraRef.current = next; setCamera(next); } }
     };
-    stage.addEventListener('wheel', onWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', onWheel);
-  }, [clampScrollY, layout, leafEntity]);
-
-  useEffect(() => {
-    if (!layout) return;
-    setCamera(prev => { const c = clampScrollY(prev.scrollY, layout.totalHeight, prev.viewportHeight); return c === prev.scrollY ? prev : { ...prev, scrollY: c }; });
-  }, [clampScrollY, layout?.totalHeight, camera.viewportHeight]);
+    stage.addEventListener('wheel', onWheel, { passive: false }); return () => { stage.removeEventListener('wheel', onWheel); cancelDragRaf(); };
+  }, [activeLeaf, animator, cancelDragRaf, clampScrollY, layout, scheduleHorizontalPaint]);
+  useEffect(() => { if (layout) setCamera(() => { const b = cameraRef.current, c = clampScrollY(b.scrollY, layout.totalHeight, b.viewportHeight); return c === b.scrollY ? b : { ...b, scrollY: c }; }); }, [clampScrollY, layout?.totalHeight, camera.viewportHeight]);
 
   const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
-    dragRef.current = { x: e.clientX, y: e.clientY, centerDateMs: camera.centerDateMs, scrollY: camera.scrollY, moved: false };
-    setIsDraggingCanvas(true);
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-  }, [camera.centerDateMs, camera.scrollY]);
-
+    animator.cancel(); const now = typeof performance !== 'undefined' ? performance.now() : Date.now(), c = cameraRef.current;
+    dragRef.current = { x: e.clientX, y: e.clientY, centerDateMs: c.centerDateMs, scrollY: c.scrollY, moved: false, lastX: e.clientX, lastY: e.clientY, lastT: now, vx: 0, vy: 0 };
+    setIsDraggingCanvas(true); try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }, [animator]);
   const handleCanvasPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect(), localX = e.clientX - rect.left, localY = e.clientY - rect.top, drag = dragRef.current;
     if (drag && layout) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true;
-      if (drag.moved) setCamera(prev => ({ ...prev, centerDateMs: drag.centerDateMs - (dx / prev.pxPerDay) * MS_PER_DAY, scrollY: clampScrollY(drag.scrollY - dy, layout.totalHeight, prev.viewportHeight) }));
+      if (drag.moved) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now(), dt = now - drag.lastT;
+        if (dt > 0 && dt < 120) { drag.vx = drag.vx * 0.45 + ((e.clientX - drag.lastX) / dt) * 0.55; drag.vy = drag.vy * 0.45 + ((e.clientY - drag.lastY) / dt) * 0.55; }
+        drag.lastX = e.clientX; drag.lastY = e.clientY; drag.lastT = now;
+        const prev = cameraRef.current, sy = clampScrollY(drag.scrollY - dy, layout.totalHeight, prev.viewportHeight), nextCam: TimelineCamera = { ...prev, centerDateMs: drag.centerDateMs - (dx / prev.pxPerDay) * MS_PER_DAY, scrollY: sy };
+        if (sy === prev.scrollY) scheduleHorizontalPaint(nextCam); else { cancelDragRaf(); cameraRef.current = nextCam; setCamera(nextCam); }
+      }
       return;
     }
     if (!layout || !state.snapshot) return;
-    const nextId = hitTestTimelinePoint(layout, state.snapshot, camera, localX, localY).entity?.id ?? null;
-    if (nextId) {
-      clearHoverTimer();
-      if (nextId !== state.hoveredEntityId || hoverCard?.entityId !== nextId) {
-        store.hoverEntity(nextId);
-        setHoverCard({ entityId: nextId, x: localX, y: localY });
-      }
-    } else if ((state.hoveredEntityId || hoverCard) && !hoverCardPinned) scheduleHoverClear();
-  }, [camera, clampScrollY, clearHoverTimer, hoverCard, hoverCardPinned, layout, scheduleHoverClear, state.hoveredEntityId, state.snapshot, store]);
-
+    const nextId = hitTestTimelinePoint(layout, state.snapshot, cameraRef.current, localX, localY).entity?.id ?? null;
+    if (nextId) { clearHoverTimer(); if (nextId !== state.hoveredEntityId || hoverCard?.entityId !== nextId) { store.hoverEntity(nextId); setHoverCard({ entityId: nextId, x: localX, y: localY }); } }
+    else if ((state.hoveredEntityId || hoverCard) && !hoverCardPinned) scheduleHoverClear();
+  }, [cancelDragRaf, clampScrollY, clearHoverTimer, hoverCard, hoverCardPinned, layout, scheduleHorizontalPaint, scheduleHoverClear, state.hoveredEntityId, state.snapshot, store]);
   const handleCanvasPointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current; dragRef.current = null; setIsDraggingCanvas(false);
+    const drag = dragRef.current, hadPending = pendingCamRef.current !== null;
+    dragRef.current = null; cancelDragRaf(); setIsDraggingCanvas(false);
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    if (!drag || drag.moved || !layout || !state.snapshot) return;
-    const rect = e.currentTarget.getBoundingClientRect(), hit = hitTestTimelinePoint(layout, state.snapshot, camera, e.clientX - rect.left, e.clientY - rect.top);
-    if (hit.row?.kind === 'group' && hit.row.groupId) store.toggleGroup(hit.row.groupId);
-    else if (hit.entity) handleEnterVerticalLeaf(hit.entity.id);
-  }, [camera, handleEnterVerticalLeaf, layout, state.snapshot, store]);
-
-  const handleCanvasPointerCancel = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-    dragRef.current = null; setIsDraggingCanvas(false);
-    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-  }, []);
-
+    if (!drag || !layout || !state.snapshot) return;
+    if (drag.moved) {
+      if (hadPending) paintCanvasDirect(cameraRef.current);
+      setCamera(cameraRef.current);
+      const age = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - drag.lastT;
+      if (age < 90 && Math.hypot(drag.vx, drag.vy) > 0.25) animator.flick(() => cameraRef.current, applyCamera, drag.vx, drag.vy, y => clampScrollY(y, layout.totalHeight, cameraRef.current.viewportHeight));
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect(), hit = hitTestTimelinePoint(layout, state.snapshot, cameraRef.current, e.clientX - rect.left, e.clientY - rect.top);
+    if (hit.row?.kind === 'group' && hit.row.groupId) store.toggleGroup(hit.row.groupId); else if (hit.entity) handleEnterVerticalLeaf(hit.entity.id);
+  }, [animator, applyCamera, cancelDragRaf, clampScrollY, handleEnterVerticalLeaf, layout, paintCanvasDirect, state.snapshot, store]);
+  const handleCanvasPointerCancel = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => { dragRef.current = null; cancelDragRaf(); setCamera(cameraRef.current); setIsDraggingCanvas(false); try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ } }, [cancelDragRaf]);
   const handleCanvasDoubleClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!layout || !state.snapshot) return;
-    const rect = e.currentTarget.getBoundingClientRect(), hit = hitTestTimelinePoint(layout, state.snapshot, camera, e.clientX - rect.left, e.clientY - rect.top);
+    const rect = e.currentTarget.getBoundingClientRect(), hit = hitTestTimelinePoint(layout, state.snapshot, cameraRef.current, e.clientX - rect.left, e.clientY - rect.top);
     if (hit.entity) handleEnterVerticalLeaf(hit.entity.id);
-  }, [camera, handleEnterVerticalLeaf, layout, state.snapshot]);
+  }, [handleEnterVerticalLeaf, layout, state.snapshot]);
 
   const fetchJson = useCallback(async (path: string, init?: RequestInit): Promise<Record<string, unknown>> => {
     const fn = fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
@@ -316,19 +312,25 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     const res = await fn(`${basePath.replace(/\/+$/, '')}${path}`, { headers: { 'content-type': 'application/json' }, ...init });
     return { ...((await res.json().catch(() => ({}))) as Record<string, unknown>), status: res.status };
   }, [basePath, fetchImpl]);
-
   const handleLiveSearch = useCallback((q: string) => {
     const trimmed = q.trim();
     if (!trimmed) { setLiveSearch(null); if (state.viewSpec.searchQuery) void store.updateViewSpec({ searchQuery: '' }); }
     else setLiveSearch(trimmed);
   }, [state.viewSpec.searchQuery, store]);
-
-  const handleClearAllFilters = useCallback(() => {
-    setLiveSearch(null); setClearSignal(n => n + 1);
-    void store.updateViewSpec({ filterWorkModes: [], filterEpistemic: [], searchQuery: '', reason: '清除筛选' });
-  }, [store]);
-
+  const handleClearAllFilters = useCallback(() => { setLiveSearch(null); setClearSignal(n => n + 1); void store.updateViewSpec({ filterWorkModes: [], filterEpistemic: [], searchQuery: '', reason: '清除筛选' }); }, [store]);
   const handleQueryFacts = useCallback(async (query: string) => formatToolTakeaway(query, await store.invokeTool('worknerve_query_facts', { searchQuery: query })), [store]);
+  const handleJumpToday = useCallback(() => animator.glideTo(() => cameraRef.current, applyCamera, { centerDateMs: Date.now() }, 280), [animator, applyCamera]);
+  const handleApplyViewSpec = useCallback((patch: Partial<ViewSpecV2>) => { if (patch.searchQuery === '') setLiveSearch(null); void store.updateViewSpec(patch); }, [store]);
+  const handleUndoView = useCallback(() => { void store.undoViewSpec(); }, [store]);
+  const handleLatchSession = useCallback((sid: string, eid: string) => store.latchSession(sid, eid, true), [store]);
+  const handlePromoteSession = useCallback(async (sid: string, eid?: string | null) => { await store.promoteSession(sid, eid ?? store.getState().selectedEntityId); }, [store]);
+  const handleTreeScrollY = useCallback((nextY: number) => { animator.cancel(); cancelDragRaf(); const l = latestRenderInputsRef.current.layout, b = cameraRef.current; if (!l) return; const sy = clampScrollY(nextY, l.totalHeight, b.viewportHeight); if (sy !== b.scrollY) { const next = { ...b, scrollY: sy }; cameraRef.current = next; setCamera(next); } }, [animator, cancelDragRaf, clampScrollY]);
+  const handleCloseLogin = useCallback(() => store.setLoginModal(false), [store]);
+  const handleSubmitLogin = useCallback(async (payload: UnifiedLoginSubmitPayload) => (await store.submitLogin(payload as unknown as Record<string, unknown>)) as unknown as UnifiedLoginResult, [store]);
+  const handleProbeOss = useCallback(async (url: string, hint: string) => (await fetchJson('/sources/probe-oss', { method: 'POST', body: JSON.stringify({ url, platformHint: hint }) })) as unknown as UnifiedOssProbeResult, [fetchJson]);
+  const handleDryRunPortal = useCallback(async (payload: { config: Record<string, unknown>; sampleJson: unknown }) => (await fetchJson('/portal/dry-run', { method: 'POST', body: JSON.stringify(payload) })) as unknown as UnifiedPortalDryRunResult, [fetchJson]);
+  const handleGitOpsAction = useCallback(async (action: UnifiedGitOpsAction, payload?: Record<string, unknown>) => (await fetchJson(`/gitops/${action}`, { method: 'POST', body: JSON.stringify(payload ?? {}) })) as unknown as UnifiedGitOpsResult, [fetchJson]);
+  const handleExportProfile = useCallback(async () => (await fetchJson('/profile/export', { method: 'GET' })) as unknown as UnifiedProfileExportResult, [fetchJson]);
 
   const hoverCardWidth = Math.min(312, Math.max(200, camera.viewportWidth - 24));
   const isAbnormalFiltered = Boolean(state.viewSpec.filterEpistemic?.length);
@@ -370,7 +372,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
       {viewMenuOpen && viewMenuPos && (
         <OwnerDocumentPortal anchorRef={viewTriggerRef}>
-          <div ref={viewPopoverRef} role="dialog" aria-label="视图设置" data-testid="wn-view-popover" style={{ position: 'fixed', top: viewMenuPos.top, left: viewMenuPos.left, width: 286, boxSizing: 'border-box', zIndex: 9900, padding: 14, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.12))', color: 'var(--wn-text-primary, #111827)' }}>
+          <div ref={viewPopoverRef} className="wn-pop-in" role="dialog" aria-label="视图设置" data-testid="wn-view-popover" style={{ position: 'fixed', top: viewMenuPos.top, left: viewMenuPos.left, width: 286, boxSizing: 'border-box', zIndex: 9900, padding: 14, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.12))', color: 'var(--wn-text-primary, #111827)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>分组</span>
               <CustomSelect<ViewGroupBy> testId="wn-groupby-select" ariaLabel="时间轴分组维度" value={state.viewSpec.groupBy} options={GROUP_OPTIONS} onChange={groupBy => void store.updateViewSpec({ groupBy, reason: `切换分组:${groupBy}` })} />
@@ -379,7 +381,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)' }}>缩放</span>
               <div role="group" aria-label="缩放尺度" className="wn-seg">
                 {ZOOM_ITEMS.map(z => (
-                  <button key={z.preset} type="button" data-testid={`wn-zoom-${z.preset}`} aria-pressed={(state.viewSpec.zoomPreset ?? 'day') === z.preset} onClick={() => { setCamera(prev => ({ ...prev, pxPerDay: ZOOM_PX[z.preset] })); void store.updateViewSpec({ zoomPreset: z.preset }); }}>{z.label}</button>
+                  <button key={z.preset} type="button" data-testid={`wn-zoom-${z.preset}`} aria-pressed={(state.viewSpec.zoomPreset ?? 'day') === z.preset} onClick={() => { prevZoomPresetRef.current = z.preset; animator.glideTo(() => cameraRef.current, applyCamera, { pxPerDay: ZOOM_PX[z.preset] }, 240); void store.updateViewSpec({ zoomPreset: z.preset }); }}>{z.label}</button>
                 ))}
               </div>
             </div>
@@ -417,14 +419,14 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         </div>
       )}
 
-      {leafEntity && state.snapshot ? (
+      {activeLeaf && state.snapshot ? (
         <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <VerticalLeafTimeline entity={leafEntity} snapshot={state.snapshot} onBack={handleExitVerticalLeaf}
+          <VerticalLeafTimeline key={activeLeaf.id} entity={activeLeaf} snapshot={state.snapshot} onBack={handleExitVerticalLeaf} exiting={Boolean(exitingLeaf)}
             onAckPain={(entityId, painId) => void store.ackPain(entityId, painId)} onSelectRelated={handleEnterVerticalLeaf}
             bottomSafePadding={effectiveBottomSafePadding} spatialBackDepth={state.spatialBackStack.length} escapeDisabled={state.loginModalOpen || viewMenuOpen} />
         </div>
       ) : (
-        <div ref={stageRef} className="wn-stage" style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #f8fafb)' }}>
+        <div ref={stageRef} className={returningToStage ? 'wn-stage wn-stage-return' : 'wn-stage'} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: 'var(--wn-bg-canvas, #f8fafb)' }}>
           <canvas ref={canvasRef} data-testid="wn-timeline-canvas"
             onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerCancel}
             onPointerLeave={() => { if (!hoverCardPinned) scheduleHoverClear(); }} onDoubleClick={handleCanvasDoubleClick}
@@ -435,25 +437,17 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
               topOffset={TIMELINE_HEADER_HEIGHT} totalEntities={state.snapshot?.entities.length ?? 0}
               selectedEntityId={state.selectedEntityId} hoveredEntityId={state.hoveredEntityId}
               activePainCountByEntity={activePainCountByEntity} onToggleGroup={store.toggleGroup} onSelectEntity={store.selectEntity}
-              onHoverEntity={handleTreeHoverEntity} onEnterVerticalLeaf={handleEnterVerticalLeaf}
-              onScrollYChange={nextY => setCamera(prev => ({ ...prev, scrollY: clampScrollY(nextY, layout.totalHeight, prev.viewportHeight) }))} />
+              onHoverEntity={handleTreeHoverEntity} onEnterVerticalLeaf={handleEnterVerticalLeaf} onScrollYChange={handleTreeScrollY} />
           ) : (
             <div style={{ position: 'absolute', top: TIMELINE_HEADER_HEIGHT + 16, left: 18, color: 'var(--wn-text-muted, #94a3b8)', pointerEvents: 'none' }}>{state.loading ? '加载工作台快照中…' : '暂无工作台数据'}</div>
           )}
           {state.snapshot && state.snapshot.entities.length === 0 && (
-            <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${TIMELINE_HEADER_HEIGHT}px 16px ${effectiveBottomSafePadding}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
-              <div style={{ pointerEvents: 'auto', textAlign: 'center', padding: '20px 24px', borderRadius: 14, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 420 }}>
-                <div style={{ fontSize: 15, fontWeight: 650, color: 'var(--wn-text-primary, #111827)' }}>工作台暂未接入业务数据</div>
-                <div style={{ fontSize: 12.5, lineHeight: 1.55, color: 'var(--wn-text-secondary, #526072)' }}>连接你的项目、需求或日程平台，或导入团队共享配置即可自动同步</div>
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap', marginTop: 2 }}>
-                  <button type="button" data-testid="wn-empty-connect-platform" style={primaryBtnStyle} onClick={() => store.setLoginModal(true, 'everyday')}>连接工作平台</button>
-                  <button type="button" data-testid="wn-empty-import-config" style={subtleBtnStyle} onClick={() => store.setLoginModal(true, 'maintainer')}>导入团队配置</button>
-                </div>
-              </div>
-            </div>
+            <ColdStartDiscoveryCard discovery={state.discovery} rescanning={state.rescanning} calendarDayCount={state.snapshot.calendarDays.length}
+              topOffset={TIMELINE_HEADER_HEIGHT} bottomSafePadding={effectiveBottomSafePadding}
+              onConnectPlatform={() => store.setLoginModal(true, 'everyday')} onImportConfig={() => store.setLoginModal(true, 'maintainer')} onRescan={() => { if (typeof store.rescanDiscovery === 'function') void store.rescanDiscovery(); else void store.refresh(); }} />
           )}
           {hoveredCardEntity && hoverCard && (
-            <div data-testid="wn-hover-detail-card"
+            <div className="wn-pop-in" data-testid="wn-hover-detail-card"
               onMouseEnter={() => { clearHoverTimer(); setHoverCardPinned(true); }} onMouseLeave={() => { setHoverCardPinned(false); scheduleHoverClear(); }}
               style={{ position: 'absolute', boxSizing: 'border-box', width: hoverCardWidth, padding: '12px 14px', borderRadius: 12, zIndex: 40, pointerEvents: 'auto', left: Math.max(12, Math.min(hoverCard.x + 14, camera.viewportWidth - hoverCardWidth - 12)), top: Math.max(TIMELINE_HEADER_HEIGHT + 8, Math.min(hoverCard.y + 12, camera.viewportHeight - effectiveBottomSafePadding - 220)), background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)', boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10))', display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -478,18 +472,12 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
       <BottomCapsule dshCtx={dshCtx} viewSpec={effectiveViewSpec} canUndoView={state.canUndoView} selectedEntityId={state.selectedEntityId} lastTakeaway={state.lastTakeaway}
         inputRef={capsuleInputRef} clearSignal={clearSignal} onLiveSearch={handleLiveSearch} onFocusStateChange={setCapsuleFocused}
-        onApplyViewSpec={patch => { if (patch.searchQuery === '') setLiveSearch(null); void store.updateViewSpec(patch); }}
-        onUndoView={() => void store.undoViewSpec()} onJumpToday={() => setCamera(prev => ({ ...prev, centerDateMs: Date.now() }))}
-        onQueryFacts={handleQueryFacts} onLatchSession={(sid, eid) => store.latchSession(sid, eid, true)}
-        onPromoteSession={async (sid, eid) => { await store.promoteSession(sid, eid ?? state.selectedEntityId); }} onSetTakeaway={store.setLastTakeaway} />
+        onApplyViewSpec={handleApplyViewSpec} onUndoView={handleUndoView} onJumpToday={handleJumpToday} onQueryFacts={handleQueryFacts}
+        onLatchSession={handleLatchSession} onPromoteSession={handlePromoteSession} onSetTakeaway={store.setLastTakeaway} />
 
       <UnifiedLoginModal open={state.loginModalOpen} initialTab={state.loginModalTab} sources={state.snapshot?.sources ?? []} anchorRef={containerRef}
-        onClose={() => store.setLoginModal(false)}
-        onSubmitLogin={async (payload: UnifiedLoginSubmitPayload) => (await store.submitLogin(payload as unknown as Record<string, unknown>)) as unknown as UnifiedLoginResult}
-        onProbeOss={async (url, hint) => (await fetchJson('/sources/probe-oss', { method: 'POST', body: JSON.stringify({ url, platformHint: hint }) })) as unknown as UnifiedOssProbeResult}
-        onDryRunPortal={async payload => (await fetchJson('/portal/dry-run', { method: 'POST', body: JSON.stringify(payload) })) as unknown as UnifiedPortalDryRunResult}
-        onGitOpsAction={async (action: UnifiedGitOpsAction, payload) => (await fetchJson(`/gitops/${action}`, { method: 'POST', body: JSON.stringify(payload ?? {}) })) as unknown as UnifiedGitOpsResult}
-        onExportProfile={async () => (await fetchJson('/profile/export', { method: 'GET' })) as unknown as UnifiedProfileExportResult} />
+        onClose={handleCloseLogin} onSubmitLogin={handleSubmitLogin} onProbeOss={handleProbeOss} onDryRunPortal={handleDryRunPortal}
+        onGitOpsAction={handleGitOpsAction} onExportProfile={handleExportProfile} />
     </div>
   );
 }

@@ -49,10 +49,9 @@ export function parseCivilDateMs(date: CivilDate | null | undefined): number | n
   const [ys, ms, ds] = date.split('-'), y = Number(ys), m = Number(ms), d = Number(ds);
   return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d) ? Date.UTC(y, m - 1, d) : null;
 }
-const formatCivilUtc = (ms: number): CivilDate => {
-  const dt = new Date(ms);
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}` as CivilDate;
-};
+const scratchDate = new Date(0);
+const formatScratchCivil = (): CivilDate => `${scratchDate.getUTCFullYear()}-${String(scratchDate.getUTCMonth() + 1).padStart(2, '0')}-${String(scratchDate.getUTCDate()).padStart(2, '0')}` as CivilDate;
+const formatCivilUtc = (ms: number): CivilDate => { scratchDate.setTime(ms); return formatScratchCivil(); };
 export const resolveTimelineLod = (pxPerDay: number): ViewZoomPreset =>
   pxPerDay >= 32 ? 'day' : pxPerDay >= 11 ? 'week' : pxPerDay >= 4.5 ? 'month' : 'quarter';
 
@@ -266,19 +265,14 @@ const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
   }
 };
 const snap = (v: number): number => Math.floor(v) + 0.5;
-const line = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, style: string, w = 1): void => {
-  ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-};
+const line = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, style: string, w = 1): void => { ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
 function tracePill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad);
-  ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
-  ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad); ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath();
+  ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad); ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad); ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad); ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath();
 }
 function traceChamfer(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
   const c = Math.min(8, h / 2, w / 3);
-  ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2);
-  ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath();
+  ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath();
 }
 function drawFreezeHatch(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ink: string): void {
   ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = ink; ctx.lineWidth = 3.5;
@@ -286,19 +280,27 @@ function drawFreezeHatch(ctx: CanvasRenderingContext2D, x: number, y: number, w:
   ctx.restore();
 }
 const resolveDayWash = (facet: CalendarDayFacet | undefined, dow: number, pal: CanvasPalette): string | null =>
-  facet?.workStatus === 'statutory-holiday' ? pal.holidayBg : facet?.workStatus === 'makeup-workday' ? pal.makeupBg
-    : (facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6)) ? pal.weekendBg : null;
+  facet?.workStatus === 'statutory-holiday' ? pal.holidayBg : facet?.workStatus === 'makeup-workday' ? pal.makeupBg : (facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6)) ? pal.weekendBg : null;
+
+type SnapshotRenderCache = Readonly<{ calMap: Map<CivilDate, CalendarDayFacet>; minCalMs: number; maxCalMs: number; activePains: Map<string, ProjectedPainAlert> }>;
 
 export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): TimelineCanvasRenderer {
-  const measureCache = new Map<string, number>();
+  const measureCache = new Map<string, number>(), snapshotCache = new WeakMap<ProjectedWorkspaceSnapshot, SnapshotRenderCache>();
+  const getSnapshotCache = (snapshot: ProjectedWorkspaceSnapshot): SnapshotRenderCache => {
+    let hit = snapshotCache.get(snapshot);
+    if (hit) return hit;
+    const calMap = new Map<CivilDate, CalendarDayFacet>(), activePains = new Map<string, ProjectedPainAlert>();
+    let minCalMs = Infinity, maxCalMs = -Infinity;
+    for (const d of snapshot.calendarDays) { calMap.set(d.civilDate, d); const ms = parseCivilDateMs(d.civilDate); if (ms !== null) { if (ms < minCalMs) minCalMs = ms; if (ms > maxCalMs) maxCalMs = ms; } }
+    for (const p of snapshot.pains) if (!p.presentationMuted) activePains.set(p.painId, p);
+    hit = { calMap, minCalMs, maxCalMs, activePains }; snapshotCache.set(snapshot, hit); return hit;
+  };
   const measureCached = (ctx: CanvasRenderingContext2D, font: string, text: string): number => {
     const key = `${font}|${text}`, hit = measureCache.get(key);
     if (hit !== undefined) { measureCache.delete(key); measureCache.set(key, hit); return hit; }
-    ctx.font = font;
-    const width = ctx.measureText(text).width;
+    ctx.font = font; const width = ctx.measureText(text).width;
     if (measureCache.size >= MAX_MEASURE_CACHE) { const oldest = measureCache.keys().next().value; if (oldest !== undefined) measureCache.delete(oldest); }
-    measureCache.set(key, width);
-    return width;
+    measureCache.set(key, width); return width;
   };
   const truncateCjk = (ctx: CanvasRenderingContext2D, font: string, text: string, maxW: number): string => {
     if (maxW <= 8 || !text) return '';
@@ -324,36 +326,31 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const rawDpr = canvas.ownerDocument?.defaultView?.devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
-    const dpr = Math.max(1, Math.min(3, rawDpr || 1));
-    const cssW = Math.max(1, Math.floor(camera.viewportWidth)), cssH = Math.max(1, Math.floor(camera.viewportHeight));
+    const dpr = Math.max(1, Math.min(3, rawDpr || 1)), cssW = Math.max(1, Math.floor(camera.viewportWidth)), cssH = Math.max(1, Math.floor(camera.viewportHeight));
     const targetW = Math.round(cssW * dpr), targetH = Math.round(cssH * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
     const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay);
     const bodyBottom = Math.max(TIMELINE_HEADER_HEIGHT, cssH - Math.max(0, camera.bottomSafePadding));
-    const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`;
-    const dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`, subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
+    const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`, dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`, subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
     ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, cssW, cssH);
 
-    const calMap = new Map<CivilDate, CalendarDayFacet>(snapshot.calendarDays.map((d) => [d.civilDate, d]));
-    const minDayMs = Math.floor(xToDateMs(0, camera) / MS_PER_DAY) * MS_PER_DAY - MS_PER_DAY;
-    const maxDayMs = Math.ceil(xToDateMs(cssW, camera) / MS_PER_DAY) * MS_PER_DAY + MS_PER_DAY;
-    const todayCivil = formatCivilUtc(snapshot.evalTimeMs), todayDate = new Date(snapshot.evalTimeMs);
-    const todayX = lod === 'day' ? dateToX((parseCivilDateMs(todayCivil) ?? snapshot.evalTimeMs) + MS_PER_DAY * 0.5, camera) : dateToX(snapshot.evalTimeMs, camera);
-
+    const cached = getSnapshotCache(snapshot), hasCal = cached.calMap.size > 0;
+    const minDayMs = Math.floor(xToDateMs(0, camera) / MS_PER_DAY) * MS_PER_DAY - MS_PER_DAY, maxDayMs = Math.ceil(xToDateMs(cssW, camera) / MS_PER_DAY) * MS_PER_DAY + MS_PER_DAY;
+    const todayCivil = formatCivilUtc(snapshot.evalTimeMs), todayMonth = scratchDate.getUTCMonth() + 1, todayDateNum = scratchDate.getUTCDate();
+    const todayDayMs = parseCivilDateMs(todayCivil) ?? Math.floor(snapshot.evalTimeMs / MS_PER_DAY) * MS_PER_DAY;
+    const todayX = lod === 'day' ? dateToX(todayDayMs + MS_PER_DAY * 0.5, camera) : dateToX(snapshot.evalTimeMs, camera);
     if (activeLayers.has('calendar')) {
       for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
-        const civil = formatCivilUtc(dayMs), facet = calMap.get(civil), dow = new Date(dayMs).getUTCDay();
-        const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), wash = civil === todayCivil ? pal.todayWash : resolveDayWash(facet, dow, pal);
+        scratchDate.setTime(dayMs);
+        const dow = scratchDate.getUTCDay(), facet = hasCal && dayMs >= cached.minCalMs && dayMs <= cached.maxCalMs ? cached.calMap.get(formatScratchCivil()) : undefined;
+        const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), wash = dayMs === todayDayMs ? pal.todayWash : resolveDayWash(facet, dow, pal);
         if (wash) { ctx.fillStyle = wash; ctx.fillRect(x, TIMELINE_HEADER_HEIGHT, w, cssH - TIMELINE_HEADER_HEIGHT); }
         if (facet?.releaseStatus === 'freeze') drawFreezeHatch(ctx, x, TIMELINE_HEADER_HEIGHT, w, cssH - TIMELINE_HEADER_HEIGHT, pal.freezeInk);
-        if (lod === 'day' || (lod === 'week' && dow === 1) || (lod === 'month' && new Date(dayMs).getUTCDate() === 1)) line(ctx, snap(x), TIMELINE_HEADER_HEIGHT, snap(x), cssH, pal.gridLine);
+        if (lod === 'day' || (lod === 'week' && dow === 1) || (lod === 'month' && scratchDate.getUTCDate() === 1)) line(ctx, snap(x), TIMELINE_HEADER_HEIGHT, snap(x), cssH, pal.gridLine);
       }
     }
-
-    const activePains = new Map(snapshot.pains.filter((p) => !p.presentationMuted).map((p) => [p.painId, p]));
-    const highlights = new Set(viewSpec.highlightEntityIds ?? []);
+    const activePains = cached.activePains, highlights = new Set(viewSpec.highlightEntityIds ?? []);
     const { startIndex, endIndex } = getVisibleRowRange(layout, camera.scrollY, bodyBottom - TIMELINE_HEADER_HEIGHT);
     ctx.save(); ctx.beginPath(); ctx.rect(0, TIMELINE_HEADER_HEIGHT, cssW, Math.max(0, bodyBottom - TIMELINE_HEADER_HEIGHT)); ctx.clip();
 
@@ -446,12 +443,14 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     ctx.save(); ctx.beginPath(); ctx.rect(cornerW, 0, Math.max(0, cssW - cornerW), TIMELINE_HEADER_HEIGHT - 1); ctx.clip();
     ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
-      const dt = new Date(dayMs), civil = formatCivilUtc(dayMs), facet = calMap.get(civil), dow = dt.getUTCDay();
-      const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), cx = x + w / 2, dayNum = dt.getUTCDate(), monthNum = dt.getUTCMonth() + 1;
+      scratchDate.setTime(dayMs);
+      const dow = scratchDate.getUTCDay(), dayNum = scratchDate.getUTCDate(), monthNum = scratchDate.getUTCMonth() + 1;
+      const facet = hasCal && dayMs >= cached.minCalMs && dayMs <= cached.maxCalMs ? cached.calMap.get(formatScratchCivil()) : undefined;
+      const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), cx = x + w / 2;
       const wash = resolveDayWash(facet, dow, pal);
       if (activeLayers.has('calendar') && wash) { ctx.fillStyle = wash; ctx.fillRect(x, 0, w, TIMELINE_HEADER_HEIGHT - 1); }
       if (lod === 'day') {
-        if (civil === todayCivil) {
+        if (dayMs === todayDayMs) {
           const pillW = Math.min(48, Math.max(40, w - 4));
           ctx.fillStyle = pal.todayPillBg; tracePill(ctx, cx - pillW / 2, 8, pillW, 22, 6); ctx.fill();
           ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${monthNum}/${dayNum}`, cx, 19);
@@ -468,7 +467,7 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       } else {
         ctx.textAlign = 'left';
         const nearTop = todayX >= cornerW && todayX <= cssW && Math.abs(x - todayX) < 58, nearSub = todayX >= cornerW && todayX <= cssW && Math.abs(x - todayX) < 44;
-        if (dayNum === 1 && !nearTop) { ctx.font = subBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${dt.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 16); }
+        if (dayNum === 1 && !nearTop) { ctx.font = subBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${scratchDate.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 16); }
         if (lod === 'week' && dow === 1 && !nearSub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`${monthNum}/${dayNum}`, x + 4, 41); }
         else if (lod === 'quarter' && dayNum === 1 && (monthNum - 1) % 3 === 0 && !nearSub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`Q${Math.floor((monthNum - 1) / 3) + 1}`, x + 4, 41); }
         if (camera.pxPerDay >= 15 && !nearSub && (facet?.workStatus === 'makeup-workday' || facet?.workStatus === 'statutory-holiday')) {
@@ -480,14 +479,14 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     }
     if (lod !== 'day' && todayX >= cornerW && todayX <= cssW) {
       ctx.fillStyle = pal.todayPillBg; tracePill(ctx, todayX - 22, 8, 44, 21, 6); ctx.fill();
-      ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, todayX, 18.5); ctx.fillStyle = pal.accent; ctx.fillText('今天', todayX, 41);
+      ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${todayMonth}/${todayDateNum}`, todayX, 18.5); ctx.fillStyle = pal.accent; ctx.fillText('今天', todayX, 41);
     }
     ctx.restore();
     if (cornerW > 0) {
-      const centerDt = new Date(Number.isFinite(camera.centerDateMs) ? camera.centerDateMs : snapshot.evalTimeMs);
+      scratchDate.setTime(Number.isFinite(camera.centerDateMs) ? camera.centerDateMs : snapshot.evalTimeMs);
       ctx.fillStyle = pal.headerBg; ctx.fillRect(0, 0, cornerW, TIMELINE_HEADER_HEIGHT - 1); line(ctx, snap(cornerW), 8, snap(cornerW), TIMELINE_HEADER_HEIGHT - 9, pal.gridLine);
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = dayBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${centerDt.getUTCFullYear()}年 ${centerDt.getUTCMonth() + 1}月`, 18, 19);
-      ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`今天 ${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, 18, 41);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = dayBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${scratchDate.getUTCFullYear()}年 ${scratchDate.getUTCMonth() + 1}月`, 18, 19);
+      ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`今天 ${todayMonth}/${todayDateNum}`, 18, 41);
     }
     ctx.textAlign = 'left'; line(ctx, 0, snap(TIMELINE_HEADER_HEIGHT - 1), cssW, snap(TIMELINE_HEADER_HEIGHT - 1), pal.headerBorder);
   };

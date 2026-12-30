@@ -7,7 +7,7 @@ import { MS_PER_DAY, parseCivilDateMs } from './timeline-engine.ts';
 export type VerticalLeafTimelineProps = Readonly<{
   entity: ProjectedEntity; snapshot: ProjectedWorkspaceSnapshot; onBack: () => void;
   onAckPain?: (entityId: string, painId: string) => void; onSelectRelated?: (entityId: string) => void;
-  bottomSafePadding?: number; spatialBackDepth?: number; escapeDisabled?: boolean;
+  bottomSafePadding?: number; spatialBackDepth?: number; escapeDisabled?: boolean; exiting?: boolean;
 }>;
 type TimelineFacetKey = ClaimFacet | 'calendar.plan';
 type EventTone = 'pass' | 'active' | 'blocked' | 'fail' | 'waiting' | 'note';
@@ -141,7 +141,7 @@ function packHorizontal(items: readonly Readonly<{ id: string; x: number; width:
 }
 
 export function VerticalLeafTimeline({
-  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 96, spatialBackDepth = 1, escapeDisabled = false
+  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 96, spatialBackDepth = 1, escapeDisabled = false, exiting = false
 }: VerticalLeafTimelineProps): React.JSX.Element {
   const sectionRef = useRef<HTMLElement | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -304,7 +304,7 @@ export function VerticalLeafTimeline({
   const todayIdx = dayCells.findIndex((c) => c.civil === todayCivil), cellW = paneWidth / Math.max(1, dayCells.length);
 
   return (
-    <section ref={sectionRef} data-testid="wn-vertical-leaf-timeline" className="wn-vleaf" aria-label={`纵向时间线：${entity.title}`}>
+    <section ref={sectionRef} data-testid="wn-vertical-leaf-timeline" className={exiting ? 'wn-vleaf wn-vleaf-exit' : 'wn-vleaf wn-vleaf-enter'} aria-label={`纵向时间线：${entity.title}`}>
       <aside className="wn-vleaf-aside">
         <button type="button" data-testid="wn-vertical-back" className="wn-vleaf-back" onClick={onBack}>
           {spatialBackDepth > 1 ? '← 返回上一级' : '← 返回总览时间轴'}
@@ -415,7 +415,7 @@ export function VerticalLeafTimeline({
         <div data-testid="wn-vertical-strands" className="wn-journal" style={{ paddingBottom: safeBottom }}>
           {strands.length > 0 ? (
             <div className="wn-strands">
-              {strands.map((st) => {
+              {strands.map((st, strandIdx) => {
                 const hasFocus = st.items.some((m) => m.key === activeKey), dx = st.pinX - st.startX - 54;
                 const dateCtx = new Map<CivilDate, string>();
                 for (const d of new Set(st.items.map((m) => m.civilDate))) {
@@ -423,8 +423,8 @@ export function VerticalLeafTimeline({
                   if (srcs.size === 1) dateCtx.set(d, [...srcs][0]!);
                 }
                 return (
-                  <section key={st.items[0]!.key} className="wn-strand" data-has-focus={hasFocus ? 'yes' : undefined} style={{ width: st.width, marginLeft: st.startX }}>
-                    <svg className="wn-drop" aria-hidden="true"><path d={`M ${dx} -44 C ${dx} -22 0 -22 0 1`} stroke="currentColor" fill="none" /></svg>
+                  <section key={st.items[0]!.key} className="wn-strand wn-strand-anim" data-has-focus={hasFocus ? 'yes' : undefined} style={{ width: st.width, marginLeft: st.startX, animationDelay: `${strandIdx * 45}ms` }}>
+                    <svg className="wn-drop" aria-hidden="true"><path className="wn-drop-anim" pathLength={1} strokeDasharray="1" d={`M ${dx} -44 C ${dx} -22 0 -22 0 1`} stroke="currentColor" fill="none" /></svg>
                     {st.items.map((ev, idx) => {
                       const showDate = idx === 0 || st.items[idx - 1]!.civilDate !== ev.civilDate;
                       const dateHasFocus = st.items.some((m) => m.civilDate === ev.civilDate && m.key === activeKey);

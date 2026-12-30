@@ -450,14 +450,47 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
     await page.screenshot({ path: process.env.WORKNERVE_DARK_SCREENSHOT_PATH });
   }
 
-  // 2) Smooth drag pan + pointer-anchored wheel zoom on Canvas (zero errors)
+  // 2) Smooth drag pan + pointer-anchored wheel zoom + 60fps real-rAF benchmark on 100-item fixture!
   const canvasBox = await page.locator('canvas').boundingBox();
   assert.ok(canvasBox && canvasBox.width > 400);
-  await page.mouse.move(canvasBox.x + 420, canvasBox.y + 150);
+  await page.evaluate(() => {
+    window.__WN_PERF__ = { running: true, deltas: [], last: 0 };
+    const tick = (now) => {
+      const p = window.__WN_PERF__;
+      if (!p.running) return;
+      if (p.last > 0) p.deltas.push(now - p.last);
+      p.last = now;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // 12 continuous horizontal drag steps (pan left then right)
+  await page.mouse.move(canvasBox.x + 560, canvasBox.y + 180);
   await page.mouse.down();
-  await page.mouse.move(canvasBox.x + 280, canvasBox.y + 150, { steps: 6 });
+  await page.mouse.move(canvasBox.x + 260, canvasBox.y + 180, { steps: 6 });
+  await page.mouse.move(canvasBox.x + 520, canvasBox.y + 180, { steps: 6 });
   await page.mouse.up();
-  await page.mouse.wheel(0, -120);
+  // 8 continuous Ctrl+wheel zoom steps (4 zoom-in + 4 zoom-out)
+  await page.mouse.move(canvasBox.x + 480, canvasBox.y + 220);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -100);
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 100);
+  await page.keyboard.up('Control');
+  // 8 continuous vertical wheel scroll steps (4 down + 4 up)
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 140);
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -140);
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const perfStats = await page.evaluate(() => {
+    window.__WN_PERF__.running = false;
+    const sorted = [...window.__WN_PERF__.deltas].sort((a, b) => a - b);
+    const pct = (q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))] : 0;
+    return { frames: sorted.length, p50Ms: Number(pct(0.5).toFixed(2)), p95Ms: Number(pct(0.95).toFixed(2)) };
+  });
+  console.log(`60fps benchmark (100 items @ 1440px@1.25x): p50=${perfStats.p50Ms}ms p95=${perfStats.p95Ms}ms (${perfStats.frames} frames)`);
+  assert.ok(perfStats.frames >= 10, `Expected >=10 measured rAF frames, got ${perfStats.frames}`);
+  assert.ok(perfStats.p50Ms <= 20, `60fps benchmark p50Ms regression: ${perfStats.p50Ms}ms > 20ms`);
+  assert.ok(perfStats.p95Ms <= 40, `60fps benchmark p95Ms regression: ${perfStats.p95Ms}ms > 40ms`);
 
   // 3) Bottom Capsule progressive-disclosure quick action: focus/hover -> "按风险分组" -> "撤销布局变更"!
   await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
@@ -513,7 +546,7 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   });
   await page.keyboard.press('Escape');
   assert.equal(ownerGroupCheck.serverGroupBy, 'owner', 'NL command "按负责人分组" must immediately set server viewSpec.groupBy to owner');
-  assert.ok(ownerGroupCheck.selectText.includes('按负责人'), `Expected groupby select to show 按负责人, got: ${ownerGroupCheck.selectText}`);
+  assert.ok(ownerGroupCheck.selectText.includes('按协作人'), `Expected groupby select to show 按协作人, got: ${ownerGroupCheck.selectText}`);
   assert.equal(ownerGroupCheck.popoverSelects, 0, 'View popover must have 0 raw <select>');
 
   // 5c) Regression: Decision A1 — Last row of 100-item list is clickable (elementFromPoint hits row title, NOT capsule) even with takeaway visible!
@@ -654,6 +687,22 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   assert.ok(narrowMetrics.canvasWidth >= 640, `Full-width canvas at 680px must span viewport (>=640px), got ${narrowMetrics.canvasWidth}px`);
   assert.ok(Math.abs(narrowMetrics.canvasAttrWidth - narrowMetrics.expectedAttrWidth) <= 2, '1.5x DPR canvas mismatch');
   assert.equal(narrowMetrics.overflowX, false, 'Must have zero horizontal page overflow at 680px split-screen');
+
+  // Reduced-Motion Return Non-Blank Canvas Regression (P1 #188):
+  // Enter VerticalLeafTimeline -> click Back under prefers-reduced-motion: reduce -> assert canvas painted on first commit!
+  await narrowPage.emulateMedia({ reducedMotion: 'reduce' });
+  await narrowPage.locator('[data-testid="wn-row-title"]').first().click();
+  await narrowPage.waitForSelector('[data-testid="wn-vertical-back"]', { timeout: 5_000 });
+  await narrowPage.locator('[data-testid="wn-vertical-back"]').click();
+  await narrowPage.waitForSelector('[data-testid="wn-timeline-canvas"]', { timeout: 5_000 });
+  const reducedReturnCanvas = await narrowPage.evaluate(() => {
+    const c = document.querySelector('[data-testid="wn-timeline-canvas"]');
+    const ctx = c ? c.getContext('2d') : null;
+    const px = ctx ? ctx.getImageData(12, 12, 1, 1).data : [0, 0, 0, 0];
+    return { width: c ? c.width : 0, height: c ? c.height : 0, alpha: px[3] };
+  });
+  assert.ok(reducedReturnCanvas.width > 300, `Reduced-motion return canvas.width must be >300 immediately, got ${reducedReturnCanvas.width}`);
+  assert.ok(reducedReturnCanvas.alpha > 0, `Reduced-motion return canvas must be non-blank on first commit (alpha=${reducedReturnCanvas.alpha})`);
   await narrowCtx.close();
 
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);

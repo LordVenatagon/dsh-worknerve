@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { KernelFactInput, PersonIdentityBinding, SessionBindingV2 } from '@worknerve/contracts/kernel';
 import { openWorkNerveKernelV2 } from '@worknerve/core/structure';
 import { createAntiHerdSyncCoordinator } from './v2/anti-herd-sync.ts';
@@ -12,6 +12,7 @@ import {
   type StoredCookieRecord, type StoredStaticCredentialRecord
 } from './v2/unified-auth-engine.ts';
 import { createWorkNerveV2HostRuntime } from './v2/v2-host-bootstrap.ts';
+import type { ColdStartDiscoveredTool, ColdStartDiscoveryReport } from './v2/v2-layer2-routes.ts';
 import {
   getSafeNextAuthorSeq, runEnterpriseSourceSync, runL0SyncSafe, scheduleActiveGitOpsSources
 } from './v2/v2-host-sync-runner.ts';
@@ -136,28 +137,22 @@ function extractCookieHeaderFromResponse(res: Response): { cookieHeader: string;
   const rawList: string[] = typeof (res.headers as any).getSetCookie === 'function'
     ? (res.headers as any).getSetCookie()
     : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')!] : []);
-  const pairs = new Map<string, string>();
-  const now = Date.now();
+  const pairs = new Map<string, string>(), now = Date.now();
   let expiresAt: string | undefined;
   for (const raw of rawList) {
     if (typeof raw !== 'string') continue;
     const segments = raw.split(';').map((s) => s.trim()).filter(Boolean);
     const eq = segments[0]?.indexOf('=') ?? -1;
     if (eq <= 0) continue;
-    const cookieName = segments[0].slice(0, eq).trim();
-    const val = segments[0].slice(eq + 1).trim();
+    const cookieName = segments[0].slice(0, eq).trim(), val = segments[0].slice(eq + 1).trim();
     if (!cookieName || !val || val === '""' || val.toLowerCase() === 'deleted') continue;
-    let expired = false;
-    let parsedExpiryIso: string | undefined;
+    let expired = false, parsedExpiryIso: string | undefined;
     for (const attr of segments.slice(1)) {
       if (/^expires=/i.test(attr)) {
-        const parsedMs = Date.parse(attr.slice('expires='.length).trim());
-        if (Number.isFinite(parsedMs)) {
-          if (parsedMs <= now) expired = true;
-          else parsedExpiryIso = new Date(parsedMs).toISOString();
-        }
+        const parsedMs = Date.parse(attr.slice(8).trim());
+        if (Number.isFinite(parsedMs)) { if (parsedMs <= now) expired = true; else parsedExpiryIso = new Date(parsedMs).toISOString(); }
       } else if (/^max-age=/i.test(attr)) {
-        const maxAgeSec = Number(attr.slice('max-age='.length).trim());
+        const maxAgeSec = Number(attr.slice(8).trim());
         if (Number.isFinite(maxAgeSec) && maxAgeSec <= 0) expired = true;
       }
     }
@@ -188,15 +183,12 @@ async function executeHttpPortalLogin(request: HeadlessLoginRequest): Promise<He
     { contentType: 'application/json', body: JSON.stringify(payload) },
     { contentType: 'application/x-www-form-urlencoded', body: new URLSearchParams(payload).toString() }
   ];
-  let lastStatus = 0;
-  let lastFinalUrl = targetUrl.toString();
-  let lastReason: string | undefined;
+  let lastStatus = 0, lastFinalUrl = targetUrl.toString(), lastReason: string | undefined;
   for (const attempt of attempts) {
     try {
       const res = await fetch(targetUrl.toString(), {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
-        headers: { 'content-type': attempt.contentType, accept: 'application/json, text/html, */*' },
-        body: attempt.body
+        headers: { 'content-type': attempt.contentType, accept: 'application/json, text/html, */*' }, body: attempt.body
       });
       lastStatus = res.status;
       const loc = res.headers.get('location');
@@ -257,6 +249,39 @@ function toDisposer(handle: any): (() => void) | undefined {
   return undefined;
 }
 
+const TEAM_CONFIG_NAMES = new Set(['worknerve.enterprise-config.json', 'enterprise-config.json']);
+
+function extractRemoteHost(remoteUrl: string): string | undefined {
+  const raw = remoteUrl.trim();
+  if (!raw) return undefined;
+  try { return new URL(raw).host || undefined; } catch { return /^[^@\s]+@([^:/\s]+):/.exec(raw)?.[1] || undefined; }
+}
+
+function scanWorkspaceShallowFiles(workspaceDirs: readonly string[]) {
+  const configFiles = new Set<string>(), icsFiles = new Set<string>();
+  const scanDir = (dirPath: string, prefix: string) => {
+    try {
+      for (const e of readdirSync(dirPath, { withFileTypes: true })) {
+        if (!e.isFile()) continue;
+        const rel = prefix ? `${prefix}/${e.name}` : e.name;
+        if ((prefix === '' && TEAM_CONFIG_NAMES.has(e.name)) || (prefix === '.worknerve' && e.name === 'config.json')) configFiles.add(rel);
+        else if (e.name.toLowerCase().endsWith('.ics') && icsFiles.size < 5) icsFiles.add(rel);
+      }
+    } catch { /* non-fatal read-only scan */ }
+  };
+  for (const dir of workspaceDirs) { scanDir(dir, ''); const d = join(dir, '.worknerve'); if (existsSync(d)) scanDir(d, '.worknerve'); }
+  return { discoveredConfigFiles: Object.freeze([...configFiles]), discoveredIcsFiles: Object.freeze([...icsFiles]) };
+}
+
+function mapDiscoveredCliTools(probe: Awaited<ReturnType<typeof probeLocalCliTools>> | null): readonly ColdStartDiscoveredTool[] {
+  if (!probe) return Object.freeze([]);
+  return Object.freeze([
+    Object.freeze({ tool: 'gh' as const, available: probe.gh.available, authenticated: probe.gh.authenticated, label: 'GitHub CLI' }),
+    Object.freeze({ tool: 'glab' as const, available: probe.glab.available, authenticated: probe.glab.authenticated, label: 'GitLab CLI' }),
+    Object.freeze({ tool: 'git' as const, available: probe.git.available, authenticated: probe.git.authenticated, label: '本地 Git' })
+  ]);
+}
+
 export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedWorkbenchConfig) {
   const dataDir = resolveWorkNerveDataDir(ctx, config);
   mkdirSync(dataDir, { recursive: true });
@@ -270,6 +295,13 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
 
   let lastL0Repos: readonly ScannedLocalRepoSummary[] = [];
   let disposeGitOpsSchedules: (() => void) | undefined;
+  let disposed = false, discoveryStatus: 'scanning' | 'ready' = 'scanning', discoveryGen = 0, activeDiscoveryScans = 0;
+  let lastDiscoveryReport: ColdStartDiscoveryReport = Object.freeze({
+    ok: true, status: 'scanning', scannedAtMs: Date.now(), calendarReady: false, calendarDayCount: 0,
+    workspaceDirs: Object.freeze([]), discoveredRepos: Object.freeze([]), discoveredConfigFiles: Object.freeze([]),
+    discoveredIcsFiles: Object.freeze([]), signedInTools: Object.freeze([]),
+    connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: false, entityCount: 0
+  });
 
   const authEngine = createUnifiedAuthEngine({
     storeCredential: (rec) => {
@@ -308,12 +340,59 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     getSnapshot: () => kernel.getSnapshot()
   });
 
+  const buildLiveDiscoveryReport = (base: ColdStartDiscoveryReport): ColdStartDiscoveryReport => {
+    if (disposed) return base;
+    const snap = kernel.getSnapshot(), calendarDayCount = snap.calendarDays.length;
+    return Object.freeze({
+      ...base, status: discoveryStatus, calendarReady: calendarDayCount > 0 || base.calendarReady, calendarDayCount,
+      connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: snap.entities.length
+    });
+  };
+
+  const runColdStartDiscovery = async (includeCalendarDays: boolean): Promise<ColdStartDiscoveryReport> => {
+    const gen = ++discoveryGen;
+    activeDiscoveryScans++;
+    discoveryStatus = 'scanning';
+    try {
+      const workspaceDirs = collectInitialWorkspaceRepos(ctx, config);
+      const shallow = scanWorkspaceShallowFiles(workspaceDirs);
+      const [l0, cliProbe] = await Promise.all([
+        runL0SyncSafe({ kernel, repoPaths: workspaceDirs, includeCalendarDays }).catch(() => null),
+        probeLocalCliTools().catch(() => null)
+      ]);
+      if (l0) lastL0Repos = l0.repos;
+      const discoveredRepos = Object.freeze(lastL0Repos.map((r) => {
+        const remoteHost = extractRemoteHost(r.remoteUrl);
+        return Object.freeze({ repoName: r.repoName, branch: r.branch, ...(remoteHost ? { remoteHost } : {}) });
+      }));
+      const workspaceNames = Object.freeze(workspaceDirs.map((d) => basename(d.replace(/[\\/]+$/, '')) || 'workspace'));
+      const report = buildLiveDiscoveryReport(Object.freeze({
+        ok: true, status: activeDiscoveryScans <= 1 ? 'ready' : 'scanning', scannedAtMs: Date.now(), calendarReady: false, calendarDayCount: 0,
+        workspaceDirs: workspaceNames, discoveredRepos, ...shallow, signedInTools: mapDiscoveredCliTools(cliProbe),
+        connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: 0
+      }));
+      if (gen === discoveryGen) lastDiscoveryReport = report;
+      return lastDiscoveryReport;
+    } finally {
+      activeDiscoveryScans = Math.max(0, activeDiscoveryScans - 1);
+      if (activeDiscoveryScans === 0) discoveryStatus = 'ready';
+    }
+  };
+
   const hostRuntime = createWorkNerveV2HostRuntime({
     kernel, proprioception, painReflex, renderContextMarkdown: renderContextSectionMarkdown, syncCoordinator,
     admit: createFailClosedAdmitter(ctx),
     layer2: {
       submitLogin: (input) => authEngine.submitLogin(input as any),
       gitops, probeLocalCliTools,
+      getColdStartDiscovery: () => buildLiveDiscoveryReport(lastDiscoveryReport),
+      rescanColdStartDiscovery: async () => {
+        await runColdStartDiscovery(false);
+        if (!disposed && (gitops.getStatus().activeConfig || staticCreds.size + hostCookies.size > 0)) {
+          await runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+        }
+        return buildLiveDiscoveryReport(lastDiscoveryReport);
+      },
       checkOssReachability: async (url, platformHint) => {
         const rep = await checkOssReachability(url, platformHint);
         return {
@@ -341,27 +420,15 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         };
       },
       applyImportedProfile: async (profile: PersonalProfileV2) => {
-        const author = 'human:profile-import';
-        const now = Date.now();
+        const author = 'human:profile-import', now = Date.now();
         let seq = getSafeNextAuthorSeq(kernel, author);
         const facts: KernelFactInput[] = [
-          ...profile.identityBindings.map((binding) => {
-            const cur = seq++;
-            return { id: `profile:id:${binding.personId}:${cur}`, author, authorKind: 'human' as const, authorSeq: cur, occHlc: now + cur, kind: 'identity.bind' as const, payload: binding };
-          }),
-          ...profile.personalCalendars.map((day) => {
-            const cur = seq++;
-            return { id: `profile:cal:${day.civilDate}:${cur}`, author, authorKind: 'human' as const, authorSeq: cur, occHlc: now + cur, kind: 'calendar.day' as const, payload: day };
-          })
+          ...profile.identityBindings.map((binding) => { const c = seq++; return { id: `profile:id:${binding.personId}:${c}`, author, authorKind: 'human' as const, authorSeq: c, occHlc: now + c, kind: 'identity.bind' as const, payload: binding }; }),
+          ...profile.personalCalendars.map((day) => { const c = seq++; return { id: `profile:cal:${day.civilDate}:${c}`, author, authorKind: 'human' as const, authorSeq: c, occHlc: now + c, kind: 'calendar.day' as const, payload: day }; })
         ];
         if (facts.length > 0) kernel.appendFacts(facts);
         if (profile.subscription && !gitops.getStatus().subscriptions.active) {
-          try {
-            await gitops.subscribe({
-              sourceKind: profile.subscription.sourceKind, urlOrPath: profile.subscription.urlOrPath,
-              ref: profile.subscription.pinnedRef, configSubpath: profile.subscription.configSubpath
-            });
-          } catch { /* best-effort */ }
+          try { await gitops.subscribe({ sourceKind: profile.subscription.sourceKind, urlOrPath: profile.subscription.urlOrPath, ref: profile.subscription.pinnedRef, configSubpath: profile.subscription.configSubpath }); } catch { /* best-effort */ }
         }
         const viewPref = profile.preferences?.viewSpec;
         if (viewPref && typeof viewPref === 'object' && !Array.isArray(viewPref)) {
@@ -429,17 +496,15 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     }
   }
 
-  // Non-blocking Day 1 zero-config L0 local Git + CN statutory calendar cold-start + GitOps schedule boot!
-  const initialRepos = collectInitialWorkspaceRepos(ctx, config);
-  void runL0SyncSafe({ kernel, repoPaths: initialRepos, includeCalendarDays: true })
-    .then((l0) => { lastL0Repos = l0.repos; })
-    .catch(() => { /* best-effort cold start */ });
+  // Non-blocking Day 1 zero-config cold-start environment discovery + GitOps schedule boot!
+  void runColdStartDiscovery(true).catch(() => { discoveryStatus = 'ready'; });
   if (gitops.getStatus().activeConfig) {
     rescheduleEnterprise();
     void runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
   }
 
   const disposeAll = () => {
+    disposed = true;
     for (const fn of [disposeGitOpsSchedules, detachRoute, () => detachTools?.dispose?.(), detachToolsInject, detachAutoLatch, () => detachPainReflex?.dispose?.(), detachSystemPrompt]) {
       try { fn?.(); } catch { /* ignore */ }
     }

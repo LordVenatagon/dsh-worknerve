@@ -25,8 +25,17 @@ export type SpatialBackEntry = Readonly<{
 
 export type CameraAnchorSnapshot = Readonly<{ scrollY: number; centerDateMs: number; pxPerDay: number }>;
 
+export type ColdStartDiscoveredTool = Readonly<{ tool: 'git' | 'gh' | 'glab'; available: boolean; authenticated: boolean; label: string }>;
+export type ColdStartDiscoveryState = Readonly<{
+  ok: true; status: 'scanning' | 'ready'; scannedAtMs: number; calendarReady: boolean; calendarDayCount: number;
+  workspaceDirs: readonly string[]; discoveredRepos: readonly Readonly<{ repoName: string; branch: string; remoteHost?: string }>[];
+  discoveredConfigFiles: readonly string[]; discoveredIcsFiles: readonly string[];
+  signedInTools: readonly ColdStartDiscoveredTool[]; connectedPlatformCount: number; hasTeamConfig: boolean; entityCount: number;
+}>;
+
 export type WorkNerveV2ClientState = Readonly<{
   loading: boolean; error: string | null; snapshot: ProjectedWorkspaceSnapshot | null;
+  discovery: ColdStartDiscoveryState | null; rescanning: boolean;
   viewSpec: ViewSpecV2; canUndoView: boolean; undoDepth: number;
   spatialBackStack: readonly SpatialBackEntry[];
   collapsedGroups: Readonly<Record<string, boolean>>;
@@ -43,7 +52,7 @@ export type WorkNerveV2StoreOptions = Readonly<{
 
 export type WorkNerveV2Store = Readonly<{
   subscribe: (listener: () => void) => () => void; getState: () => WorkNerveV2ClientState;
-  destroy: () => void; refresh: () => Promise<void>;
+  destroy: () => void; refresh: () => Promise<void>; rescanDiscovery: () => Promise<ColdStartDiscoveryState | null>;
   pushSpatialBack: (entry: SpatialBackEntry) => void; popSpatialBack: () => SpatialBackEntry | null;
   updateViewSpec: (patch: Partial<Omit<ViewSpecV2, 'version'>>) => Promise<ViewSpecV2>;
   undoViewSpec: () => Promise<ViewSpecV2>;
@@ -80,12 +89,9 @@ function normalizeViewSpec(spec: Partial<ViewSpecV2> | undefined, fallback: View
 
 function isDefaultViewSpec(spec: ViewSpecV2): boolean {
   if (spec.groupBy !== DEFAULT_CLIENT_VIEW_SPEC_V2.groupBy) return false;
-  if (spec.activeLayers.length !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers.length
-    || spec.activeLayers.some((l, i) => l !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers[i])) return false;
-  if (spec.zoomPreset && spec.zoomPreset !== DEFAULT_CLIENT_VIEW_SPEC_V2.zoomPreset) return false;
-  if (spec.focusEntityId || spec.scrollToDate || spec.searchQuery || spec.verticalLeafEntityId) return false;
-  if (spec.filterWorkModes?.length || spec.filterEpistemic?.length || spec.highlightEntityIds?.length) return false;
-  return true;
+  if (spec.activeLayers.length !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers.length || spec.activeLayers.some((l, i) => l !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers[i])) return false;
+  if ((spec.zoomPreset && spec.zoomPreset !== DEFAULT_CLIENT_VIEW_SPEC_V2.zoomPreset) || spec.focusEntityId || spec.scrollToDate || spec.searchQuery || spec.verticalLeafEntityId) return false;
+  return !(spec.filterWorkModes?.length || spec.filterEpistemic?.length || spec.highlightEntityIds?.length);
 }
 
 function loadViewMemory(storage: Storage | null): { viewSpec?: ViewSpecV2; collapsedGroups?: Record<string, boolean> } {
@@ -97,9 +103,7 @@ function loadViewMemory(storage: Storage | null): { viewSpec?: ViewSpecV2; colla
     if (!parsed || typeof parsed !== 'object') return {};
     const out: { viewSpec?: ViewSpecV2; collapsedGroups?: Record<string, boolean> } = {};
     const vs = parsed.viewSpec as Partial<ViewSpecV2> | undefined;
-    if (vs && vs.version === 1 && Array.isArray(vs.activeLayers) && typeof vs.groupBy === 'string') {
-      out.viewSpec = normalizeViewSpec(vs, DEFAULT_CLIENT_VIEW_SPEC_V2);
-    }
+    if (vs && vs.version === 1 && Array.isArray(vs.activeLayers) && typeof vs.groupBy === 'string') out.viewSpec = normalizeViewSpec(vs, DEFAULT_CLIENT_VIEW_SPEC_V2);
     const cg = parsed.collapsedGroups as Record<string, unknown> | undefined;
     if (cg && typeof cg === 'object' && !Array.isArray(cg)) {
       const clean: Record<string, boolean> = {};
@@ -112,8 +116,7 @@ function loadViewMemory(storage: Storage | null): { viewSpec?: ViewSpecV2; colla
 
 function saveViewMemory(storage: Storage | null, viewSpec: ViewSpecV2, collapsedGroups: Readonly<Record<string, boolean>>): void {
   if (!storage) return;
-  try { storage.setItem(WORKNERVE_V2_VIEW_MEMORY_KEY, JSON.stringify({ viewSpec, collapsedGroups })); }
-  catch { /* ignore storage quota or private mode */ }
+  try { storage.setItem(WORKNERVE_V2_VIEW_MEMORY_KEY, JSON.stringify({ viewSpec, collapsedGroups })); } catch { /* ignore */ }
 }
 
 function mergeByKey<T>(base: readonly T[], upserts: readonly T[], removed: readonly string[], keyOf: (item: T) => string): readonly T[] {
@@ -143,6 +146,11 @@ function upsertSessionList(sessions: readonly SessionBindingV2[], binding: Sessi
   return Object.freeze([...map.values()]);
 }
 
+function parseDiscovery(data: Record<string, unknown>): ColdStartDiscoveryState | null {
+  if (data.ok !== true || (data.status !== 'scanning' && data.status !== 'ready')) return null;
+  return Object.freeze(data as ColdStartDiscoveryState);
+}
+
 export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): WorkNerveV2Store {
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
   const fetchFn: typeof fetch | undefined = options.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
@@ -154,6 +162,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
 
   let state: WorkNerveV2ClientState = Object.freeze({
     loading: false, error: null, snapshot: options.initialSnapshot ?? null,
+    discovery: null, rescanning: false,
     viewSpec: initialViewSpec, canUndoView: false, undoDepth: 0,
     spatialBackStack: Object.freeze([]),
     collapsedGroups: Object.freeze({ ...(memory.collapsedGroups ?? {}) }),
@@ -167,6 +176,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
   const localUndoStack: ViewSpecV2[] = [];
   let destroyed = false, dataOpen = false, neuralOpen = false, reconciledUndoOffset = 0;
   let dataStream: EventSource | null = null, neuralStream: EventSource | null = null;
+  let discoveryPollTimer: ReturnType<typeof setTimeout> | null = null;
 
   const setState = (patch: MutableStatePatch): void => {
     if (destroyed) return;
@@ -174,6 +184,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     for (const listener of [...listeners]) { try { listener(); } catch { /* isolate subscriber */ } }
   };
   const persistMemory = () => saveViewMemory(storage, state.viewSpec, state.collapsedGroups);
+  const clearDiscoveryPoll = () => { if (discoveryPollTimer !== null) { clearTimeout(discoveryPollTimer); discoveryPollTimer = null; } };
   const adjustUndo = (rawDepth: number, rawCanUndo?: boolean) => {
     const undoDepth = Math.max(0, rawDepth - reconciledUndoOffset);
     return { undoDepth, canUndoView: undoDepth > 0 && rawCanUndo !== false };
@@ -195,21 +206,46 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     return { ok: res.ok && data.ok !== false, status: res.status, data };
   }
 
+  const DISCOVERY_BACKOFF_MS = [400, 600, 900, 1300, 1800, 2200, 2500] as const;
+  const scheduleDiscoveryPoll = (nextAttempt: number): void => {
+    if (destroyed || nextAttempt > DISCOVERY_BACKOFF_MS.length) return;
+    clearDiscoveryPoll();
+    const waitMs = DISCOVERY_BACKOFF_MS[nextAttempt - 1] ?? 1500;
+    discoveryPollTimer = setTimeout(() => { discoveryPollTimer = null; void fetchDiscovery(nextAttempt); }, waitMs);
+    (discoveryPollTimer as { unref?: () => void } | null)?.unref?.();
+  };
+
+  const fetchDiscovery = async (attempt = 0): Promise<ColdStartDiscoveryState | null> => {
+    if (destroyed || !fetchFn) return null;
+    const res = await requestJson('/discovery').catch(() => ({ ok: false, status: 0, data: {} as Record<string, unknown> }));
+    if (destroyed || !res.ok) return null;
+    const disc = parseDiscovery(res.data);
+    if (!disc) return null;
+    if (disc.status === 'scanning' && attempt < DISCOVERY_BACKOFF_MS.length) {
+      setState({ discovery: disc });
+      scheduleDiscoveryPoll(attempt + 1);
+    } else {
+      clearDiscoveryPoll();
+      const settled = disc.status === 'scanning' ? Object.freeze({ ...disc, status: 'ready' as const }) : disc;
+      setState({ discovery: settled });
+      if (attempt > 0 && settled.entityCount > (state.snapshot?.entities.length ?? 0)) void refresh();
+    }
+    return disc;
+  };
+
   const refresh = async (): Promise<void> => {
     if (destroyed || !fetchFn) return;
     setState({ loading: true, error: null });
     try {
       const fallback = { ok: false, status: 0, data: {} as Record<string, unknown> };
-      const [snapRes, viewRes, sessRes] = await Promise.all([
-        requestJson('/snapshot'),
-        requestJson('/view-spec').catch(() => fallback),
-        requestJson('/sessions?includeEphemeral=1').catch(() => fallback)
+      const [snapRes, viewRes, sessRes, discRes] = await Promise.all([
+        requestJson('/snapshot'), requestJson('/view-spec').catch(() => fallback),
+        requestJson('/sessions?includeEphemeral=1').catch(() => fallback), requestJson('/discovery').catch(() => fallback)
       ]);
       if (destroyed) return;
       const patch: MutableStatePatch = { loading: false };
       if (snapRes.ok && snapRes.data.snapshot && typeof snapRes.data.snapshot === 'object') {
-        patch.snapshot = snapRes.data.snapshot as ProjectedWorkspaceSnapshot;
-        patch.error = null;
+        patch.snapshot = snapRes.data.snapshot as ProjectedWorkspaceSnapshot; patch.error = null;
       } else if (!snapRes.ok) {
         patch.error = String(snapRes.data.error ?? snapRes.data.message ?? `HTTP ${snapRes.status}`);
       }
@@ -219,19 +255,18 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
         const serverUndoDepth = typeof viewRes.data.undoDepth === 'number' ? viewRes.data.undoDepth : 0;
         if (serverUndoDepth === 0 && isDefaultViewSpec(serverSpec) && !isDefaultViewSpec(state.viewSpec)
           && JSON.stringify(state.viewSpec) !== JSON.stringify(serverSpec)) {
-          shouldPushLocalView = true;
-          reconciledUndoOffset = 1;
-          patch.canUndoView = false;
-          patch.undoDepth = 0;
+          shouldPushLocalView = true; reconciledUndoOffset = 1; patch.canUndoView = false; patch.undoDepth = 0;
         } else {
           patch.viewSpec = serverSpec;
           Object.assign(patch, adjustUndo(serverUndoDepth, typeof viewRes.data.canUndo === 'boolean' ? viewRes.data.canUndo : undefined));
         }
       }
-      if (sessRes.ok && Array.isArray(sessRes.data.sessions)) {
-        patch.sessions = Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]);
-      }
+      if (sessRes.ok && Array.isArray(sessRes.data.sessions)) patch.sessions = Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]);
+      const disc = discRes.ok ? parseDiscovery(discRes.data) : null;
+      if (disc) patch.discovery = disc;
       setState(patch);
+      if (disc?.status === 'scanning') scheduleDiscoveryPoll(1);
+      else if (disc?.status === 'ready') clearDiscoveryPoll();
       if (patch.viewSpec) persistMemory();
       if (shouldPushLocalView) {
         const { version: _v, ...rest } = state.viewSpec;
@@ -239,6 +274,26 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
       }
     } catch (err) {
       if (!destroyed) setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const rescanDiscovery = async (): Promise<ColdStartDiscoveryState | null> => {
+    if (destroyed || !fetchFn) return null;
+    clearDiscoveryPoll();
+    setState({ rescanning: true });
+    try {
+      const res = await requestJson('/discovery/rescan', { method: 'POST', body: '{}' });
+      if (destroyed) return null;
+      const report = res.ok ? parseDiscovery(res.data) : null;
+      if (report) setState({ discovery: report });
+      await refresh();
+      if (destroyed) return report;
+      const count = Math.max(report?.entityCount ?? 0, state.snapshot?.entities.length ?? 0);
+      setState({ rescanning: false, lastToast: count > 0 ? `已完成环境扫描：发现 ${count} 项工作动态` : '已完成环境扫描，可按需补充工作平台' });
+      return state.discovery ?? report;
+    } catch {
+      if (!destroyed) setState({ rescanning: false, lastToast: '环境扫描未能完成，请稍后重试' });
+      return null;
     }
   };
 
@@ -308,68 +363,38 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     if (nextStack.length > MAX_STACK_DEPTH) nextStack.shift();
     setState({ spatialBackStack: Object.freeze(nextStack) });
   };
-
   const popSpatialBack = (): SpatialBackEntry | null => {
     if (state.spatialBackStack.length === 0) return null;
-    const nextStack = [...state.spatialBackStack];
-    const popped = nextStack.pop() ?? null;
+    const nextStack = [...state.spatialBackStack], popped = nextStack.pop() ?? null;
     if (!popped) return null;
-    setState({
-      spatialBackStack: Object.freeze(nextStack),
-      viewSpec: normalizeViewSpec({ verticalLeafEntityId: popped.verticalLeafEntityId, focusEntityId: popped.focusEntityId }, state.viewSpec),
-      selectedEntityId: popped.focusEntityId
-    });
+    setState({ spatialBackStack: Object.freeze(nextStack), viewSpec: normalizeViewSpec({ verticalLeafEntityId: popped.verticalLeafEntityId, focusEntityId: popped.focusEntityId }, state.viewSpec), selectedEntityId: popped.focusEntityId });
     persistMemory();
     return popped;
   };
-
   const enterVerticalLeaf = (entityId: string, cam: CameraAnchorSnapshot): void => {
-    pushSpatialBack({
-      verticalLeafEntityId: state.viewSpec.verticalLeafEntityId ?? null,
-      focusEntityId: state.viewSpec.focusEntityId ?? null,
-      scrollY: cam.scrollY, centerDateMs: cam.centerDateMs, pxPerDay: cam.pxPerDay
-    });
-    setState({
-      viewSpec: normalizeViewSpec({ verticalLeafEntityId: entityId, focusEntityId: entityId }, state.viewSpec),
-      selectedEntityId: entityId
-    });
+    pushSpatialBack({ verticalLeafEntityId: state.viewSpec.verticalLeafEntityId ?? null, focusEntityId: state.viewSpec.focusEntityId ?? null, scrollY: cam.scrollY, centerDateMs: cam.centerDateMs, pxPerDay: cam.pxPerDay });
+    setState({ viewSpec: normalizeViewSpec({ verticalLeafEntityId: entityId, focusEntityId: entityId }, state.viewSpec), selectedEntityId: entityId });
     persistMemory();
   };
-
   const exitVerticalLeaf = (): SpatialBackEntry | null => {
-    const hadLeaf = Boolean(state.viewSpec.verticalLeafEntityId);
-    const popped = popSpatialBack();
-    if (!popped && hadLeaf) {
-      setState({ viewSpec: normalizeViewSpec({ verticalLeafEntityId: null }, state.viewSpec) });
-      persistMemory();
-    }
-    if (hadLeaf || popped) {
-      const nextLeaf = popped ? popped.verticalLeafEntityId : null;
-      void requestJson('/view-spec', { method: 'POST', body: JSON.stringify({ viewSpec: { verticalLeafEntityId: nextLeaf } }) }).catch(() => {});
-    }
+    const hadLeaf = Boolean(state.viewSpec.verticalLeafEntityId), popped = popSpatialBack();
+    if (!popped && hadLeaf) { setState({ viewSpec: normalizeViewSpec({ verticalLeafEntityId: null }, state.viewSpec) }); persistMemory(); }
+    if (hadLeaf || popped) void requestJson('/view-spec', { method: 'POST', body: JSON.stringify({ viewSpec: { verticalLeafEntityId: popped ? popped.verticalLeafEntityId : null } }) }).catch(() => {});
     return popped;
   };
-
   const syncServerViewSpec = (data: Record<string, unknown>): ViewSpecV2 => {
     const auth = normalizeViewSpec(data.viewSpec as Partial<ViewSpecV2>, DEFAULT_CLIENT_VIEW_SPEC_V2);
     const rawDepth = typeof data.undoDepth === 'number' ? data.undoDepth : localUndoStack.length + reconciledUndoOffset;
-    setState({
-      viewSpec: auth,
-      ...adjustUndo(rawDepth, typeof data.canUndo === 'boolean' ? data.canUndo : undefined)
-    });
+    setState({ viewSpec: auth, ...adjustUndo(rawDepth, typeof data.canUndo === 'boolean' ? data.canUndo : undefined) });
     persistMemory();
     return auth;
   };
-
   const updateViewSpec = async (patch: Partial<Omit<ViewSpecV2, 'version'>>): Promise<ViewSpecV2> => {
     const prev = state.viewSpec;
     localUndoStack.push(prev);
     if (localUndoStack.length > MAX_STACK_DEPTH) localUndoStack.shift();
     const optimistic = normalizeViewSpec(patch, prev);
-    setState({
-      viewSpec: optimistic, canUndoView: localUndoStack.length > 0, undoDepth: localUndoStack.length,
-      ...(patch.focusEntityId !== undefined ? { selectedEntityId: patch.focusEntityId } : {})
-    });
+    setState({ viewSpec: optimistic, canUndoView: localUndoStack.length > 0, undoDepth: localUndoStack.length, ...(patch.focusEntityId !== undefined ? { selectedEntityId: patch.focusEntityId } : {}) });
     persistMemory();
     if (!fetchFn) return optimistic;
     try {
@@ -385,13 +410,9 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     } catch { /* retain optimistic view offline */ }
     return state.viewSpec;
   };
-
   const undoViewSpec = async (): Promise<ViewSpecV2> => {
     const prevLocal = localUndoStack.pop();
-    if (prevLocal) {
-      setState({ viewSpec: prevLocal, canUndoView: localUndoStack.length > 0, undoDepth: localUndoStack.length });
-      persistMemory();
-    }
+    if (prevLocal) { setState({ viewSpec: prevLocal, canUndoView: localUndoStack.length > 0, undoDepth: localUndoStack.length }); persistMemory(); }
     if (!fetchFn) return state.viewSpec;
     try {
       const res = await requestJson('/view-spec/undo', { method: 'POST', body: '{}' });
@@ -402,32 +423,24 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
 
   const ackPain = async (entityId: string, painId: string): Promise<Readonly<{ ok: boolean; error?: string }>> => {
     if (state.snapshot) {
-      const pains = Object.freeze(state.snapshot.pains.map((p) => (p.painId === painId ? Object.freeze({ ...p, presentationMuted: true }) : p)));
-      setState({ snapshot: Object.freeze({ ...state.snapshot, pains }) });
+      setState({ snapshot: Object.freeze({ ...state.snapshot, pains: Object.freeze(state.snapshot.pains.map((p) => (p.painId === painId ? Object.freeze({ ...p, presentationMuted: true }) : p))) }) });
     }
     const correction: HumanCorrectionPayload = { correctionId: `ack:${painId}:${Date.now()}`, kind: 'ack-pain', targetId: entityId, painId };
     const res = await requestJson('/corrections', { method: 'POST', body: JSON.stringify({ correction }) });
-    if (!res.ok) {
-      const error = String(res.data.error ?? res.data.message ?? `HTTP ${res.status}`);
-      setState({ lastToast: `静音失败：${error}` });
-      return Object.freeze({ ok: false, error });
-    }
+    if (!res.ok) { const error = String(res.data.error ?? res.data.message ?? `HTTP ${res.status}`); setState({ lastToast: `静音失败：${error}` }); return Object.freeze({ ok: false, error }); }
     setState({ lastToast: '已静音该提示（内核事实仍保留）' });
     return Object.freeze({ ok: true });
   };
-
   const invokeTool = async (toolName: string, args: Record<string, unknown> = {}, sessionId?: string): Promise<Readonly<Record<string, unknown>>> => {
     const res = await requestJson('/tools/invoke', { method: 'POST', body: JSON.stringify({ toolName, args, ...(sessionId ? { sessionId } : {}) }) });
     if (res.ok && res.data.viewSpec && typeof res.data.viewSpec === 'object') syncServerViewSpec(res.data);
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
   };
-
   const submitLogin = async (payload: Record<string, unknown>): Promise<Readonly<Record<string, unknown>>> => {
     const res = await requestJson('/auth/login', { method: 'POST', body: JSON.stringify(payload) });
     if (res.ok) { setState({ loginModalOpen: false, lastToast: '登录成功，正在同步工作脉搏' }); void refresh(); }
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
   };
-
   const promoteSession = async (sessionId: string, entityId?: string | null): Promise<Readonly<Record<string, unknown>>> => {
     const res = await requestJson('/sessions/promote', { method: 'POST', body: JSON.stringify({ sessionId, ...(entityId ? { entityId } : {}) }) });
     if (res.ok) {
@@ -437,12 +450,10 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     }
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
   };
-
   const rebindSession = async (sessionId: string, entityId: string): Promise<boolean> => {
     const sid = sessionId.trim(), target = entityId.trim();
     if (!sid || !target) return false;
-    const matched = state.snapshot?.entities.find((e) => e.id === target)?.id
-      ?? state.snapshot?.entities.find((e) => target.toLowerCase().includes(e.id.toLowerCase()))?.id;
+    const matched = state.snapshot?.entities.find((e) => e.id === target)?.id ?? state.snapshot?.entities.find((e) => target.toLowerCase().includes(e.id.toLowerCase()))?.id;
     const res = matched || !target.includes('/')
       ? await requestJson('/sessions/bind', { method: 'POST', body: JSON.stringify({ sessionId: sid, entityId: matched ?? target }) })
       : await requestJson('/sessions/latch', { method: 'POST', body: JSON.stringify({ sessionId: sid, branch: target }) });
@@ -453,28 +464,26 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     }
     return res.ok;
   };
-
   const latchSession = async (sessionId: string, entityId: string, ephemeralCapsule = true): Promise<boolean> => {
     const sid = sessionId.trim(), eid = entityId.trim();
     if (!sid || !eid) return false;
     const res = await requestJson('/sessions/latch', { method: 'POST', body: JSON.stringify({ sessionId: sid, explicitEntityId: eid, ephemeralCapsule }) });
-    if (res.ok && res.data.binding && typeof res.data.binding === 'object') {
-      setState({ sessions: upsertSessionList(state.sessions, res.data.binding as SessionBindingV2) });
-    }
+    if (res.ok && res.data.binding && typeof res.data.binding === 'object') setState({ sessions: upsertSessionList(state.sessions, res.data.binding as SessionBindingV2) });
     return res.ok;
   };
 
   if (options.enableSse === true || (options.enableSse !== false && typeof window !== 'undefined')) connectStreams();
   if (!options.initialSnapshot && typeof window !== 'undefined' && fetchFn) void refresh();
+  else if (options.initialSnapshot && options.fetchImpl) void fetchDiscovery(0);
 
   return Object.freeze({
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getState: () => state,
     destroy: () => {
-      destroyed = true; dataStream?.close(); neuralStream?.close();
+      destroyed = true; clearDiscoveryPoll(); dataStream?.close(); neuralStream?.close();
       dataStream = null; neuralStream = null; listeners.clear();
     },
-    refresh, pushSpatialBack, popSpatialBack, updateViewSpec, undoViewSpec, enterVerticalLeaf, exitVerticalLeaf,
+    refresh, rescanDiscovery, pushSpatialBack, popSpatialBack, updateViewSpec, undoViewSpec, enterVerticalLeaf, exitVerticalLeaf,
     toggleGroup: (groupId: string) => {
       setState({ collapsedGroups: Object.freeze({ ...state.collapsedGroups, [groupId]: !state.collapsedGroups[groupId] }) });
       persistMemory();

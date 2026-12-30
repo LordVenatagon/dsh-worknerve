@@ -113,7 +113,7 @@ const CARD_STYLE: React.CSSProperties = {
   border: '1px solid var(--wn-border-hairline, #d4dce6)'
 };
 
-export function UnifiedLoginModal({
+export const UnifiedLoginModal = React.memo(function UnifiedLoginModal({
   open, initialTab = 'everyday', sources = [], anchorRef, onClose,
   onSubmitLogin, onProbeOss, onDryRunPortal, onGitOpsAction, onExportProfile
 }: UnifiedLoginModalProps): React.JSX.Element | null {
@@ -252,6 +252,7 @@ export function UnifiedLoginModal({
     <OwnerDocumentPortal anchorRef={anchorRef}>
       <div
         ref={modalRef}
+        className="wn-backdrop-in"
         role="dialog"
         aria-modal="true"
         aria-label="连接与维护"
@@ -262,7 +263,7 @@ export function UnifiedLoginModal({
           background: 'rgba(15,23,42,0.52)', backdropFilter: 'blur(4px)', padding: 16
         }}
       >
-        <div style={{
+        <div className="wn-modal-in" style={{
           width: 'min(620px, 100%)', maxHeight: '86vh', overflowY: 'auto', borderRadius: 12, padding: 18,
           background: 'var(--wn-bg-elevated, #ffffff)', color: 'var(--wn-text-primary, #0f172a)',
           border: '1px solid var(--wn-border-strong, #9fb0c5)', boxShadow: 'var(--wn-shadow-popover, 0 20px 48px rgba(15,23,42,0.28))'
@@ -437,4 +438,4 @@ export function UnifiedLoginModal({
       </div>
     </OwnerDocumentPortal>
   );
-}
+});

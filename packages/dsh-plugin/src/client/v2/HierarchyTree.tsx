@@ -58,23 +58,30 @@ function formatGroupPillLabel(row: HierarchyTreeRow): string {
   return count !== null ? `${row.label} · ${count}` : row.label;
 }
 
-export function HierarchyTree({
+export const HierarchyTree = React.memo(function HierarchyTree({
   rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding, topOffset = 56,
   selectedEntityId, hoveredEntityId, onToggleGroup, onSelectEntity,
   onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity, className
 }: HierarchyTreeProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const syncingRef = useRef(false);
+  const lastProgrammaticScrollRef = useRef<number>(scrollY);
+  const syncRafRef = useRef<number | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
 
   useEffect(() => {
     const el = scrollRef.current;
+    lastProgrammaticScrollRef.current = scrollY;
     if (!el || Math.abs(el.scrollTop - scrollY) <= 0.5) return;
     syncingRef.current = true;
     el.scrollTop = scrollY;
-    syncingRef.current = false;
+    if (syncRafRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRafRef.current);
+    if (typeof requestAnimationFrame === 'function') {
+      syncRafRef.current = requestAnimationFrame(() => { syncRafRef.current = null; syncingRef.current = false; });
+    } else syncingRef.current = false;
   }, [scrollY]);
+  useEffect(() => () => { if (syncRafRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRafRef.current); }, []);
 
   useEffect(() => {
     if (!selectedEntityId) return;
@@ -134,7 +141,12 @@ export function HierarchyTree({
   return (
     <div
       ref={scrollRef} role="treegrid" aria-label="工作层级树" data-testid="wn-hierarchy-tree" tabIndex={0} className={className}
-      onScroll={(e) => { if (!syncingRef.current) onScrollYChange(e.currentTarget.scrollTop); }} onKeyDown={handleKeyDown}
+      onScroll={(e) => {
+        const nextTop = e.currentTarget.scrollTop;
+        if (syncingRef.current || Math.abs(nextTop - lastProgrammaticScrollRef.current) <= 1.5) return;
+        lastProgrammaticScrollRef.current = nextTop;
+        onScrollYChange(nextTop);
+      }} onKeyDown={handleKeyDown}
       style={{ position: 'absolute', inset: 0, top: topOffset, overflowY: 'auto', overflowX: 'hidden', outline: 'none', pointerEvents: 'none', background: 'transparent', color: 'var(--wn-text-primary, #111827)' }}
     >
       <div style={{ position: 'relative', width: '100%', height: Math.max(totalHeight, 0) + safeBottom, pointerEvents: 'none' }}>
@@ -144,7 +156,7 @@ export function HierarchyTree({
           if (row.kind === 'group') {
             const gid = row.groupId ?? row.id;
             return (
-              <div key={row.id} role="row" aria-level={1} aria-expanded={!row.collapsed} data-row-kind="group" data-group-id={gid} data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', display: 'flex', alignItems: 'center', padding: '0 14px', pointerEvents: 'none' }}>
+              <div key={row.id} className="wn-tree-row" role="row" aria-level={1} aria-expanded={!row.collapsed} data-row-kind="group" data-group-id={gid} data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', display: 'flex', alignItems: 'center', padding: '0 14px', pointerEvents: 'none' }}>
                 <button
                   type="button" role="gridcell" onClick={() => { setFocusedIndex(absIndex); onToggleGroup(gid); }}
                   style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, height: 22, padding: '0 10px', borderRadius: 999, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-capsule-bg, rgba(255, 255, 255, 0.78))', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', color: 'var(--wn-text-secondary, #526072)' }}
@@ -174,7 +186,7 @@ export function HierarchyTree({
           const revTo = entity.currentPlanDate ?? latestRev?.toDate ?? '未排期';
 
           return (
-            <div key={row.id} role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id} data-attention-tier={tier} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}>
+            <div key={row.id} className="wn-tree-row" role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id} data-attention-tier={tier} style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}>
               <div role="gridcell" style={{ height: 36, boxSizing: 'border-box', padding: '8px 18px 0', display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, pointerEvents: 'none', opacity: rowOpacity, transition: 'opacity 150ms ease' }}>
                 <button
                   type="button" data-testid="wn-row-title" title={entity.title}
@@ -239,4 +251,4 @@ export function HierarchyTree({
       </div>
     </div>
   );
-}
+});
