@@ -1,40 +1,36 @@
 import type {
   CalendarDayFacet, CivilDate, ProjectedEntity, ProjectedPainAlert,
-  ProjectedWorkspaceSnapshot, ViewSpecV2, ViewZoomPreset, WorkMode
+  ProjectedWorkspaceSnapshot, ViewSpecV2, ViewZoomPreset
 } from '@worknerve/contracts/kernel';
 
 /**
  * Layer 4 Track A: Pure-TS Canvas 2D Spatial Timeline Engine (ADR-0008 v2).
- * ZERO React imports, ZERO rbush: O(R) row-height prefix sums, O(log R) culling &
- * hit-testing, O(1) pointer-anchored zoom, CJK measureText LRU (2000), semantic LOD.
+ * Approved WorkNerve Emerald-Teal editorial Canvas palette (light & dark),
+ * O(R) row-height prefix sums, O(log R) culling & hit-testing, O(1) zoom, CJK LRU.
  */
 
 export const MS_PER_DAY = 86_400_000;
-export const TIMELINE_HEADER_HEIGHT = 48;
-export const GROUP_ROW_HEIGHT = 32;
-export const ENTITY_ROW_HEIGHT = 44;
+export const TIMELINE_HEADER_HEIGHT = 56;
+export const GROUP_ROW_HEIGHT = 34;
+export const ENTITY_ROW_HEIGHT = 68;
 export const MIN_PX_PER_DAY = 3;
 export const MAX_PX_PER_DAY = 220;
 const MAX_MEASURE_CACHE = 2000;
-
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const FONT_FAM = "'Segoe UI','Microsoft YaHei UI','PingFang SC',-apple-system,sans-serif";
 export type TimelineRowKind = 'group' | 'entity';
-
 export type TimelineLayoutRow = Readonly<{
-  rowIndex: number; id: string; kind: TimelineRowKind; label: string;
-  height: number; topY: number; groupId?: string; entity?: ProjectedEntity;
-  collapsed?: boolean; count?: number; isUnscheduledGroup?: boolean;
+  rowIndex: number; id: string; kind: TimelineRowKind; label: string; height: number; topY: number;
+  groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number; isUnscheduledGroup?: boolean;
 }>;
-
 export type TimelineLayoutModel = Readonly<{
   rows: readonly TimelineLayoutRow[]; prefixY: Float64Array; totalHeight: number;
   totalEntities: number; visibleEntities: number; hiddenByFilterCount: number;
 }>;
-
 export type TimelineCamera = Readonly<{
   centerDateMs: number; pxPerDay: number; scrollY: number;
   viewportWidth: number; viewportHeight: number; bottomSafePadding: number;
 }>;
-
 export type TimelineCanvasRenderer = Readonly<{
   render: (
     layout: TimelineLayoutModel, snapshot: ProjectedWorkspaceSnapshot, viewSpec: ViewSpecV2,
@@ -42,31 +38,24 @@ export type TimelineCanvasRenderer = Readonly<{
   ) => void;
   destroy: () => void;
 }>;
-
 export function parseCivilDateMs(date: CivilDate | null | undefined): number | null {
   if (!date) return null;
   const [ys, ms, ds] = date.split('-');
   const y = Number(ys), m = Number(ms), d = Number(ds);
   return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d) ? Date.UTC(y, m - 1, d) : null;
 }
-
 function formatCivilUtc(ms: number): CivilDate {
   const dt = new Date(ms);
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}` as CivilDate;
 }
-
 export function resolveTimelineLod(pxPerDay: number): ViewZoomPreset {
-  if (pxPerDay >= 28) return 'day';
-  if (pxPerDay >= 11) return 'week';
-  return pxPerDay >= 4.5 ? 'month' : 'quarter';
+  return pxPerDay >= 28 ? 'day' : pxPerDay >= 11 ? 'week' : pxPerDay >= 4.5 ? 'month' : 'quarter';
 }
-
 function matchesSearch(e: ProjectedEntity, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
-  return e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) ||
-    e.spaceId.toLowerCase().includes(q) || e.displayStatus.toLowerCase().includes(q) ||
-    e.portalStatus.toLowerCase().includes(q) || e.linkedIds.some((id) => id.toLowerCase().includes(q));
+  return e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.spaceId.toLowerCase().includes(q) ||
+    e.displayStatus.toLowerCase().includes(q) || e.portalStatus.toLowerCase().includes(q) || e.linkedIds.some((id) => id.toLowerCase().includes(q));
 }
 
 function resolveGroupMeta(
@@ -104,7 +93,6 @@ export function buildTimelineLayout(
   const spaceNames = new Map(snapshot.spaces.map((s) => [s.spaceId, s.name]));
   const peopleNames = new Map(snapshot.people.map((p) => [p.personId, p.displayName]));
   const activePains = new Map(snapshot.pains.filter((p) => !p.presentationMuted).map((p) => [p.painId, p]));
-
   const buckets = new Map<string, { id: string; label: string; order: number; entities: ProjectedEntity[] }>();
   const tbd: ProjectedEntity[] = [];
   let matched = 0;
@@ -148,158 +136,152 @@ export function buildTimelineLayout(
   const prefixY = new Float64Array(rows.length + 1);
   for (let i = 0; i < rows.length; i++) prefixY[i] = rows[i].topY;
   prefixY[rows.length] = cursorY;
-
   return Object.freeze({
     rows: Object.freeze(rows), prefixY, totalHeight: cursorY,
-    totalEntities: snapshot.entities.length, visibleEntities: matched,
-    hiddenByFilterCount: snapshot.entities.length - matched
+    totalEntities: snapshot.entities.length, visibleEntities: matched, hiddenByFilterCount: snapshot.entities.length - matched
   });
 }
-
 export function findRowAtY(layout: TimelineLayoutModel, contentY: number): TimelineLayoutRow | null {
   const count = layout.rows.length;
   if (count === 0 || contentY < 0 || contentY >= layout.totalHeight) return null;
   let lo = 0, hi = count - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
-    if (contentY < layout.prefixY[mid]) hi = mid - 1;
-    else if (contentY >= layout.prefixY[mid + 1]) lo = mid + 1;
-    else return layout.rows[mid];
+    if (contentY < layout.prefixY[mid]) hi = mid - 1; else if (contentY >= layout.prefixY[mid + 1]) lo = mid + 1; else return layout.rows[mid];
   }
   return null;
 }
-
 export function getVisibleRowRange(layout: TimelineLayoutModel, scrollY: number, viewportHeight: number): { startIndex: number; endIndex: number } {
-  const count = layout.rows.length;
-  const topY = Math.max(0, scrollY);
-  const bottomY = scrollY + viewportHeight;
+  const count = layout.rows.length, topY = Math.max(0, scrollY), bottomY = scrollY + viewportHeight;
   if (count === 0 || viewportHeight <= 0 || bottomY <= 0 || topY >= layout.totalHeight) return { startIndex: 0, endIndex: -1 };
-
   let lo = 0, hi = count - 1, startIndex = count;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    if (layout.prefixY[mid + 1] > topY) { startIndex = mid; hi = mid - 1; } else lo = mid + 1;
-  }
-  lo = startIndex; hi = count - 1;
-  let endIndex = startIndex - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    if (layout.prefixY[mid] < bottomY) { endIndex = mid; lo = mid + 1; } else hi = mid - 1;
-  }
+  while (lo <= hi) { const mid = (lo + hi) >>> 1; if (layout.prefixY[mid + 1] > topY) { startIndex = mid; hi = mid - 1; } else lo = mid + 1; }
+  lo = startIndex; hi = count - 1; let endIndex = startIndex - 1;
+  while (lo <= hi) { const mid = (lo + hi) >>> 1; if (layout.prefixY[mid] < bottomY) { endIndex = mid; lo = mid + 1; } else hi = mid - 1; }
   return { startIndex, endIndex };
 }
-
 export function dateToX(dateMs: number, camera: TimelineCamera): number {
   return camera.viewportWidth / 2 + ((dateMs - camera.centerDateMs) / MS_PER_DAY) * camera.pxPerDay;
 }
-
 export function xToDateMs(x: number, camera: TimelineCamera): number {
   return camera.centerDateMs + ((x - camera.viewportWidth / 2) / camera.pxPerDay) * MS_PER_DAY;
 }
-
 export function zoomCameraAtPointer(camera: TimelineCamera, pointerX: number, factor: number): TimelineCamera {
-  const safeFactor = Number.isFinite(factor) && factor > 0 ? factor : 1;
-  const nextPxPerDay = Math.max(MIN_PX_PER_DAY, Math.min(MAX_PX_PER_DAY, camera.pxPerDay * safeFactor));
+  const nextPxPerDay = Math.max(MIN_PX_PER_DAY, Math.min(MAX_PX_PER_DAY, camera.pxPerDay * (Number.isFinite(factor) && factor > 0 ? factor : 1)));
   const anchorDateMs = xToDateMs(pointerX, camera);
-  const nextCenterDateMs = anchorDateMs - ((pointerX - camera.viewportWidth / 2) / nextPxPerDay) * MS_PER_DAY;
-  return Object.freeze({ ...camera, pxPerDay: nextPxPerDay, centerDateMs: nextCenterDateMs });
+  return Object.freeze({ ...camera, pxPerDay: nextPxPerDay, centerDateMs: anchorDateMs - ((pointerX - camera.viewportWidth / 2) / nextPxPerDay) * MS_PER_DAY });
 }
-
-function computeBarSpan(entity: ProjectedEntity, camera: TimelineCamera): { x1: number; x2: number; isPoint: boolean } {
-  if (entity.scheduleState === 'tbd') return { x1: 14, x2: 140, isPoint: false };
-  const startMs = parseCivilDateMs(entity.startDate);
-  const planMs = parseCivilDateMs(entity.currentPlanDate ?? entity.originalPlanDate);
+function computeBarSpan(entity: ProjectedEntity, camera: TimelineCamera): { x1: number; x2: number; isPoint: boolean; days: number | null } {
+  if (entity.scheduleState === 'tbd') return { x1: 16, x2: 148, isPoint: false, days: null };
+  const startMs = parseCivilDateMs(entity.startDate), planMs = parseCivilDateMs(entity.currentPlanDate ?? entity.originalPlanDate);
   if (entity.workMode === 'release-train' && planMs !== null) {
     const cx = dateToX(planMs + MS_PER_DAY * 0.5, camera);
-    return { x1: cx - 14, x2: cx + 14, isPoint: true };
+    return { x1: cx - 14, x2: cx + 14, isPoint: true, days: 1 };
   }
   if (startMs !== null && planMs !== null) {
-    const x1 = dateToX(Math.min(startMs, planMs), camera);
-    return { x1, x2: Math.max(x1 + 26, dateToX(Math.max(startMs, planMs) + MS_PER_DAY, camera)), isPoint: false };
+    const lo = Math.min(startMs, planMs), hi = Math.max(startMs, planMs), x1 = dateToX(lo, camera);
+    return { x1, x2: Math.max(x1 + 28, dateToX(hi + MS_PER_DAY, camera)), isPoint: false, days: Math.max(1, Math.round((hi - lo) / MS_PER_DAY) + 1) };
   }
-  const anchor = planMs ?? startMs ?? camera.centerDateMs;
-  const x2 = dateToX(anchor + MS_PER_DAY, camera);
-  return { x1: Math.min(x2 - 28, dateToX(anchor - 2 * MS_PER_DAY, camera)), x2, isPoint: false };
+  const anchor = planMs ?? startMs ?? camera.centerDateMs, x2 = dateToX(anchor + MS_PER_DAY, camera);
+  return { x1: Math.min(x2 - 30, dateToX(anchor - 2 * MS_PER_DAY, camera)), x2, isPoint: false, days: 3 };
 }
-
 export function hitTestTimelinePoint(
   layout: TimelineLayoutModel, _snapshot: ProjectedWorkspaceSnapshot, camera: TimelineCamera, x: number, y: number
 ): { row: TimelineLayoutRow | null; entity: ProjectedEntity | null } {
-  const safeBottom = camera.viewportHeight - Math.max(0, camera.bottomSafePadding);
-  if (y < TIMELINE_HEADER_HEIGHT || y > safeBottom) return { row: null, entity: null };
+  if (y < TIMELINE_HEADER_HEIGHT || y > camera.viewportHeight - Math.max(0, camera.bottomSafePadding)) return { row: null, entity: null };
   const row = findRowAtY(layout, y - TIMELINE_HEADER_HEIGHT + camera.scrollY);
   if (!row || row.kind !== 'entity' || !row.entity) return { row, entity: null };
   const span = computeBarSpan(row.entity, camera);
   return { row, entity: x >= span.x1 - 8 && x <= span.x2 + 8 ? row.entity : null };
 }
 
+type BarState = 'past' | 'active' | 'next' | 'future';
+type BarStyle = Readonly<{ fill: string; stroke: string; ink: string; topHighlight?: string }>;
+const PAST_SET = new Set(['released', 'done', 'closed', 'completed', 'finished', 'verified', 'archived', '已完成', '已发布', '已关闭']);
+const ACTIVE_SET = new Set(['developing', 'testing', 'in-progress', 'in_progress', 'active', 'verifying', 'implementing', 'reviewing', '进行中', '开发中', '测试中']);
+const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']);
+
+function classifyBarState(entity: ProjectedEntity): BarState {
+  const st = (entity.displayStatus || entity.portalStatus || '').trim().toLowerCase();
+  if (PAST_SET.has(st)) return 'past';
+  if (entity.advancedByCodeOrCi) return 'next';
+  if (ACTIVE_SET.has(st)) return 'active';
+  return NEXT_SET.has(st) ? 'next' : 'future';
+}
+
 type CanvasPalette = Readonly<{
-  bg: string; headerBg: string; groupBg: string; hairline: string; text: string; muted: string;
-  holidayBg: string; freezeInk: string; makeupBg: string; makeupFg: string; today: string;
-  staleFill: string; staleStroke: string; danger: string; warning: string; a4: string;
-  modes: Readonly<Record<WorkMode, Readonly<{ fill: string; stroke: string; ink: string }>>>;
+  bg: string; headerBg: string; groupBg: string; gridLine: string; headerBorder: string;
+  text: string; body: string; muted: string; subtle: string;
+  weekendBg: string; weekendText: string; holidayBg: string; holidayFg: string;
+  makeupBg: string; makeupFg: string; freezeInk: string;
+  accent: string; todayPillBg: string; todayLine: string; todayWash: string;
+  rowHover: string; rowSelected: string; staleFill: string; staleStroke: string;
+  danger: string; warning: string; a4: string;
+  bars: Readonly<Record<BarState, BarStyle>>;
 }>;
 
 const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
   light: {
-    bg: '#f7f9fc', headerBg: '#ffffff', groupBg: '#eef2f7', hairline: '#d4dce6', text: '#0f172a', muted: '#526277',
-    holidayBg: 'rgba(100,116,139,0.08)', freezeInk: 'rgba(51,65,85,0.07)', makeupBg: '#e2e8f0', makeupFg: '#1e293b',
-    today: '#1d4ed8', staleFill: '#e8edf3', staleStroke: '#8a99ad', danger: '#be123c', warning: '#a15206', a4: '#0d7a6f',
-    modes: {
-      requirement: { fill: '#e8eefc', stroke: '#2c52b8', ink: '#1e3a8a' },
-      'incident-or-todo': { fill: '#e6eef4', stroke: '#3d5a73', ink: '#1e293b' },
-      'tech-debt': { fill: 'rgba(94,68,168,0.08)', stroke: '#5e44a8', ink: '#4c3291' },
-      'release-train': { fill: '#e2f4f5', stroke: '#0b6e78', ink: '#094e56' }
+    bg: '#ffffff', headerBg: '#ffffff', groupBg: '#f4f6f9', gridLine: '#eef2f6', headerBorder: '#dde4ec',
+    text: '#111827', body: '#334155', muted: '#526072', subtle: '#94a3b8',
+    weekendBg: '#f4f7fa', weekendText: '#3b6399', holidayBg: '#f3f1fb', holidayFg: '#6b5b9e',
+    makeupBg: '#fef9ef', makeupFg: '#a14807', freezeInk: 'rgba(51, 65, 85, 0.05)',
+    accent: '#0b7a6b', todayPillBg: '#0b7a6b', todayLine: 'rgba(11, 122, 107, 0.38)', todayWash: 'rgba(11, 122, 107, 0.03)',
+    rowHover: 'rgba(11, 122, 107, 0.035)', rowSelected: 'rgba(11, 122, 107, 0.07)',
+    staleFill: '#edf1f5', staleStroke: '#94a3b8', danger: '#c0392b', warning: '#a14807', a4: '#0b7a6b',
+    bars: {
+      past: { fill: '#e3e9ef', stroke: '#cfd8e3', ink: '#334155' },
+      active: { fill: '#0c7a6b', stroke: '#0b6e60', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.22)' },
+      next: { fill: '#e7f5f2', stroke: '#a7d9cf', ink: '#0b7a6b' },
+      future: { fill: '#ffffff', stroke: '#cbd5e1', ink: '#334155' }
     }
   },
   dark: {
-    bg: '#0f141c', headerBg: '#151c26', groupBg: '#1a2330', hairline: '#2c394b', text: '#edf2f8', muted: '#93a6bc',
-    holidayBg: 'rgba(148,163,184,0.09)', freezeInk: 'rgba(203,213,225,0.06)', makeupBg: '#283548', makeupFg: '#e2e8f0',
-    today: '#6ea8fe', staleFill: '#1e2631', staleStroke: '#607287', danger: '#fb7185', warning: '#f5b856', a4: '#4fd1c5',
-    modes: {
-      requirement: { fill: '#1a2944', stroke: '#7aa7ff', ink: '#dbeafe' },
-      'incident-or-todo': { fill: '#1b2a37', stroke: '#8fb4d0', ink: '#e2e8f0' },
-      'tech-debt': { fill: 'rgba(182,158,245,0.12)', stroke: '#b69ef5', ink: '#ede9fe' },
-      'release-train': { fill: '#133135', stroke: '#49c6b8', ink: '#ccfbf1' }
+    bg: '#11151b', headerBg: '#161b22', groupBg: '#191f27', gridLine: '#1f2731', headerBorder: '#2d3744',
+    text: '#eef3f8', body: '#c3d0dd', muted: '#8b9db0', subtle: '#556577',
+    weekendBg: '#171e27', weekendText: '#8cb4f5', holidayBg: '#221f33', holidayFg: '#b89cf2',
+    makeupBg: '#2b2418', makeupFg: '#f0a868', freezeInk: 'rgba(203, 213, 225, 0.05)',
+    accent: '#45c4ab', todayPillBg: '#1f7a6a', todayLine: 'rgba(69, 196, 171, 0.42)', todayWash: 'rgba(69, 196, 171, 0.04)',
+    rowHover: 'rgba(69, 196, 171, 0.055)', rowSelected: 'rgba(69, 196, 171, 0.11)',
+    staleFill: '#1e2631', staleStroke: '#556577', danger: '#f2847d', warning: '#f0a868', a4: '#45c4ab',
+    bars: {
+      past: { fill: '#26313d', stroke: '#344353', ink: '#c3d0dd' },
+      active: { fill: '#1f7a6a', stroke: '#2c9381', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.18)' },
+      next: { fill: '#183430', stroke: '#2c685d', ink: '#45c4ab' },
+      future: { fill: '#161b22', stroke: '#3a4858', ink: '#c3d0dd' }
     }
   }
 };
 
 const snap = (v: number): number => Math.floor(v) + 0.5;
-
 function tracePill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
   ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.arcTo(x + w, y, x + w, y + rad, rad);
   ctx.lineTo(x + w, y + h - rad); ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
   ctx.lineTo(x + rad, y + h); ctx.arcTo(x, y + h, x, y + h - rad, rad);
-  ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad);
-  ctx.closePath();
+  ctx.lineTo(x, y + rad); ctx.arcTo(x, y, x + rad, y, rad); ctx.closePath();
 }
-
 function traceChamfer(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
   const c = Math.min(8, h / 2, w / 3);
-  ctx.beginPath();
-  ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2);
-  ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2);
-  ctx.closePath();
+  ctx.beginPath(); ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + h / 2);
+  ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath();
 }
-
 function drawFreezeHatch(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, ink: string): void {
-  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-  ctx.strokeStyle = ink; ctx.lineWidth = 4;
-  for (let dx = -h; dx < w + h; dx += 12) {
-    ctx.beginPath(); ctx.moveTo(x + dx, y + h); ctx.lineTo(x + dx + h, y); ctx.stroke();
-  }
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = ink; ctx.lineWidth = 3.5;
+  for (let dx = -h; dx < w + h; dx += 11) { ctx.beginPath(); ctx.moveTo(x + dx, y + h); ctx.lineTo(x + dx + h, y); ctx.stroke(); }
   ctx.restore();
+}
+function resolveDayWash(facet: CalendarDayFacet | undefined, dow: number, pal: CanvasPalette): string | null {
+  if (facet?.workStatus === 'statutory-holiday') return pal.holidayBg;
+  if (facet?.workStatus === 'makeup-workday') return pal.makeupBg;
+  return (facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6)) ? pal.weekendBg : null;
 }
 
 export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): TimelineCanvasRenderer {
   const measureCache = new Map<string, number>();
-
   const measureCached = (ctx: CanvasRenderingContext2D, font: string, text: string): number => {
-    const key = `${font}|${text}`;
-    const hit = measureCache.get(key);
+    const key = `${font}|${text}`, hit = measureCache.get(key);
     if (hit !== undefined) { measureCache.delete(key); measureCache.set(key, hit); return hit; }
     ctx.font = font;
     const width = ctx.measureText(text).width;
@@ -336,23 +318,25 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
 
     const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay);
     const bodyBottom = Math.max(TIMELINE_HEADER_HEIGHT, cssH - Math.max(0, camera.bottomSafePadding));
-    const labelFont = "12px 'Segoe UI','Microsoft YaHei UI','PingFang SC',sans-serif";
-    const metaFont = "11px 'Segoe UI','Microsoft YaHei UI','PingFang SC',sans-serif";
+    const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`;
+    const dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`;
+    const subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
     ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, cssW, cssH);
 
     const calMap = new Map<CivilDate, CalendarDayFacet>(snapshot.calendarDays.map((d) => [d.civilDate, d]));
     const minDayMs = Math.floor(xToDateMs(0, camera) / MS_PER_DAY) * MS_PER_DAY - MS_PER_DAY;
     const maxDayMs = Math.ceil(xToDateMs(cssW, camera) / MS_PER_DAY) * MS_PER_DAY + MS_PER_DAY;
+    const todayCivil = formatCivilUtc(snapshot.evalTimeMs), todayDate = new Date(snapshot.evalTimeMs), todayX = dateToX(snapshot.evalTimeMs, camera);
 
     if (activeLayers.has('calendar')) {
       for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
-        const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), facet = calMap.get(formatCivilUtc(dayMs));
-        const dow = new Date(dayMs).getUTCDay();
-        const isOff = facet ? (facet.workStatus === 'statutory-holiday' || facet.workStatus === 'weekend') : (dow === 0 || dow === 6);
-        if (isOff) { ctx.fillStyle = pal.holidayBg; ctx.fillRect(x, TIMELINE_HEADER_HEIGHT, w, cssH - TIMELINE_HEADER_HEIGHT); }
+        const civil = formatCivilUtc(dayMs), facet = calMap.get(civil), dow = new Date(dayMs).getUTCDay();
+        const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay);
+        const wash = civil === todayCivil ? pal.todayWash : resolveDayWash(facet, dow, pal);
+        if (wash) { ctx.fillStyle = wash; ctx.fillRect(x, TIMELINE_HEADER_HEIGHT, w, cssH - TIMELINE_HEADER_HEIGHT); }
         if (facet?.releaseStatus === 'freeze') drawFreezeHatch(ctx, x, TIMELINE_HEADER_HEIGHT, w, cssH - TIMELINE_HEADER_HEIGHT, pal.freezeInk);
         if (lod === 'day' || (lod === 'week' && dow === 1) || (lod === 'month' && new Date(dayMs).getUTCDate() === 1)) {
-          ctx.strokeStyle = pal.hairline; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.gridLine; ctx.lineWidth = 1;
           ctx.beginPath(); ctx.moveTo(snap(x), TIMELINE_HEADER_HEIGHT); ctx.lineTo(snap(x), cssH); ctx.stroke();
         }
       }
@@ -367,44 +351,56 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       const row = layout.rows[i], rowY = TIMELINE_HEADER_HEIGHT + row.topY - camera.scrollY;
       if (row.kind === 'group') {
         ctx.fillStyle = pal.groupBg; ctx.fillRect(0, rowY, cssW, row.height);
-        ctx.strokeStyle = pal.hairline; ctx.beginPath(); ctx.moveTo(0, snap(rowY + row.height - 1)); ctx.lineTo(cssW, snap(rowY + row.height - 1)); ctx.stroke();
+        ctx.strokeStyle = pal.headerBorder; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, snap(rowY + row.height - 1)); ctx.lineTo(cssW, snap(rowY + row.height - 1)); ctx.stroke();
         continue;
       }
       const entity = row.entity;
       if (!entity) continue;
-      if (entity.id === hoveredId || entity.id === selectedId) {
-        ctx.fillStyle = themeMode === 'dark' ? 'rgba(110,168,254,0.08)' : 'rgba(29,78,216,0.05)';
+      if (entity.id === selectedId || entity.id === hoveredId) {
+        ctx.fillStyle = entity.id === selectedId ? pal.rowSelected : pal.rowHover;
         ctx.fillRect(0, rowY, cssW, row.height);
       }
-      const span = computeBarSpan(entity, camera), barY = rowY + 8, barH = 26, barW = Math.max(24, span.x2 - span.x1);
-      const modeStyle = pal.modes[entity.workMode];
+      ctx.strokeStyle = pal.gridLine; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, snap(rowY + row.height - 1)); ctx.lineTo(cssW, snap(rowY + row.height - 1)); ctx.stroke();
+
+      const span = computeBarSpan(entity, camera), barH = 28, barY = rowY + Math.floor((row.height - barH) / 2);
+      const barW = Math.max(26, span.x2 - span.x1), barState = classifyBarState(entity), bStyle = pal.bars[barState];
+      const isSelected = entity.id === selectedId || highlights.has(entity.id);
 
       if (activeLayers.has('delivery') && entity.originalPlanDate && entity.currentPlanDate && entity.originalPlanDate !== entity.currentPlanDate) {
         const origMs = parseCivilDateMs(entity.originalPlanDate);
         if (origMs !== null) {
-          ctx.save(); ctx.strokeStyle = pal.muted; ctx.setLineDash([3, 3]);
+          ctx.save(); ctx.strokeStyle = pal.subtle; ctx.lineWidth = 1.25; ctx.setLineDash([3, 3]);
           ctx.beginPath(); ctx.moveTo(snap(dateToX(origMs + MS_PER_DAY * 0.5, camera)), snap(barY + barH / 2));
           ctx.lineTo(snap(span.x1), snap(barY + barH / 2)); ctx.stroke(); ctx.restore();
         }
       }
 
       ctx.save();
-      ctx.fillStyle = entity.staleSource ? pal.staleFill : modeStyle.fill;
-      ctx.strokeStyle = entity.staleSource ? pal.staleStroke : modeStyle.stroke;
-      ctx.lineWidth = entity.id === selectedId || highlights.has(entity.id) ? 2 : 1.25;
+      ctx.fillStyle = entity.staleSource ? pal.staleFill : bStyle.fill;
+      ctx.strokeStyle = isSelected ? pal.accent : (entity.staleSource ? pal.staleStroke : bStyle.stroke);
+      ctx.lineWidth = isSelected ? 2 : 1.15;
       if (entity.staleSource) ctx.setLineDash([2, 3]); else if (entity.workMode === 'tech-debt') ctx.setLineDash([5, 3]);
       if (entity.workMode === 'release-train') {
         const cx = (span.x1 + span.x2) / 2;
-        ctx.beginPath(); ctx.moveTo(snap(cx), rowY + 4); ctx.lineTo(snap(cx), rowY + row.height - 4); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(cx, barY); ctx.lineTo(cx + 12, barY + 6); ctx.lineTo(cx, barY + 13); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(snap(cx), rowY + 8); ctx.lineTo(snap(cx), rowY + row.height - 8); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx, barY + 2); ctx.lineTo(cx + 13, barY + 10); ctx.lineTo(cx, barY + 18); ctx.closePath(); ctx.fill(); ctx.stroke();
       } else if (entity.workMode === 'incident-or-todo') {
         traceChamfer(ctx, span.x1, barY, barW, barH); ctx.fill(); ctx.stroke();
       } else {
         tracePill(ctx, span.x1, barY, barW, barH, 7); ctx.fill(); ctx.stroke();
       }
+      if (!entity.staleSource && !span.isPoint && bStyle.topHighlight && entity.workMode !== 'incident-or-todo') {
+        ctx.strokeStyle = bStyle.topHighlight; ctx.lineWidth = 1; ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(span.x1 + 7, snap(barY + 1)); ctx.lineTo(span.x1 + barW - 7, snap(barY + 1)); ctx.stroke();
+      }
       ctx.restore();
 
-      if (entity.advancedByCodeOrCi && !span.isPoint) { ctx.fillStyle = pal.a4; ctx.fillRect(span.x1 + barW - 5, barY + 3, 3, barH - 6); }
+      if (entity.advancedByCodeOrCi && !span.isPoint) {
+        ctx.save(); tracePill(ctx, span.x1, barY, barW, barH, 7); ctx.clip();
+        ctx.fillStyle = pal.a4; ctx.fillRect(span.x1, barY, 4, barH); ctx.restore();
+      }
 
       const entityPains = activeLayers.has('pain')
         ? entity.painIds.map((pid) => activePains.get(pid)).filter((p): p is ProjectedPainAlert => Boolean(p))
@@ -412,48 +408,77 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       const hasDanger = entityPains.some((p) => p.severity === 'danger');
       if (hasDanger || entityPains.length > 0 || entity.epistemicState === 'drifted') {
         const painColor = hasDanger ? pal.danger : pal.warning;
-        ctx.save(); ctx.strokeStyle = painColor; ctx.lineWidth = 1.75;
+        ctx.save(); ctx.strokeStyle = painColor; ctx.lineWidth = 1.6;
         tracePill(ctx, span.x1 - 2, barY - 2, barW + 4, barH + 4, 8); ctx.stroke();
-        ctx.fillStyle = painColor; ctx.beginPath(); ctx.arc(span.x1 + barW - 2, barY + 2, 4, 0, Math.PI * 2); ctx.fill();
-        ctx.restore();
+        ctx.fillStyle = painColor; ctx.beginPath(); ctx.arc(span.x1 + barW - 2, barY + 2, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
       }
 
-      const textX = entity.workMode === 'release-train' ? span.x2 + 6 : span.x1 + 8;
-      const textMaxW = entity.workMode === 'release-train' ? Math.max(80, cssW - textX - 10) : Math.max(0, barW - 18);
-      const clipped = truncateCjk(ctx, labelFont, entity.title, textMaxW);
-      if (clipped) {
-        ctx.font = labelFont; ctx.fillStyle = entity.staleSource ? pal.muted : modeStyle.ink;
-        ctx.textBaseline = 'middle'; ctx.fillText(clipped, textX, barY + barH / 2);
+      const titleText = `${barState === 'past' ? '✓ ' : ''}${entity.title}`, durationText = span.days !== null ? `${span.days}天` : '';
+      const barFont = barState === 'active' ? activeFont : labelFont;
+      ctx.textBaseline = 'middle';
+      if (entity.workMode === 'release-train' || barW < 58) {
+        const outX = span.x2 + 8, clipped = truncateCjk(ctx, labelFont, durationText ? `${titleText}  ${durationText}` : titleText, Math.max(0, cssW - outX - 10));
+        if (clipped) { ctx.font = labelFont; ctx.fillStyle = entity.staleSource ? pal.muted : pal.body; ctx.fillText(clipped, outX, barY + barH / 2); }
+      } else {
+        const leftPad = entity.advancedByCodeOrCi || entity.workMode === 'incident-or-todo' ? 12 : 10;
+        const clipped = truncateCjk(ctx, barFont, titleText, Math.max(0, barW - leftPad - 10));
+        if (clipped) { ctx.font = barFont; ctx.fillStyle = entity.staleSource ? pal.muted : bStyle.ink; ctx.fillText(clipped, span.x1 + leftPad, barY + barH / 2); }
+        if (durationText && span.x2 + 34 < cssW) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(durationText, span.x2 + 7, barY + barH / 2); }
       }
     }
     ctx.restore();
 
-    const todayX = dateToX(snapshot.evalTimeMs, camera);
     if (todayX >= 0 && todayX <= cssW) {
-      ctx.strokeStyle = pal.today; ctx.lineWidth = 1.25;
+      ctx.strokeStyle = pal.todayLine; ctx.lineWidth = 1.25;
       ctx.beginPath(); ctx.moveTo(snap(todayX), TIMELINE_HEADER_HEIGHT); ctx.lineTo(snap(todayX), bodyBottom); ctx.stroke();
     }
-    ctx.fillStyle = pal.headerBg; ctx.fillRect(0, 0, cssW, TIMELINE_HEADER_HEIGHT);
-    ctx.strokeStyle = pal.hairline; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(0, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.lineTo(cssW, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.stroke();
-    ctx.font = metaFont; ctx.textBaseline = 'middle';
 
+    ctx.fillStyle = pal.headerBg; ctx.fillRect(0, 0, cssW, TIMELINE_HEADER_HEIGHT);
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
-      const dt = new Date(dayMs), x = dateToX(dayMs, camera), dayNum = dt.getUTCDate(), monthNum = dt.getUTCMonth() + 1;
-      const facet = calMap.get(formatCivilUtc(dayMs));
-      if (dayNum === 1) { ctx.fillStyle = pal.text; ctx.fillText(`${dt.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 14); }
-      if (lod === 'day' || (lod === 'week' && dt.getUTCDay() === 1)) { ctx.fillStyle = pal.muted; ctx.fillText(`${monthNum}/${dayNum}`, x + 3, 34); }
-      else if (lod === 'quarter' && dayNum === 1 && (monthNum - 1) % 3 === 0) { ctx.fillStyle = pal.muted; ctx.fillText(`Q${Math.floor((monthNum - 1) / 3) + 1}`, x + 4, 34); }
-      if (camera.pxPerDay >= 14 && (facet?.workStatus === 'makeup-workday' || facet?.workStatus === 'statutory-holiday')) {
-        ctx.fillStyle = pal.makeupBg; ctx.fillRect(x + 2, 24, 16, 16);
-        ctx.fillStyle = facet.workStatus === 'makeup-workday' ? pal.makeupFg : pal.muted;
-        ctx.fillText(facet.workStatus === 'makeup-workday' ? '班' : '休', x + 4, 33);
+      const dt = new Date(dayMs), civil = formatCivilUtc(dayMs), facet = calMap.get(civil), dow = dt.getUTCDay();
+      const x = dateToX(dayMs, camera), w = Math.max(1, camera.pxPerDay), cx = x + w / 2, dayNum = dt.getUTCDate(), monthNum = dt.getUTCMonth() + 1;
+      const wash = resolveDayWash(facet, dow, pal);
+      if (activeLayers.has('calendar') && wash) { ctx.fillStyle = wash; ctx.fillRect(x, 0, w, TIMELINE_HEADER_HEIGHT - 1); }
+
+      if (lod === 'day') {
+        if (civil === todayCivil) {
+          const pillW = Math.min(48, Math.max(38, w - 4));
+          ctx.fillStyle = pal.todayPillBg; tracePill(ctx, cx - pillW / 2, 7, pillW, 22, 6); ctx.fill();
+          ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${monthNum}/${dayNum}`, cx, 18);
+          ctx.font = subBoldFont; ctx.fillStyle = pal.accent; ctx.fillText('今天', cx, 42);
+        } else {
+          const isHoliday = facet?.workStatus === 'statutory-holiday', isMakeup = facet?.workStatus === 'makeup-workday';
+          const isWknd = facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6);
+          ctx.font = dow === 1 || dayNum === 1 ? dayBoldFont : dayFont;
+          ctx.fillStyle = isHoliday ? pal.holidayFg : isMakeup ? pal.makeupFg : isWknd ? pal.weekendText : pal.text;
+          ctx.fillText(dayNum === 1 ? `${monthNum}/1` : String(dayNum).padStart(2, '0'), cx, 19);
+          ctx.font = isHoliday || isMakeup ? subBoldFont : subFont;
+          ctx.fillStyle = isHoliday ? pal.holidayFg : isMakeup ? pal.makeupFg : isWknd ? pal.weekendText : pal.muted;
+          ctx.fillText(isHoliday ? '休' : isMakeup ? '班' : WEEKDAYS[dow], cx, 41);
+        }
+      } else {
+        ctx.textAlign = 'left';
+        const nearTodayTop = todayX >= 0 && todayX <= cssW && Math.abs(x - todayX) < 58;
+        const nearTodaySub = todayX >= 0 && todayX <= cssW && Math.abs(x - todayX) < 44;
+        if (dayNum === 1 && !nearTodayTop) { ctx.font = subBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${dt.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 16); }
+        if (lod === 'week' && dow === 1 && !nearTodaySub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`${monthNum}/${dayNum}`, x + 4, 41); }
+        else if (lod === 'quarter' && dayNum === 1 && (monthNum - 1) % 3 === 0 && !nearTodaySub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`Q${Math.floor((monthNum - 1) / 3) + 1}`, x + 4, 41); }
+        if (camera.pxPerDay >= 15 && !nearTodaySub && (facet?.workStatus === 'makeup-workday' || facet?.workStatus === 'statutory-holiday')) {
+          ctx.font = subBoldFont; ctx.fillStyle = facet.workStatus === 'makeup-workday' ? pal.makeupFg : pal.holidayFg;
+          ctx.fillText(facet.workStatus === 'makeup-workday' ? '班' : '休', x + 3, 41);
+        }
+        ctx.textAlign = 'center';
       }
     }
-    if (todayX >= 0 && todayX <= cssW) {
-      ctx.fillStyle = pal.today; tracePill(ctx, todayX - 18, 4, 36, 18, 9); ctx.fill();
-      ctx.fillStyle = '#ffffff'; ctx.fillText('今天', todayX - 11, 13);
+    if (lod !== 'day' && todayX >= 0 && todayX <= cssW) {
+      ctx.fillStyle = pal.todayPillBg; tracePill(ctx, todayX - 22, 7, 44, 21, 6); ctx.fill();
+      ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, todayX, 17.5);
+      ctx.font = subBoldFont; ctx.fillStyle = pal.accent; ctx.fillText('今天', todayX, 41);
     }
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = pal.headerBorder; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.lineTo(cssW, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.stroke();
   };
 
   return Object.freeze({ render, destroy: () => { measureCache.clear(); } });

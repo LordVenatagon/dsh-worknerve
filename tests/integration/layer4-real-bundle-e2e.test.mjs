@@ -416,7 +416,7 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
       canvasWidthAttr: canvas.width,
       expectedCanvasWidth: Math.round(rect.width * window.devicePixelRatio),
       dpr: window.devicePixelRatio,
-      row0TopDelta: firstRowRect ? Math.abs(firstRowRect.top - (rect.top + 48)) : 999,
+      row0TopDelta: firstRowRect ? Math.abs(firstRowRect.top - (rect.top + 56)) : 999,
       treePaneOverflowY: treePane ? getComputedStyle(treePane).overflowY : null,
       hasBackdrop: Boolean(capsuleStyle && (capsuleStyle.backdropFilter.includes('blur') || capsuleStyle.webkitBackdropFilter?.includes('blur'))),
       registeredSlots: window.__E2E_STATE__.registeredSlots
@@ -426,10 +426,15 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   assert.equal(initialMetrics.rawSelects, 0, 'MUST have 0 raw <select> elements');
   assert.ok(initialMetrics.renderedRows > 5 && initialMetrics.renderedRows < 55, `Expected virtualized DOM rows (<55 for 100 items), got ${initialMetrics.renderedRows}`);
   assert.ok(Math.abs(initialMetrics.canvasWidthAttr - initialMetrics.expectedCanvasWidth) <= 2, `Canvas DPR mismatch: ${initialMetrics.canvasWidthAttr} vs ${initialMetrics.expectedCanvasWidth}`);
-  assert.ok(initialMetrics.row0TopDelta <= 2, `HierarchyTree row 0 must align with Canvas TIMELINE_HEADER_HEIGHT (48px) within <=2px, got delta ${initialMetrics.row0TopDelta}px`);
+  assert.ok(initialMetrics.row0TopDelta <= 2, `HierarchyTree row 0 must align with Canvas TIMELINE_HEADER_HEIGHT (56px) within <=2px, got delta ${initialMetrics.row0TopDelta}px`);
   assert.equal(initialMetrics.treePaneOverflowY, 'hidden', '.wn-tree-pane must have overflow-y: hidden (zero nested scrollbar)');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.header.actions'), 'must mount lightweight header.actions slot');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.panel.section'), 'must mount panel.section slot');
+
+  // Optional dark-theme real-bundle screenshot capture (§2.4 Light/Dark visual inspection gate)
+  if (process.env.WORKNERVE_DARK_SCREENSHOT_PATH) {
+    await page.screenshot({ path: process.env.WORKNERVE_DARK_SCREENSHOT_PATH });
+  }
 
   // 2) Smooth drag pan + pointer-anchored wheel zoom on Canvas (zero errors)
   const canvasBox = await page.locator('canvas').boundingBox();
@@ -440,12 +445,15 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.mouse.up();
   await page.mouse.wheel(0, -120);
 
-  // 3) Bottom Capsule quick action: "按风险分组" -> ViewSpec updates -> "撤销布局变更" restores!
+  // 3) Bottom Capsule progressive-disclosure quick action: focus/hover -> "按风险分组" -> "撤销布局变更"!
+  await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
   await page.getByRole('button', { name: '按风险分组' }).click();
+  await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
   await page.waitForSelector('button:has-text("撤销布局变更")', { timeout: 5_000 });
   await page.getByRole('button', { name: '撤销布局变更' }).click();
 
   // 4) Persistent top hidden-items filter badge ("只看异常") -> shows hidden count -> clear restores!
+  await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
   await page.getByRole('button', { name: '只看异常' }).click();
   const badge = page.locator('[data-testid="wn-hidden-filter-badge"]');
   await badge.waitFor({ state: 'visible', timeout: 5_000 });
@@ -542,6 +550,7 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
   await page.waitForTimeout(120);
   // Regression: clicking "按风险分组" after Back must stay in overview and NEVER yank back into leaf view!
+  await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
   await page.locator('[data-testid="wn-chip-group-risk"]').click();
   await page.waitForTimeout(150);
   const leafCountAfterRisk = await page.locator('[data-testid="wn-vertical-leaf-timeline"]').count();

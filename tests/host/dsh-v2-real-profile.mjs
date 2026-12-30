@@ -307,16 +307,43 @@ try {
 
   // Reload/wait for SSE live update in the REAL DSH UI
   await page.waitForSelector('[role="treegrid"] :text("REQ-501")', { timeout: 10_000 });
+  await page.waitForTimeout(250);
   if (screenshotPath) {
     await page.screenshot({ path: screenshotPath });
-    console.log('   Saved real DSH overview screenshot to:', screenshotPath);
+    console.log('   Saved real DSH Light-Rest screenshot to:', screenshotPath);
   }
 
-  // 4) Interactive UI check inside real DSH: Bottom Capsule NL -> Vertical Leaf (A2+A4) -> Back -> Login Modal
+  // 4) Interactive UI check inside real DSH: Focus capsule (progressive disclosure) -> NL -> Screenshot
   const capInput = page.locator('[data-testid="wn-bottom-capsule"] input');
+  await capInput.focus();
+  await page.waitForTimeout(220);
   await capInput.fill('按负责人分组');
   await capInput.press('Enter');
   await page.waitForSelector('[data-testid="wn-capsule-takeaway"]', { timeout: 5_000 });
+  await capInput.focus();
+  await page.waitForTimeout(220);
+  if (screenshotPath) {
+    const focusShot = screenshotPath.replace(/\.png$/i, '-focus.png');
+    await page.screenshot({ path: focusShot });
+    console.log('   Saved real DSH Light-Focus screenshot to:', focusShot);
+  }
+
+  // Also capture Dark theme real DSH screenshot (§2.4 Light/Dark dual-theme gate)
+  if (screenshotPath) {
+    await page.evaluate(() => {
+      const rootEl = document.querySelector('.wn-v2-root');
+      if (rootEl) rootEl.setAttribute('data-wn-theme', 'dark');
+    });
+    await page.locator('[data-testid="wn-v2-app"]').click({ position: { x: 120, y: 120 } });
+    await page.waitForTimeout(250);
+    const darkShot = screenshotPath.replace(/\.png$/i, '-dark.png');
+    await page.screenshot({ path: darkShot });
+    console.log('   Saved real DSH Dark screenshot to:', darkShot);
+    await page.evaluate(() => {
+      const rootEl = document.querySelector('.wn-v2-root');
+      if (rootEl) rootEl.setAttribute('data-wn-theme', 'light');
+    });
+  }
 
   await page.locator('[role="treegrid"] button:has-text("纵向")').first().click();
   await page.waitForSelector('[data-testid="wn-vertical-back"]', { timeout: 5_000 });

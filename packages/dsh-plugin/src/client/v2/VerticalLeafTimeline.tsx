@@ -119,13 +119,13 @@ export function VerticalLeafTimeline({
       aria-label={`纵向时间线：${entity.title}`}
       style={{
         display: 'flex', flexDirection: 'column', height: '100%', width: '100%', overflow: 'hidden',
-        background: 'var(--wn-bg-canvas, #f7f9fc)', color: 'var(--wn-text-primary, #0f172a)', userSelect: 'text'
+        background: 'var(--wn-bg-canvas, #f8fafb)', color: 'var(--wn-text-primary, #111827)', userSelect: 'text'
       }}
     >
       <header
         style={{
-          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 16px',
-          borderBottom: '1px solid var(--wn-border-hairline, #d4dce6)', background: 'var(--wn-bg-surface, #ffffff)'
+          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 18px',
+          borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-bg-page, #ffffff)'
         }}
       >
         <button
@@ -133,33 +133,34 @@ export function VerticalLeafTimeline({
           data-testid="wn-vertical-back"
           onClick={onBack}
           style={{
-            padding: '5px 11px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer',
-            border: '1px solid var(--wn-border-strong, #9fb0c5)', background: 'var(--wn-bg-elevated, #ffffff)',
-            color: 'var(--wn-text-primary, #0f172a)'
+            padding: '5px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
+            border: '1px solid var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)',
+            color: 'var(--wn-accent, #0b7a6b)'
           }}
         >
           {spatialBackDepth > 1 ? '← 返回上一级' : '← 返回总览时间轴'}
         </button>
         <WorkModeGlyph mode={entity.workMode} size={16} />
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, flex: 1, minWidth: 180 }}>{entity.title}</h2>
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650, flex: 1, minWidth: 180, color: 'var(--wn-text-primary, #111827)' }}>{entity.title}</h2>
         <CopyChip value={entity.id} label={entity.id} title={`复制条目编号 ${entity.id}`} />
         <EpistemicPill state={entity.epistemicState} staleSource={entity.staleSource} />
       </header>
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: `16px 20px ${safeBottom}px` }}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: `18px 22px ${safeBottom}px` }}>
         {entity.advancedByCodeOrCi ? (
           <div
             role="status"
             data-testid="wn-a4-callout"
             style={{
-              marginBottom: 14, padding: '10px 14px', borderRadius: 8,
-              border: '1px solid var(--wn-a4-advance, #0d7a6f)', background: 'var(--wn-a4-advance-bg, #ddf4f1)'
+              marginBottom: 16, padding: '11px 15px', borderRadius: 10,
+              border: '1px solid var(--wn-accent-line, #a7d9cf)', borderLeft: '3px solid var(--wn-accent, #0b7a6b)',
+              background: 'var(--wn-accent-soft, #e7f5f2)'
             }}
           >
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--wn-a4-advance, #0d7a6f)', marginBottom: 4 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--wn-accent, #0b7a6b)', marginBottom: 4 }}>
               {entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--wn-text-secondary, #334155)', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 12, color: 'var(--wn-text-body, #334155)', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
               <span>权威门户状态：<strong>{entity.portalStatus}</strong></span>
               <span>当前展示进度：<strong>{entity.displayStatus}</strong></span>
               <span>（底层权威门户事实原样保留，未篡改）</span>
@@ -167,95 +168,96 @@ export function VerticalLeafTimeline({
           </div>
         ) : null}
 
-        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: 16, fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>
-          <span>门户状态：<strong style={{ color: 'var(--wn-text-primary, #0f172a)' }}>{entity.portalStatus}</strong></span>
-          <span>展示进度：<strong style={{ color: 'var(--wn-text-primary, #0f172a)' }}>{entity.displayStatus}</strong></span>
-          <span>当前排期：<strong style={{ color: 'var(--wn-text-primary, #0f172a)' }}>{entity.currentPlanDate ?? '未排期'}</strong></span>
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 18, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)' }}>
+          <span>门户状态：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.portalStatus}</strong></span>
+          <span>展示进度：<strong style={{ color: 'var(--wn-accent, #0b7a6b)' }}>{entity.displayStatus}</strong></span>
+          <span>当前排期：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.currentPlanDate ?? '未排期'}</strong></span>
           {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? (
-            <span>原排期：<strong>{entity.originalPlanDate}</strong></span>
+            <span>原排期：<strong style={{ color: 'var(--wn-pain-warning, #a14807)' }}>{entity.originalPlanDate}</strong></span>
           ) : null}
           {entity.participants.length > 0 ? (
             <span>参与人：{entity.participants.map((p) => `${peopleMap.get(p.personId)?.displayName ?? p.personId}(${p.role})`).join('、')}</span>
           ) : null}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(240px, 1fr)', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(240px, 1fr)', gap: 18 }}>
           <div>
-            <h3 style={{ margin: '0 0 10px', fontSize: 13, fontWeight: 600 }}>纵向事实与排期演进</h3>
-            <ol style={{ listStyle: 'none', margin: 0, padding: '0 0 0 14px', borderLeft: '2px solid var(--wn-border-hairline, #d4dce6)' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>纵向事实与排期演进</h3>
+            <ol style={{ listStyle: 'none', margin: 0, padding: '0 0 0 14px', borderLeft: '2px solid var(--wn-border-strong, #dde4ec)' }}>
               {timelineEvents.map((ev) => (
-                <li key={ev.key} style={{ marginBottom: 10, padding: '8px 12px', borderRadius: 7, background: 'var(--wn-bg-surface, #ffffff)', border: '1px solid var(--wn-border-hairline, #d4dce6)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 3 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: ev.category === 'schedule' ? 'var(--wn-pain-warning, #a15206)' : 'var(--wn-accent, #1d4ed8)' }}>
+                <li key={ev.key} style={{ marginBottom: 10, padding: '10px 13px', borderRadius: 10, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: ev.category === 'schedule' ? 'var(--wn-pain-warning, #a14807)' : 'var(--wn-accent, #0b7a6b)' }}>
                       {ev.badge}
                     </span>
-                    <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)' }}>{ev.timeLabel}</span>
+                    <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #94a3b8)' }}>{ev.timeLabel}</span>
                   </div>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>{ev.title}</div>
-                  <div style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)', marginTop: 2 }}>{ev.meta}</div>
-                  {ev.note ? <div style={{ fontSize: 12, marginTop: 4, color: 'var(--wn-text-secondary, #334155)' }}>{ev.note}</div> : null}
+                  <div style={{ fontSize: 13.5, fontWeight: 550, color: 'var(--wn-text-primary, #111827)' }}>{ev.title}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--wn-text-muted, #94a3b8)', marginTop: 2 }}>{ev.meta}</div>
+                  {ev.note ? <div style={{ fontSize: 12, marginTop: 5, color: 'var(--wn-text-body, #334155)' }}>{ev.note}</div> : null}
                 </li>
               ))}
-              {timelineEvents.length === 0 ? <li style={{ fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>暂无已记录的多源事实</li> : null}
+              {timelineEvents.length === 0 ? <li style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>暂无已记录的多源事实</li> : null}
             </ol>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             <div>
-              <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>活动风险与痛觉 ({entityPains.length})</h3>
+              <h3 style={{ margin: '0 0 8px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>活动风险与痛觉 ({entityPains.length})</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {entityPains.map((pain) => (
                   <div
                     key={pain.painId}
                     data-pain-id={pain.painId}
                     style={{
-                      padding: '8px 10px', borderRadius: 7, opacity: pain.presentationMuted ? 0.65 : 1,
-                      border: `1px solid ${pain.severity === 'danger' ? 'var(--wn-pain-danger, #be123c)' : 'var(--wn-pain-warning, #a15206)'}`,
-                      background: pain.severity === 'danger' ? 'var(--wn-pain-danger-bg, #ffe4e8)' : 'var(--wn-pain-warning-bg, #fef0d8)'
+                      padding: '10px 12px', borderRadius: 10, opacity: pain.presentationMuted ? 0.65 : 1,
+                      border: '1px solid var(--wn-border-hairline, #eaf0f5)',
+                      borderLeft: `3px solid ${pain.severity === 'danger' ? 'var(--wn-pain-danger, #c0392b)' : 'var(--wn-pain-warning, #a14807)'}`,
+                      background: pain.severity === 'danger' ? 'var(--wn-pain-danger-bg, #fdeceb)' : 'var(--wn-pain-warning-bg, #fef3e2)'
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <strong style={{ fontSize: 12 }}>{pain.summary}</strong>
+                      <strong style={{ fontSize: 12.5, color: pain.severity === 'danger' ? 'var(--wn-pain-danger, #c0392b)' : 'var(--wn-pain-warning, #a14807)' }}>{pain.summary}</strong>
                       <button
                         type="button"
                         disabled={pain.presentationMuted || !onAckPain}
                         onClick={() => onAckPain?.(entity.id, pain.painId)}
                         style={{
-                          padding: '2px 7px', borderRadius: 5, fontSize: 11, cursor: pain.presentationMuted || !onAckPain ? 'default' : 'pointer',
-                          border: '1px solid var(--wn-border-strong, #9fb0c5)', background: 'var(--wn-bg-elevated, #ffffff)', color: 'var(--wn-text-primary, #0f172a)'
+                          padding: '2px 8px', borderRadius: 6, fontSize: 11, cursor: pain.presentationMuted || !onAckPain ? 'default' : 'pointer',
+                          border: '1px solid var(--wn-border-strong, #dde4ec)', background: 'var(--wn-bg-page, #ffffff)', color: 'var(--wn-text-body, #334155)'
                         }}
                       >
                         {pain.presentationMuted ? '已静音' : '忽略提示'}
                       </button>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--wn-text-secondary, #334155)', marginTop: 4 }}>{pain.evidence}</div>
-                    <div style={{ fontSize: 10, color: 'var(--wn-text-muted, #526277)', marginTop: 4 }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--wn-text-body, #334155)', marginTop: 4 }}>{pain.evidence}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--wn-text-secondary, #526072)', marginTop: 4 }}>
                       注：仅静音展示层提示，绝不抹除内核偏离（Drifted）状态
                     </div>
                   </div>
                 ))}
-                {entityPains.length === 0 ? <div style={{ fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>无活动痛觉提示</div> : null}
+                {entityPains.length === 0 ? <div style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>无活动痛觉提示</div> : null}
               </div>
             </div>
 
             <div>
-              <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>M:N 关联拓扑 ({relatedEdges.length})</h3>
+              <h3 style={{ margin: '0 0 8px', fontSize: 13.5, fontWeight: 600, color: 'var(--wn-text-primary, #111827)' }}>M:N 关联拓扑 ({relatedEdges.length})</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {relatedEdges.map((edge) => {
                   const isOut = edge.fromId === entity.id;
                   const peerId = isOut ? edge.toId : edge.fromId;
                   const peer = entityMap.get(peerId);
                   return (
-                    <div key={edge.edgeId} style={{ padding: '8px 10px', borderRadius: 7, fontSize: 12, background: 'var(--wn-bg-surface, #ffffff)', border: '1px solid var(--wn-border-hairline, #d4dce6)' }}>
+                    <div key={edge.edgeId} style={{ padding: '10px 12px', borderRadius: 10, fontSize: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)' }}>{isOut ? `→ ${edge.relationKind}` : `← ${edge.relationKind}`}</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)' }}>{isOut ? `→ ${edge.relationKind}` : `← ${edge.relationKind}`}</span>
                         {peer && onSelectRelated ? (
                           <button
                             type="button"
                             onClick={() => onSelectRelated(peer.id)}
                             style={{
-                              padding: '1px 7px', borderRadius: 5, fontSize: 11, cursor: 'pointer',
-                              border: '1px solid var(--wn-accent, #1d4ed8)', background: 'var(--wn-accent-soft, rgba(29,78,216,0.12))', color: 'var(--wn-text-primary, #0f172a)'
+                              padding: '2px 8px', borderRadius: 6, fontSize: 11.5, fontWeight: 500, cursor: 'pointer',
+                              border: '1px solid var(--wn-accent-line, #a7d9cf)', background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)'
                             }}
                           >
                             {peer.id} · {peer.title}
@@ -267,9 +269,9 @@ export function VerticalLeafTimeline({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                         {edge.commitSha ? <CopyChip value={edge.commitSha} label={`SHA ${edge.commitSha.slice(0, 8)}`} title={`复制 Commit ${edge.commitSha}`} /> : null}
                         {edge.repo ? <CopyChip value={edge.repo} label={edge.repo} title={`复制仓库 ${edge.repo}`} /> : null}
-                        {typeof edge.mrIid === 'number' ? <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)' }}>MR !{edge.mrIid}</span> : null}
+                        {typeof edge.mrIid === 'number' ? <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #94a3b8)' }}>MR !{edge.mrIid}</span> : null}
                         {edge.anchorNodeId ? (
-                          <span style={{ fontSize: 11, padding: '1px 5px', borderRadius: 4, background: 'var(--wn-mode-release-bg, #e2f4f5)', color: 'var(--wn-mode-release, #0b6e78)' }}>
+                          <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 5, background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)' }}>
                             锚点: {edge.anchorNodeId}
                           </span>
                         ) : null}
@@ -277,7 +279,7 @@ export function VerticalLeafTimeline({
                     </div>
                   );
                 })}
-                {relatedEdges.length === 0 ? <div style={{ fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>暂无关联边</div> : null}
+                {relatedEdges.length === 0 ? <div style={{ fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>暂无关联边</div> : null}
               </div>
             </div>
           </div>

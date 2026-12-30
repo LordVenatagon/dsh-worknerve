@@ -67,11 +67,11 @@ export function CustomSelect<T extends string>({
     const win = el.ownerDocument?.defaultView ?? window;
     const below = Math.max(80, win.innerHeight - box.bottom - 12);
     const above = Math.max(80, box.top - 12);
-    const est = Math.min(260, options.length * 32 + 10);
+    const est = Math.min(260, options.length * 34 + 12);
     const openUp = below < est && above > below;
     const maxHeight = Math.min(260, openUp ? above : below);
-    const top = openUp ? Math.max(8, box.top - Math.min(est, maxHeight) - 4) : box.bottom + 4;
-    const width = Math.max(box.width, 156);
+    const top = openUp ? Math.max(8, box.top - Math.min(est, maxHeight) - 6) : box.bottom + 6;
+    const width = Math.max(box.width, 160);
     setRect({ top, left: Math.max(8, Math.min(box.left, win.innerWidth - width - 8)), width, maxHeight });
   }, [options.length]);
 
@@ -125,21 +125,23 @@ export function CustomSelect<T extends string>({
 
   return (
     <div className={className} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      {label ? <span style={{ fontSize: 12, color: 'var(--wn-text-muted, #526277)', whiteSpace: 'nowrap' }}>{label}</span> : null}
+      {label ? <span style={{ fontSize: 12, color: 'var(--wn-text-secondary, #526072)', whiteSpace: 'nowrap' }}>{label}</span> : null}
       <button
         ref={triggerRef} type="button" role="combobox" aria-haspopup="listbox" aria-expanded={open}
         aria-controls={listboxId} aria-label={ariaLabel ?? label ?? '选择项'} data-testid={testId} disabled={disabled}
         onClick={() => !disabled && setOpen((v) => !v)} onKeyDown={handleKeyDown}
         style={{
-          display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-          minWidth: 108, height: 30, padding: '0 10px', borderRadius: 'var(--wn-radius-sm, 6px)',
-          fontSize: 12, fontWeight: 500, border: '1px solid var(--wn-border-hairline, #d4dce6)',
-          background: 'var(--wn-bg-elevated, #ffffff)', color: 'var(--wn-text-primary, #0f172a)',
-          cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.55 : 1
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 7,
+          minWidth: 96, height: 28, padding: '0 10px', borderRadius: 8,
+          fontSize: 12.5, fontWeight: 500,
+          border: open ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid var(--wn-border-strong, #dde4ec)',
+          background: open ? 'var(--wn-accent-soft, #e7f5f2)' : 'var(--wn-bg-page, #ffffff)',
+          color: open ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-body, #334155)',
+          cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.55 : 1, whiteSpace: 'nowrap'
         }}
       >
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{selectedOption?.label ?? value}</span>
-        <span aria-hidden="true" style={{ fontSize: 10, opacity: 0.75 }}>{open ? '▴' : '▾'}</span>
+        <span aria-hidden="true" style={{ fontSize: 10, color: open ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-muted, #94a3b8)' }}>{open ? '▴' : '▾'}</span>
       </button>
       {open && rect ? (
         <OwnerDocumentPortal anchorRef={triggerRef}>
@@ -147,9 +149,10 @@ export function CustomSelect<T extends string>({
             ref={menuRef} id={listboxId} role="listbox" aria-label={ariaLabel ?? label ?? '选项列表'} onKeyDown={handleKeyDown}
             style={{
               position: 'fixed', top: rect.top, left: rect.left, minWidth: rect.width, maxHeight: rect.maxHeight,
-              overflowY: 'auto', zIndex: 10050, padding: 4, borderRadius: 8,
-              background: 'var(--wn-bg-elevated, #ffffff)', border: '1px solid var(--wn-border-strong, #9fb0c5)',
-              boxShadow: 'var(--wn-shadow-popover, 0 12px 32px rgba(15,23,42,0.18))', color: 'var(--wn-text-primary, #0f172a)'
+              overflowY: 'auto', zIndex: 10050, padding: 5, borderRadius: 11,
+              background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-strong, #dde4ec)',
+              boxShadow: 'var(--wn-shadow-float, 0 12px 32px rgba(15,23,42,0.10), 0 2px 6px rgba(15,23,42,0.05))',
+              color: 'var(--wn-text-primary, #111827)'
             }}
           >
             {options.map((opt, idx) => {
@@ -160,15 +163,15 @@ export function CustomSelect<T extends string>({
                   onMouseEnter={() => setActiveIndex(idx)} onMouseDown={(e) => e.preventDefault()} onClick={() => commitOption(idx)}
                   style={{
                     display: 'flex', flexDirection: 'column', alignItems: 'flex-start', width: '100%',
-                    padding: '6px 9px', borderRadius: 5, border: 'none', textAlign: 'left', fontSize: 12,
+                    padding: '6px 10px', borderRadius: 7, border: 'none', textAlign: 'left', fontSize: 12.5,
                     cursor: opt.disabled ? 'not-allowed' : 'pointer',
-                    background: idx === activeIndex ? 'var(--wn-accent-soft, rgba(29,78,216,0.12))' : 'transparent',
-                    color: isSelected ? 'var(--wn-accent, #1d4ed8)' : 'var(--wn-text-primary, #0f172a)',
+                    background: isSelected || idx === activeIndex ? 'var(--wn-accent-soft, #e7f5f2)' : 'transparent',
+                    color: isSelected ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)',
                     fontWeight: isSelected ? 600 : 400, opacity: opt.disabled ? 0.45 : 1
                   }}
                 >
                   <span>{opt.label}</span>
-                  {opt.description ? <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)' }}>{opt.description}</span> : null}
+                  {opt.description ? <span style={{ fontSize: 11, color: 'var(--wn-text-secondary, #526072)' }}>{opt.description}</span> : null}
                 </button>
               );
             })}
@@ -183,6 +186,7 @@ export type CopyChipProps = Readonly<{ value: string; label?: string; title?: st
 
 export function CopyChip({ value, label, title, testId, className }: CopyChipProps): React.JSX.Element {
   const [copied, setCopied] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
@@ -213,13 +217,15 @@ export function CopyChip({ value, label, title, testId, className }: CopyChipPro
   return (
     <button
       ref={btnRef} type="button" className={className} data-testid={testId}
-      title={title ?? `复制 ${value}`} aria-label={copied ? '已复制' : `复制 ${label ?? value}`} onClick={handleCopy}
+      title={title ?? `复制 ${value}`} aria-label={copied ? '已复制' : `复制 ${label ?? value}`}
+      onClick={handleCopy} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       style={{
-        display: 'inline-flex', alignItems: 'center', padding: '1px 6px', borderRadius: 4, fontSize: 11,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursor: 'pointer',
-        border: '1px solid var(--wn-border-hairline, #d4dce6)', whiteSpace: 'nowrap', userSelect: 'text',
-        background: copied ? 'var(--wn-a4-advance-bg, #ddf4f1)' : 'var(--wn-bg-subtle, #eef2f7)',
-        color: copied ? 'var(--wn-a4-advance, #0d7a6f)' : 'var(--wn-text-secondary, #334155)'
+        display: 'inline-flex', alignItems: 'center', padding: '1px 5px', borderRadius: 5, fontSize: 11,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursor: 'pointer', lineHeight: '16px',
+        border: copied ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid transparent',
+        whiteSpace: 'nowrap', userSelect: 'text',
+        background: copied ? 'var(--wn-accent-soft, #e7f5f2)' : hovered ? 'var(--wn-bg-subtle, #edf1f5)' : 'transparent',
+        color: copied ? 'var(--wn-accent, #0b7a6b)' : hovered ? 'var(--wn-text-secondary, #526072)' : 'var(--wn-text-muted, #94a3b8)'
       }}
     >
       {copied ? '已复制 ✓' : (label ?? value)}
@@ -234,13 +240,13 @@ export function WorkModeGlyph({ mode, size = 14, className }: WorkModeGlyphProps
     <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true" style={{ flexShrink: 0, display: 'inline-block', verticalAlign: 'middle' }}>
       <title>{WORK_MODE_LABELS[mode] ?? mode}</title>
       {mode === 'requirement' ? (
-        <rect x="1.5" y="4" width="13" height="8" rx="4" fill="var(--wn-mode-requirement-bg, #e8eefc)" stroke="var(--wn-mode-requirement, #2c52b8)" strokeWidth="1.6" />
+        <rect x="1.5" y="4" width="13" height="8" rx="4" fill="var(--wn-accent-soft, #e7f5f2)" stroke="var(--wn-accent, #0b7a6b)" strokeWidth="1.5" />
       ) : mode === 'incident-or-todo' ? (
-        <polygon points="8,1.5 14.5,8 8,14.5 1.5,8" fill="var(--wn-mode-incident-bg, #e6eef4)" stroke="var(--wn-mode-incident, #3d5a73)" strokeWidth="1.6" />
+        <polygon points="8,1.5 14.5,8 8,14.5 1.5,8" fill="var(--wn-mode-incident-bg, #e6eef4)" stroke="var(--wn-mode-incident, #3b6399)" strokeWidth="1.5" />
       ) : mode === 'tech-debt' ? (
-        <rect x="1.8" y="4" width="12.4" height="8" rx="3" fill="none" stroke="var(--wn-mode-debt, #5e44a8)" strokeWidth="1.6" strokeDasharray="3 2" />
+        <rect x="1.8" y="4" width="12.4" height="8" rx="3" fill="none" stroke="var(--wn-mode-debt, #6b5b9e)" strokeWidth="1.5" strokeDasharray="3 2" />
       ) : (
-        <path d="M2 3.5h8.2L14 8l-3.8 4.5H2L5.2 8 2 3.5Z" fill="var(--wn-mode-release-bg, #e2f4f5)" stroke="var(--wn-mode-release, #0b6e78)" strokeWidth="1.5" strokeLinejoin="round" />
+        <path d="M2 3.5h8.2L14 8l-3.8 4.5H2L5.2 8 2 3.5Z" fill="var(--wn-accent-soft, #e7f5f2)" stroke="var(--wn-accent, #0b7a6b)" strokeWidth="1.5" strokeLinejoin="round" />
       )}
     </svg>
   );
@@ -251,14 +257,14 @@ export type EpistemicPillProps = Readonly<{ state: EpistemicState; staleSource?:
 export function EpistemicPill({ state, staleSource = false, className }: EpistemicPillProps): React.JSX.Element {
   const spec =
     state === 'blind'
-      ? { text: '盲区', color: 'var(--wn-pain-danger, #be123c)', bg: 'var(--wn-pain-danger-bg, #ffe4e8)', border: '1px solid var(--wn-pain-danger, #be123c)' }
+      ? { text: '盲区', color: 'var(--wn-pain-danger, #c0392b)', bg: 'var(--wn-pain-danger-bg, #fdeceb)', border: '1px solid var(--wn-pain-danger, #c0392b)' }
       : state === 'drifted'
-        ? { text: '偏离', color: 'var(--wn-pain-warning, #a15206)', bg: 'var(--wn-pain-warning-bg, #fef0d8)', border: staleSource ? '1.5px dotted var(--wn-pain-warning, #a15206)' : '1px solid var(--wn-pain-warning, #a15206)' }
+        ? { text: '偏离', color: 'var(--wn-pain-warning, #a14807)', bg: 'var(--wn-pain-warning-bg, #fef3e2)', border: staleSource ? '1.5px dotted var(--wn-pain-warning, #a14807)' : '1px solid var(--wn-pain-warning, #a14807)' }
         : staleSource
-          ? { text: '陈旧', color: 'var(--wn-stale-fg, #64748b)', bg: 'var(--wn-bg-subtle, #eef2f7)', border: '1.5px dotted var(--wn-stale-border, #8a99ad)' }
+          ? { text: '陈旧', color: 'var(--wn-text-secondary, #526072)', bg: 'var(--wn-bg-subtle, #edf1f5)', border: '1.5px dotted var(--wn-border-strong, #dde4ec)' }
           : state === 'unknown'
-            ? { text: '未知', color: 'var(--wn-text-muted, #526277)', bg: 'var(--wn-bg-subtle, #eef2f7)', border: '1px solid var(--wn-border-hairline, #d4dce6)' }
-            : { text: '正常', color: 'var(--wn-a4-advance, #0d7a6f)', bg: 'var(--wn-a4-advance-bg, #ddf4f1)', border: '1px solid var(--wn-a4-advance, #0d7a6f)' };
+            ? { text: '未知', color: 'var(--wn-text-secondary, #526072)', bg: 'var(--wn-bg-subtle, #edf1f5)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }
+            : { text: '正常', color: 'var(--wn-accent, #0b7a6b)', bg: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' };
   return (
     <span
       className={className} data-epistemic={state} data-stale={staleSource ? 'true' : 'false'}
@@ -280,7 +286,7 @@ export type ContainerSearchBarProps = Readonly<{
 }>;
 
 export function ContainerSearchBar({
-  open, query, matchCount, onQueryChange, onClose, placeholder = '搜索标题、编号、状态或仓库… (Esc 关闭)'
+  open, query, matchCount, onQueryChange, onClose, placeholder = '搜索需求、任务、编号、状态或仓库… (Esc 关闭)'
 }: ContainerSearchBarProps): React.JSX.Element | null {
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => { if (open) { inputRef.current?.focus(); inputRef.current?.select(); } }, [open]);
@@ -289,9 +295,9 @@ export function ContainerSearchBar({
     <div
       role="search" data-testid="wn-container-search"
       style={{
-        display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 8,
-        background: 'var(--wn-bg-elevated, #ffffff)', border: '1px solid var(--wn-border-strong, #9fb0c5)',
-        boxShadow: 'var(--wn-shadow-popover, 0 8px 20px rgba(15,23,42,0.16))', color: 'var(--wn-text-primary, #0f172a)'
+        display: 'flex', alignItems: 'center', gap: 8, padding: '5px 10px', borderRadius: 10,
+        background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-accent-line, #a7d9cf)',
+        boxShadow: 'var(--wn-shadow-float, 0 8px 20px rgba(15,23,42,0.08))', color: 'var(--wn-text-primary, #111827)'
       }}
     >
       <input
@@ -299,16 +305,16 @@ export function ContainerSearchBar({
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}
         style={{
-          flex: 1, minWidth: 180, height: 26, padding: '0 8px', borderRadius: 5, fontSize: 12,
-          border: '1px solid var(--wn-border-hairline, #d4dce6)',
-          background: 'var(--wn-bg-surface, #ffffff)', color: 'var(--wn-text-primary, #0f172a)'
+          flex: 1, minWidth: 160, height: 28, padding: '0 10px', borderRadius: 7, fontSize: 12.5,
+          border: '1px solid var(--wn-border-hairline, #eaf0f5)', outline: 'none',
+          background: 'var(--wn-bg-rail, #f4f6f9)', color: 'var(--wn-text-primary, #111827)'
         }}
       />
-      <span style={{ fontSize: 11, color: 'var(--wn-text-muted, #526277)', whiteSpace: 'nowrap' }}>
+      <span style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)', whiteSpace: 'nowrap' }}>
         {query.trim() ? `${matchCount} 匹配` : 'Ctrl+F'}
       </span>
-      {query ? <button type="button" onClick={() => onQueryChange('')} style={{ border: 'none', background: 'transparent', color: 'var(--wn-text-muted, #526277)', cursor: 'pointer', fontSize: 12 }}>清除</button> : null}
-      <button type="button" aria-label="关闭搜索栏" onClick={onClose} style={{ border: 'none', background: 'transparent', color: 'var(--wn-text-muted, #526277)', cursor: 'pointer', fontSize: 13 }}>✕</button>
+      {query ? <button type="button" onClick={() => onQueryChange('')} style={{ border: 'none', background: 'transparent', color: 'var(--wn-accent, #0b7a6b)', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>清除</button> : null}
+      <button type="button" aria-label="关闭搜索栏" onClick={onClose} style={{ border: 'none', background: 'transparent', color: 'var(--wn-text-muted, #94a3b8)', cursor: 'pointer', fontSize: 13 }}>✕</button>
     </div>
   );
 }
