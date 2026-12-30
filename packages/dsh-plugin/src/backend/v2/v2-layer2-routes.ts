@@ -237,7 +237,15 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
             : defaultCheckOssReachability(targetUrl, fetchFn),
           deps.probeLocalCliTools ? Promise.resolve(deps.probeLocalCliTools()) : Promise.resolve(null)
         ]);
-        sendJson(res, { ok: true, reachability, localCli }, 200);
+        sendJson(res, {
+          ok: true,
+          reachable: reachability.reachable,
+          ...(reachability.httpStatus !== undefined ? { httpStatus: reachability.httpStatus } : {}),
+          latencyMs: reachability.latencyMs,
+          ...(reachability.reason ? { reason: reachability.reason } : {}),
+          reachability,
+          localCli
+        }, 200);
         return true;
       }
 

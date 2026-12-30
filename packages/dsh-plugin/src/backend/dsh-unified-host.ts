@@ -257,7 +257,7 @@ function toDisposer(handle: any): (() => void) | undefined {
   return undefined;
 }
 
-export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
+export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedWorkbenchConfig) {
   const dataDir = resolveWorkNerveDataDir(ctx, config);
   mkdirSync(dataDir, { recursive: true });
   const dbPath = config?.businessDbPath || process.env.WORKNERVE_V2_DB || join(dataDir, 'kernel-v2.sqlite');
@@ -449,4 +449,8 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
   if (typeof ctx?.effect === 'function') ctx.effect(() => disposeAll);
 
   return Object.freeze({ kernel, authEngine, syncCoordinator, gitops, proprioception, painReflex, hostRuntime, dispose: disposeAll });
+}
+
+export async function apply(ctx: any, config?: UnifiedWorkbenchConfig): Promise<void> {
+  await createWorkNerveV2PluginRuntime(ctx, config);
 }

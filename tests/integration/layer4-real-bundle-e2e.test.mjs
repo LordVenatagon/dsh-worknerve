@@ -99,7 +99,7 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
     }
   };
 
-  v2Host = await hostModule.apply(fakeHostCtx, {
+  v2Host = await hostModule.createWorkNerveV2PluginRuntime(fakeHostCtx, {
     dataDir: tmp.dir,
     repoPaths: []
   });
