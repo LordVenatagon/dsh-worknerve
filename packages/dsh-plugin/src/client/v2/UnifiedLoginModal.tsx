@@ -21,9 +21,9 @@ export type UnifiedLoginResult = Readonly<{
 }>;
 export type UnifiedPortalDryRunResult = Readonly<{
   ok: boolean; itemCount?: number; missingIdCount?: number;
-  unmappedStatuses?: readonly string[]; driftKind?: string; reason?: string; driftReport?: string;
+  unmappedStatuses?: readonly string[]; driftKind?: string; reason?: string; message?: string; driftReport?: string;
 }>;
-export type UnifiedGitOpsResult = Readonly<{ ok: boolean; message?: string; reason?: string; [k: string]: unknown }>;
+export type UnifiedGitOpsResult = Readonly<{ ok: boolean; summary?: string; message?: string; reason?: string; [k: string]: unknown }>;
 export type UnifiedProfileExportResult = Readonly<{ ok: boolean; profile?: unknown; reason?: string }>;
 
 export type UnifiedLoginModalProps = Readonly<{
@@ -98,7 +98,9 @@ export function UnifiedLoginModal({
   const [gitopsRef, setGitopsRef] = useState('main');
   const [deployToken, setDeployToken] = useState('');
   const [gitopsStatus, setGitopsStatus] = useState<string | null>(null);
-  const [dryRunConfigText, setDryRunConfigText] = useState('{"sourceId":"portal","itemsPath":"data.items","fieldMap":{"id":"id","title":"title","status":"status"},"statusMap":{"DONE":"done"}}');
+  const [dryRunConfigText, setDryRunConfigText] = useState(
+    '{"sourceId":"portal","baseUrl":"https://portal.example.com","spaceId":"sp-default","endpoint":{"method":"GET","path":"/api/items"},"itemsPath":"data.items","fieldMap":{"id":"id","title":"title","status":"status"},"statusMap":{"DONE":"done"}}'
+  );
   const [dryRunSampleText, setDryRunSampleText] = useState('{"data":{"items":[{"id":"REQ-1","title":"示例","status":"NEW_UNKNOWN"}]}}');
   const [dryRunResult, setDryRunResult] = useState<UnifiedPortalDryRunResult | null>(null);
   const [exportedProfileJson, setExportedProfileJson] = useState<string | null>(null);
@@ -115,13 +117,15 @@ export function UnifiedLoginModal({
   const staleSources = useMemo(() => sources.filter((s) => s.health !== 'fresh'), [sources]);
   if (!open) return null;
 
+  const needsUser = authMode === 'basic' || authMode === 'username-password' || authMode === 'form' || authMode === 'multi-field' || authMode === 'otp';
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const url = platformUrl.trim();
     const originHost = parseHost(url);
     if (!originHost) { setLoginFeedback({ ok: false, status: 400, reason: '请输入有效的平台地址（含主机名）' }); return; }
     const fields: Record<string, string> = {};
-    if (username.trim()) fields.username = username.trim();
+    if (needsUser && username.trim()) fields.username = username.trim();
     if (authMode === 'custom-header' && headerName.trim()) fields.headerName = headerName.trim();
     if (authMode === 'multi-field' && extraField.trim()) fields.tenant = extraField.trim();
     if (secretValue && (authMode === 'username-password' || authMode === 'form' || authMode === 'multi-field' || authMode === 'basic')) fields.password = secretValue;
@@ -149,7 +153,11 @@ export function UnifiedLoginModal({
         ...(gitopsRef.trim() ? { ref: gitopsRef.trim() } : {}),
         ...(deployToken.trim() ? { deployToken: deployToken.trim() } : {})
       });
-      setGitopsStatus(res.ok ? `成功：${res.message ?? action}` : `失败：${res.reason ?? res.message ?? '请检查配置'}`);
+      setGitopsStatus(
+        res.ok
+          ? `成功：${res.summary ?? res.message ?? action}`
+          : `失败：${res.reason ?? res.summary ?? res.message ?? '请检查配置'}`
+      );
     } catch (err) {
       setGitopsStatus(`失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setDeployToken(''); }
@@ -166,8 +174,6 @@ export function UnifiedLoginModal({
     const res = await onExportProfile();
     setExportedProfileJson(res.ok ? JSON.stringify(res.profile ?? {}, null, 2) : `导出失败：${res.reason ?? '未知错误'}`);
   };
-
-  const needsUser = authMode === 'basic' || authMode === 'username-password' || authMode === 'form' || authMode === 'multi-field' || authMode === 'otp';
 
   return (
     <OwnerDocumentPortal anchorRef={anchorRef}>
@@ -282,7 +288,7 @@ export function UnifiedLoginModal({
                 {dryRunResult ? (
                   <div data-testid="wn-dryrun-result" style={{ fontSize: 11, color: 'var(--wn-text-secondary, #334155)' }}>
                     <div>状态：{dryRunResult.ok ? '通过' : `拦截 (${dryRunResult.driftKind ?? 'error'})`} · 条目 {dryRunResult.itemCount ?? 0}</div>
-                    {dryRunResult.reason ? <div>说明：{dryRunResult.reason}</div> : null}
+                    {(dryRunResult.reason ?? dryRunResult.message) ? <div>说明：{dryRunResult.reason ?? dryRunResult.message}</div> : null}
                     {dryRunResult.unmappedStatuses?.length ? (
                       <div data-testid="wn-dryrun-unmapped" style={{ color: 'var(--wn-pain-warning, #a15206)', fontWeight: 600, marginTop: 4 }}>
                         未映射状态 (unmappedStatuses)：{dryRunResult.unmappedStatuses.join(', ')}

@@ -19,6 +19,7 @@ import {
   PAIN_REFLEX_CORDIS_EVENTS
 } from '../../packages/dsh-plugin/src/backend/v2/v2-pain-reflex.ts';
 import { createWorkNerveV2HostRuntime } from '../../packages/dsh-plugin/src/backend/v2/v2-host-bootstrap.ts';
+import { createWorkNerveV2Toolbox, registerWorkNerveV2Tools } from '../../packages/dsh-plugin/src/backend/v2/v2-agent-tools.ts';
 
 function makeTempDir(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -404,4 +405,136 @@ test('Layer 3 Atomic Native Tools + Unified /__worknerve/v2/* HTTP & Live Neural
   assert.equal(syncCalls, 1);
 
   sseAbort.abort();
+});
+
+test('Layer 3 Cordis waterfall (@mode waterfall) pain reflex calls next() and returns UserMessage without undefined', async () => {
+  const tmp = makeTempDir('worknerve-l3-waterfall-');
+  const kernel = openWorkNerveKernelV2({ dbPath: join(tmp.dir, 'kernel.sqlite') });
+  try {
+    const baseMs = Date.parse('2026-12-30T08:00:00Z');
+    seedKernel(kernel, baseMs);
+    const manager = createSessionProprioceptionManager({ getSnapshot: () => kernel.getSnapshot(baseMs) });
+    manager.latchSessionOnStart({ sessionId: 'sess-wf-1', explicitEntityId: 'REQ-501', ephemeralCapsule: false, nowMs: baseMs });
+
+    const reflex = createPainReflexController({
+      getBinding: (sid) => manager.getBinding(sid),
+      getSnapshot: () => kernel.getSnapshot(baseMs)
+    });
+
+    const listeners = new Map();
+    const fakeCordisCtx = {
+      on(eventName, handler) {
+        listeners.set(eventName, handler);
+        return () => listeners.delete(eventName);
+      }
+    };
+    const attached = attachPainReflexHooks(fakeCordisCtx, reflex);
+
+    // 1) agent/pre-step & tools/pre-execute MUST invoke next() and return its decision (never undefined)
+    let preStepNextCalled = 0;
+    const preStepDecision = { action: 'continue', step: 1 };
+    const preStepRes = await listeners.get('agent/pre-step')({ session: { id: 'sess-wf-1' } }, async () => {
+      preStepNextCalled += 1;
+      return preStepDecision;
+    });
+    assert.equal(preStepNextCalled, 1);
+    assert.deepEqual(preStepRes, preStepDecision);
+
+    let preExecNextCalled = 0;
+    const preExecDecision = { allow: true };
+    const preExecRes = await listeners.get('tools/pre-execute')({ agent: { id: 'sess-wf-1' }, tool: { name: 'bash' } }, async () => {
+      preExecNextCalled += 1;
+      return preExecDecision;
+    });
+    assert.equal(preExecNextCalled, 1);
+    assert.deepEqual(preExecRes, preExecDecision);
+
+    // 2) tools/post-execute MUST invoke next(), preserve existing additionalContexts, and append UserMessage
+    let postExecNextCalled = 0;
+    const existingMsg = { role: 'user', content: [{ type: 'text', text: 'existing-context' }] };
+    const postPayload = { agent: { id: 'sess-wf-1' }, tool: { name: 'git_commit' } };
+    const postRes1 = await listeners.get('tools/post-execute')(postPayload, async () => {
+      postExecNextCalled += 1;
+      return { ok: true, additionalContexts: [existingMsg] };
+    });
+    assert.equal(postExecNextCalled, 1);
+    assert.ok(postRes1 && typeof postRes1 === 'object');
+    assert.equal(postRes1.ok, true);
+    assert.equal(postRes1.additionalContexts.length, 2);
+    assert.deepEqual(postRes1.additionalContexts[0], existingMsg);
+    assert.equal(postRes1.additionalContexts[1].role, 'user');
+    assert.equal(postRes1.additionalContexts[1].content[0].type, 'text');
+    assert.ok(postRes1.additionalContexts[1].content[0].text.includes('REQ-501'));
+    assert.equal('additionalContexts' in postPayload, false, 'waterfall mode must not mutate payload with string contexts');
+
+    // 3) Second tools/post-execute with same pain digest (rate-limited) still calls next() and returns decision
+    const postDecision2 = { ok: true, additionalContexts: [] };
+    const postRes2 = await listeners.get('tools/post-execute')(postPayload, async () => {
+      postExecNextCalled += 1;
+      return postDecision2;
+    });
+    assert.equal(postExecNextCalled, 2);
+    assert.deepEqual(postRes2, postDecision2);
+    attached.dispose();
+  } finally {
+    kernel.close();
+    tmp.cleanup();
+  }
+});
+
+test('Layer 3 v2-agent-tools strict DSH JSON Schema + safe Cordis ctx.get("tools") guard', () => {
+  const tmp = makeTempDir('worknerve-l3-schema-');
+  const kernel = openWorkNerveKernelV2({ dbPath: join(tmp.dir, 'kernel.sqlite') });
+  try {
+    const toolbox = createWorkNerveV2Toolbox({ kernel });
+
+    function assertStrictDshSchema(node, path) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach((item, i) => assertStrictDshSchema(item, `${path}[${i}]`));
+        return;
+      }
+      assert.equal('minimum' in node, false, `${path} must not contain unsupported keyword "minimum"`);
+      assert.equal('maximum' in node, false, `${path} must not contain unsupported keyword "maximum"`);
+      if ('type' in node) {
+        assert.equal(Array.isArray(node.type), false, `${path}.type must not be an array (use oneOf instead)`);
+      }
+      for (const [k, v] of Object.entries(node)) {
+        assertStrictDshSchema(v, `${path}.${k}`);
+      }
+    }
+
+    assert.equal(toolbox.definitions.length, WORKNERVE_V2_TOOL_NAMES.length);
+    for (const def of toolbox.definitions) {
+      assertStrictDshSchema(def.parameters, def.name);
+    }
+
+    const canvasDef = toolbox.definitions.find((d) => d.name === 'worknerve_set_canvas_view');
+    assert.ok(canvasDef);
+    for (const nullableKey of ['focusEntityId', 'scrollToDate', 'verticalLeafEntityId']) {
+      assert.deepEqual(canvasDef.parameters.properties[nullableKey], {
+        oneOf: [{ type: 'string' }, { type: 'null' }]
+      });
+    }
+
+    // Verify registerWorkNerveV2Tools uses ctx.get('tools') and never crashes on strict Cordis getter
+    const registered = [];
+    const strictCordisCtx = {
+      get(serviceName) {
+        return serviceName === 'tools'
+          ? { register(def) { registered.push(def.name); return () => {}; } }
+          : undefined;
+      },
+      get tools() {
+        throw new Error('cannot get property "tools" without inject');
+      }
+    };
+    const res = registerWorkNerveV2Tools(strictCordisCtx, toolbox);
+    assert.deepEqual([...res.registeredTools], [...WORKNERVE_V2_TOOL_NAMES]);
+    assert.deepEqual(registered, [...WORKNERVE_V2_TOOL_NAMES]);
+    res.dispose();
+  } finally {
+    kernel.close();
+    tmp.cleanup();
+  }
 });

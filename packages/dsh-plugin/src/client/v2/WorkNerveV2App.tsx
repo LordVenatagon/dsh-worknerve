@@ -107,10 +107,15 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     scrollY: 0, viewportWidth: 960, viewportHeight: 540, bottomSafePadding: BOTTOM_SAFE_PADDING
   }));
 
-  const themeMode = useMemo(
-    () => resolveDshThemeMode(themeId ?? dshCtx?.theme?.current ?? dshCtx?.theme?.id ?? null),
-    [themeId, dshCtx]
-  );
+  const themeMode = useMemo(() => {
+    if (typeof themeId === 'string') return resolveDshThemeMode(themeId);
+    try {
+      const t = dshCtx?.theme?.getTheme?.();
+      if (typeof t === 'string') return resolveDshThemeMode(t);
+      if (t && typeof t === 'object') return resolveDshThemeMode(String(t?.active?.colorScheme ?? t?.active?.id ?? t?.preference ?? 'dark'));
+    } catch { /* ignore */ }
+    return resolveDshThemeMode(dshCtx?.theme?.current ?? dshCtx?.theme?.id ?? null);
+  }, [themeId, dshCtx]);
 
   useEffect(() => { ensureWorkNerveV2Styles(containerRef.current?.ownerDocument); }, []);
 
@@ -203,20 +208,35 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
     if (next.length > 0) void store.updateViewSpec({ activeLayers: next });
   }, [state.viewSpec.activeLayers, store]);
 
-  const handleCanvasWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || leafEntity) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!layout) return;
+      const px = e.clientX - canvas.getBoundingClientRect().left;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        setCamera(prev => zoomCameraAtPointer(prev, px, e.deltaY < 0 ? 1.15 : 1 / 1.15));
+      } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault();
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        setCamera(prev => ({ ...prev, centerDateMs: prev.centerDateMs + (delta / prev.pxPerDay) * MS_PER_DAY }));
+      } else {
+        e.preventDefault();
+        setCamera(prev => ({ ...prev, scrollY: clampScrollY(prev.scrollY + e.deltaY, layout.totalHeight, prev.viewportHeight) }));
+      }
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [clampScrollY, layout, leafEntity]);
+
+  useEffect(() => {
     if (!layout) return;
-    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      setCamera(prev => zoomCameraAtPointer(prev, px, e.deltaY < 0 ? 1.15 : 1 / 1.15));
-    } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      e.preventDefault();
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      setCamera(prev => ({ ...prev, centerDateMs: prev.centerDateMs + (delta / prev.pxPerDay) * MS_PER_DAY }));
-    } else {
-      setCamera(prev => ({ ...prev, scrollY: clampScrollY(prev.scrollY + e.deltaY, layout.totalHeight, prev.viewportHeight) }));
-    }
-  }, [clampScrollY, layout]);
+    setCamera(prev => {
+      const clamped = clampScrollY(prev.scrollY, layout.totalHeight, prev.viewportHeight);
+      return clamped === prev.scrollY ? prev : { ...prev, scrollY: clamped };
+    });
+  }, [clampScrollY, layout?.totalHeight, camera.viewportHeight]);
 
   const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -276,22 +296,17 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   }, [basePath, fetchImpl]);
 
   const handleQueryFacts = useCallback(async (query: string): Promise<string> => {
-    const res = await store.invokeTool('worknerve_query_facts', {
-      query, ...(state.selectedEntityId ? { entityId: state.selectedEntityId } : {})
-    });
+    const res = await store.invokeTool('worknerve_query_facts', { searchQuery: query });
     return formatToolTakeaway(query, res);
-  }, [state.selectedEntityId, store]);
+  }, [store]);
+
+  const hoverCardWidth = Math.min(300, Math.max(200, camera.viewportWidth - 24));
 
   return (
     <div ref={containerRef} className="wn-v2-root" data-wn-theme={themeMode} data-testid="wn-v2-app" tabIndex={-1}>
       <header className="wn-topbar" data-testid="wn-topbar">
-        <CustomSelect<ViewGroupBy>
-          testId="wn-groupby-select"
-          ariaLabel="时间轴分组维度"
-          value={state.viewSpec.groupBy}
-          options={GROUP_OPTIONS}
-          onChange={groupBy => void store.updateViewSpec({ groupBy, reason: `切换分组:${groupBy}` })}
-        />
+        <CustomSelect<ViewGroupBy> testId="wn-groupby-select" ariaLabel="时间轴分组维度" value={state.viewSpec.groupBy} options={GROUP_OPTIONS}
+          onChange={groupBy => void store.updateViewSpec({ groupBy, reason: `切换分组:${groupBy}` })} />
         <div role="group" aria-label="缩放尺度" style={{ display: 'inline-flex', gap: 3 }}>
           {ZOOM_ITEMS.map(z => (
             <button key={z.preset} type="button" data-testid={`wn-zoom-${z.preset}`} style={btnStyle((state.viewSpec.zoomPreset ?? 'week') === z.preset)}
@@ -327,73 +342,86 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
 
       {state.searchOpen && (
         <div style={{ padding: '6px 12px', borderBottom: '1px solid var(--wn-border-hairline)', background: 'var(--wn-bg-surface)' }}>
-          <ContainerSearchBar
-            open={state.searchOpen}
-            query={state.viewSpec.searchQuery ?? ''}
-            matchCount={layout?.visibleEntities ?? 0}
-            onQueryChange={q => void store.updateViewSpec({ searchQuery: q })}
-            onClose={() => store.setSearchOpen(false)}
-          />
+          <ContainerSearchBar open={state.searchOpen} query={state.viewSpec.searchQuery ?? ''} matchCount={layout?.visibleEntities ?? 0}
+            onQueryChange={q => void store.updateViewSpec({ searchQuery: q })} onClose={() => store.setSearchOpen(false)} />
+        </div>
+      )}
+
+      {(state.error || state.lastToast) && (
+        <div data-testid="wn-status-pills" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 12px', borderBottom: '1px solid var(--wn-border-hairline)', background: 'var(--wn-bg-surface)', fontSize: 12 }}>
+          {state.error && (
+            <div role="alert" data-testid="wn-error-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 10px', borderRadius: 999, background: 'var(--wn-pain-danger-bg)', color: 'var(--wn-pain-danger)' }}>
+              <span>{state.error}</span>
+              <button type="button" onClick={() => void store.refresh()} style={{ border: 'none', background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, padding: 0 }}>重试</button>
+            </div>
+          )}
+          {state.lastToast && (
+            <div role="status" data-testid="wn-toast-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 10px', borderRadius: 999, background: 'var(--wn-accent-soft)', color: 'var(--wn-accent)' }}>
+              <span>{state.lastToast}</span>
+              <button type="button" aria-label="关闭提示" onClick={() => store.setLastToast(null)} style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 12, padding: 0 }}>×</button>
+            </div>
+          )}
         </div>
       )}
 
       {leafEntity && state.snapshot ? (
         <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <VerticalLeafTimeline
-            entity={leafEntity}
-            snapshot={state.snapshot}
-            onBack={handleExitVerticalLeaf}
-            onAckPain={(entityId, painId) => void store.ackPain(entityId, painId)}
-            onSelectRelated={handleEnterVerticalLeaf}
-            bottomSafePadding={BOTTOM_SAFE_PADDING}
-          />
+          <VerticalLeafTimeline entity={leafEntity} snapshot={state.snapshot} onBack={handleExitVerticalLeaf}
+            onAckPain={(entityId, painId) => void store.ackPain(entityId, painId)} onSelectRelated={handleEnterVerticalLeaf}
+            bottomSafePadding={BOTTOM_SAFE_PADDING} escapeDisabled={state.loginModalOpen} />
         </div>
       ) : (
         <div className="wn-split-body">
           <div className="wn-tree-pane">
-            {layout ? (
-              <HierarchyTree
-                rows={layout.rows}
-                prefixY={layout.prefixY}
-                totalHeight={layout.totalHeight}
-                scrollY={camera.scrollY}
-                viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)}
-                bottomSafePadding={BOTTOM_SAFE_PADDING}
-                selectedEntityId={state.selectedEntityId}
-                hoveredEntityId={state.hoveredEntityId}
-                activePainCountByEntity={activePainCountByEntity}
-                onToggleGroup={store.toggleGroup}
-                onSelectEntity={store.selectEntity}
-                onHoverEntity={store.hoverEntity}
-                onEnterVerticalLeaf={handleEnterVerticalLeaf}
-                onScrollYChange={nextY => setCamera(prev => ({ ...prev, scrollY: clampScrollY(nextY, layout.totalHeight, prev.viewportHeight) }))}
-              />
-            ) : (
-              <div style={{ padding: 16, color: 'var(--wn-text-muted)' }}>{state.loading ? '加载工作台快照中…' : '暂无工作台数据'}</div>
-            )}
+            <div data-testid="wn-tree-header" style={{ flex: 'none', height: TIMELINE_HEADER_HEIGHT, boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px', borderBottom: '1px solid var(--wn-border-hairline)', fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary)', background: 'var(--wn-bg-surface)' }}>
+              <span>需求与空间层级</span>
+              <span style={{ fontSize: 11, color: 'var(--wn-text-muted)' }}>{layout ? `${layout.visibleEntities} 项` : ''}</span>
+            </div>
+            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              {layout ? (
+                <HierarchyTree rows={layout.rows} prefixY={layout.prefixY} totalHeight={layout.totalHeight} scrollY={camera.scrollY}
+                  viewportHeight={Math.max(120, camera.viewportHeight - TIMELINE_HEADER_HEIGHT)} bottomSafePadding={BOTTOM_SAFE_PADDING}
+                  totalEntities={state.snapshot?.entities.length ?? 0} selectedEntityId={state.selectedEntityId} hoveredEntityId={state.hoveredEntityId}
+                  activePainCountByEntity={activePainCountByEntity} onToggleGroup={store.toggleGroup} onSelectEntity={store.selectEntity}
+                  onHoverEntity={store.hoverEntity} onEnterVerticalLeaf={handleEnterVerticalLeaf}
+                  onScrollYChange={nextY => setCamera(prev => ({ ...prev, scrollY: clampScrollY(nextY, layout.totalHeight, prev.viewportHeight) }))} />
+              ) : (
+                <div style={{ padding: 16, color: 'var(--wn-text-muted)' }}>{state.loading ? '加载工作台快照中…' : '暂无工作台数据'}</div>
+              )}
+            </div>
           </div>
           <div ref={canvasWrapRef} className="wn-canvas-pane">
             <canvas
               ref={canvasRef}
               data-testid="wn-timeline-canvas"
-              onWheel={handleCanvasWheel}
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
-              onPointerLeave={() => { if (!hoverCardPinned) store.hoverEntity(null); }}
+              onPointerLeave={() => { if (!hoverCardPinned) { setHoverPos(null); store.hoverEntity(null); } }}
               onDoubleClick={handleCanvasDoubleClick}
               style={{ display: 'block', width: '100%', height: '100%', cursor: dragRef.current?.moved ? 'grabbing' : 'grab' }}
             />
+            {state.snapshot && state.snapshot.entities.length === 0 && (
+              <div data-testid="wn-empty-state-cta" style={{ position: 'absolute', inset: `${TIMELINE_HEADER_HEIGHT}px 16px ${BOTTOM_SAFE_PADDING}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 10 }}>
+                <div style={{ pointerEvents: 'auto', textAlign: 'center', padding: '16px 20px', borderRadius: 12, background: 'var(--wn-bg-elevated)', border: '1px solid var(--wn-border-hairline)', boxShadow: 'var(--wn-shadow-popover)', display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 380 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>尚未扫描到需求动态 · 立即扫描本机 Git / 连接平台</div>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <button type="button" style={btnStyle(true)} onClick={() => { void store.invokeTool('worknerve_sync_source', { sourceId: 'l0-local-git' }).then(() => store.refresh()); }}>扫描本机 Git</button>
+                    <button type="button" style={btnStyle(false)} onClick={() => store.setLoginModal(true, 'everyday')}>连接平台</button>
+                  </div>
+                </div>
+              </div>
+            )}
             {hoveredEntity && hoverPos && (
               <div
                 data-testid="wn-hover-detail-card"
                 onMouseEnter={() => setHoverCardPinned(true)}
-                onMouseLeave={() => { setHoverCardPinned(false); store.hoverEntity(null); }}
+                onMouseLeave={() => { setHoverCardPinned(false); setHoverPos(null); store.hoverEntity(null); }}
                 style={{
                   position: 'absolute',
-                  left: Math.max(12, Math.min(hoverPos.x + 14, camera.viewportWidth - 320)),
-                  top: Math.max(TIMELINE_HEADER_HEIGHT + 8, Math.min(hoverPos.y + 12, camera.viewportHeight - BOTTOM_SAFE_PADDING - 170)),
-                  width: 300, padding: '10px 12px', borderRadius: 10, zIndex: 25, pointerEvents: 'auto',
+                  left: Math.max(12, Math.min(hoverPos.x + 14, camera.viewportWidth - hoverCardWidth - 12)),
+                  top: Math.max(TIMELINE_HEADER_HEIGHT + 8, Math.min(hoverPos.y + 12, camera.viewportHeight - BOTTOM_SAFE_PADDING - 220)),
+                  width: hoverCardWidth, padding: '10px 12px', borderRadius: 10, zIndex: 40, pointerEvents: 'auto',
                   background: 'var(--wn-bg-elevated)', border: '1px solid var(--wn-border-strong)',
                   boxShadow: 'var(--wn-shadow-popover)', display: 'flex', flexDirection: 'column', gap: 6
                 }}
@@ -429,7 +457,8 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         selectedEntityId={state.selectedEntityId} lastTakeaway={state.lastTakeaway}
         onApplyViewSpec={patch => void store.updateViewSpec(patch)} onUndoView={() => void store.undoViewSpec()}
         onJumpToday={() => setCamera(prev => ({ ...prev, centerDateMs: Date.now() }))}
-        onQueryFacts={handleQueryFacts} onPromoteSession={async sid => { await store.promoteSession(sid); }}
+        onQueryFacts={handleQueryFacts}
+        onPromoteSession={async (sid, eid) => { await store.promoteSession(sid, eid ?? state.selectedEntityId); }}
         onSetTakeaway={store.setLastTakeaway}
       />
 

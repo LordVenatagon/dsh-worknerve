@@ -14,6 +14,7 @@ export type VerticalLeafTimelineProps = Readonly<{
   onAckPain?: (entityId: string, painId: string) => void;
   onSelectRelated?: (entityId: string) => void;
   bottomSafePadding?: number;
+  escapeDisabled?: boolean;
 }>;
 
 type TimelineFacetKey = ClaimFacet | 'calendar.plan';
@@ -44,16 +45,18 @@ function formatUtc(ms: number): string {
 }
 
 export function VerticalLeafTimeline({
-  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 108
+  entity, snapshot, onBack, onAckPain, onSelectRelated, bottomSafePadding = 108, escapeDisabled = false
 }: VerticalLeafTimelineProps): React.JSX.Element {
   useEffect(() => {
+    if (escapeDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag !== 'input' && tag !== 'textarea' && e.key === 'Escape') { e.preventDefault(); onBack(); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBack]);
+  }, [escapeDisabled, onBack]);
 
   const entityMap = useMemo(() => new Map(snapshot.entities.map((i) => [i.id, i])), [snapshot.entities]);
   const peopleMap = useMemo(() => new Map(snapshot.people.map((p) => [p.personId, p])), [snapshot.people]);

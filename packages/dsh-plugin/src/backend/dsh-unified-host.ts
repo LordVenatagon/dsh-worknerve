@@ -1,16 +1,17 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openWorkNerveKernelV2 } from '@worknerve/core/structure';
 import { createAntiHerdSyncCoordinator } from './v2/anti-herd-sync.ts';
 import { createEnterpriseGitOpsManager } from './v2/enterprise-config-gitops.ts';
-import { dryRunPortalMapping } from './v2/portal-collector.ts';
+import { dryRunPortalMapping, type DeclarativePortalConfig } from './v2/portal-collector.ts';
 import { checkOssReachability, collectL0LocalFacts, probeLocalCliTools } from './v2/tier-collectors.ts';
 import {
   createUnifiedAuthEngine,
+  type HeadlessLoginRequest,
+  type HeadlessLoginResult,
   type StoredCookieRecord,
   type StoredStaticCredentialRecord
 } from './v2/unified-auth-engine.ts';
-import type { DeclarativePortalConfig } from './v2/portal-collector.ts';
 import { createWorkNerveV2HostRuntime } from './v2/v2-host-bootstrap.ts';
 import { attachPainReflexHooks, createPainReflexController } from './v2/v2-pain-reflex.ts';
 import {
@@ -46,23 +47,34 @@ function resolveWorkNerveDataDir(config?: UnifiedWorkbenchConfig): string {
   return join(home.replace(/[\\/]+$/, ''), 'worknerve-v2');
 }
 
+function safeGetService(ctx: any, serviceName: string): any {
+  if (!ctx) return undefined;
+  if (typeof ctx.get === 'function') {
+    try { return ctx.get(serviceName); } catch { return undefined; }
+  }
+  try { return ctx[serviceName]; } catch { return undefined; }
+}
+
 function createFailClosedAdmitter(ctx: any) {
   return (req: any): { ok: true } | { ok: false; status: number } => {
     try {
-      const auth = ctx?.connection?.authentication ?? ctx?.get?.('connection.authentication');
-      const conn = ctx?.connection ?? ctx?.get?.('connection');
+      const conn = safeGetService(ctx, 'connection');
       if (conn && typeof conn.admit === 'function') {
-        const decision = conn.admit(req, 'workbench.timeline.read');
-        if (decision === true || decision?.ok === true || decision?.admitted === true) {
-          return { ok: true };
+        const decision = conn.admit(req);
+        if (decision && typeof decision === 'object') {
+          if (
+            'peer' in decision &&
+            decision.peer &&
+            !decision.peer.signal?.aborted &&
+            decision.peer.principal?.kind === 'owner'
+          ) {
+            return { ok: true };
+          }
+          if ('ok' in decision && decision.ok === true) {
+            return { ok: true };
+          }
         }
-        if (decision === false || decision?.ok === false) {
-          return { ok: false, status: Number(decision?.status) || 401 };
-        }
-      }
-      if (auth && typeof auth.verifyRequest === 'function') {
-        const verified = auth.verifyRequest(req);
-        if (verified) return { ok: true };
+        return { ok: false, status: typeof decision?.rejection === 'number' ? decision.rejection : 403 };
       }
     } catch {
       return { ok: false, status: 401 };
@@ -84,7 +96,7 @@ function collectInitialWorkspaceRepos(ctx: any, config?: UnifiedWorkbenchConfig)
     if (typeof p === 'string' && p.trim() && existsSync(p.trim())) dirs.add(resolve(p.trim()));
   }
   try {
-    const registry = ctx?.workspaceRegistry ?? ctx?.get?.('workspaceRegistry');
+    const registry = typeof ctx?.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
     const list = typeof registry?.list === 'function' ? registry.list() : [];
     if (Array.isArray(list)) {
       for (const item of list) {
@@ -98,19 +110,175 @@ function collectInitialWorkspaceRepos(ctx: any, config?: UnifiedWorkbenchConfig)
   return [...dirs];
 }
 
+type PersistedAuthState = {
+  version: 1;
+  staticCreds?: Record<string, StoredStaticCredentialRecord>;
+  hostCookies?: Record<string, StoredCookieRecord>;
+};
+
+function loadPersistedAuthState(
+  authStatePath: string,
+  staticCreds: Map<string, StoredStaticCredentialRecord>,
+  hostCookies: Map<string, StoredCookieRecord>
+): void {
+  if (!existsSync(authStatePath)) return;
+  try {
+    const parsed = JSON.parse(readFileSync(authStatePath, 'utf8')) as PersistedAuthState;
+    if (parsed?.staticCreds && typeof parsed.staticCreds === 'object') {
+      for (const [k, v] of Object.entries(parsed.staticCreds)) {
+        if (k && v && typeof v === 'object' && typeof v.originHost === 'string') staticCreds.set(k, v);
+      }
+    }
+    if (parsed?.hostCookies && typeof parsed.hostCookies === 'object') {
+      for (const [k, v] of Object.entries(parsed.hostCookies)) {
+        if (k && v && typeof v === 'object' && typeof v.cookieHeader === 'string') hostCookies.set(k, v);
+      }
+    }
+  } catch { /* ignore corrupted auth-state file; start clean */ }
+}
+
+function savePersistedAuthState(
+  authStatePath: string,
+  staticCreds: Map<string, StoredStaticCredentialRecord>,
+  hostCookies: Map<string, StoredCookieRecord>
+): void {
+  try {
+    const payload: PersistedAuthState = {
+      version: 1,
+      staticCreds: Object.fromEntries(staticCreds.entries()),
+      hostCookies: Object.fromEntries(hostCookies.entries())
+    };
+    writeFileSync(authStatePath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { chmodSync(authStatePath, 0o600); } catch { /* best-effort on Windows */ }
+  } catch { /* non-fatal if filesystem is read-only */ }
+}
+
+function extractCookieHeaderFromResponse(res: Response): { cookieHeader: string; expiresAt?: string } {
+  const rawList: string[] = typeof (res.headers as any).getSetCookie === 'function'
+    ? (res.headers as any).getSetCookie()
+    : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')!] : []);
+  const pairs = new Map<string, string>();
+  let expiresAt: string | undefined;
+  for (const raw of rawList) {
+    if (typeof raw !== 'string') continue;
+    const segments = raw.split(';').map((s) => s.trim()).filter(Boolean);
+    if (segments.length === 0) continue;
+    const eq = segments[0].indexOf('=');
+    if (eq > 0) {
+      const name = segments[0].slice(0, eq).trim();
+      const val = segments[0].slice(eq + 1).trim();
+      if (name && val) pairs.set(name, val);
+    }
+    if (!expiresAt) {
+      for (const attr of segments.slice(1)) {
+        if (/^expires=/i.test(attr)) {
+          const parsedMs = Date.parse(attr.slice('expires='.length).trim());
+          if (Number.isFinite(parsedMs)) expiresAt = new Date(parsedMs).toISOString();
+        }
+      }
+    }
+  }
+  return {
+    cookieHeader: [...pairs.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+    ...(expiresAt ? { expiresAt } : {})
+  };
+}
+
+async function executeHttpPortalLogin(request: HeadlessLoginRequest): Promise<HeadlessLoginResult> {
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(request.portalUrl);
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      return { ok: false, requiresVisibleBrowser: true, finalUrl: request.portalUrl, reason: 'Unsupported portal URL protocol' };
+    }
+  } catch {
+    return { ok: false, requiresVisibleBrowser: true, finalUrl: request.portalUrl, reason: 'Invalid portal login URL' };
+  }
+
+  const payload: Record<string, string> = { ...(request.fields ?? {}) };
+  if (request.secretValue && !payload.password) payload.password = request.secretValue;
+  if (request.otpCode && !payload.otp && !payload.otpCode) payload.otpCode = request.otpCode;
+  if (Object.keys(payload).length === 0) {
+    return {
+      ok: false,
+      requiresVisibleBrowser: true,
+      finalUrl: targetUrl.toString(),
+      reason: `Auth mode "${request.authMode}" requires interactive browser login`
+    };
+  }
+
+  const attempts: ReadonlyArray<{ contentType: string; body: string }> = [
+    { contentType: 'application/json', body: JSON.stringify(payload) },
+    { contentType: 'application/x-www-form-urlencoded', body: new URLSearchParams(payload).toString() }
+  ];
+
+  let lastStatus = 0;
+  let lastFinalUrl = targetUrl.toString();
+  for (const attempt of attempts) {
+    try {
+      const res = await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers: {
+          'content-type': attempt.contentType,
+          accept: 'application/json, text/html, */*'
+        },
+        body: attempt.body,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000)
+      });
+      lastStatus = res.status;
+      const loc = res.headers.get('location');
+      lastFinalUrl = loc ? (() => { try { return new URL(loc, targetUrl).toString(); } catch { return targetUrl.toString(); } })() : targetUrl.toString();
+      const { cookieHeader, expiresAt } = extractCookieHeaderFromResponse(res);
+      if (res.status >= 200 && res.status < 400 && cookieHeader) {
+        return Object.freeze({
+          ok: true,
+          cookieHeader,
+          finalUrl: lastFinalUrl,
+          ...(expiresAt ? { expiresAt } : {})
+        });
+      }
+      if (res.status === 401 || res.status === 403) break;
+    } catch (err) {
+      return Object.freeze({
+        ok: false,
+        requiresVisibleBrowser: true,
+        finalUrl: lastFinalUrl,
+        reason: `Portal HTTP login request failed: ${err instanceof Error ? err.message : String(err)}`
+      });
+    }
+  }
+
+  return Object.freeze({
+    ok: false,
+    requiresVisibleBrowser: true,
+    finalUrl: lastFinalUrl,
+    reason: `Portal login returned HTTP ${lastStatus || 'error'} without a usable session cookie; complete login in a visible browser.`
+  });
+}
+
 export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
   const dataDir = resolveWorkNerveDataDir(config);
   mkdirSync(dataDir, { recursive: true });
   const dbPath = config?.businessDbPath || process.env.WORKNERVE_V2_DB || join(dataDir, 'kernel-v2.sqlite');
 
   const kernel = openWorkNerveKernelV2({ dbPath });
+  const authStatePath = join(dataDir, 'auth-state.json');
   const staticCreds = new Map<string, StoredStaticCredentialRecord>();
   const hostCookies = new Map<string, StoredCookieRecord>();
+  loadPersistedAuthState(authStatePath, staticCreds, hostCookies);
 
   const authEngine = createUnifiedAuthEngine({
-    storeCredential: (rec) => { staticCreds.set(rec.originHost, rec); },
-    storeCookie: (rec) => { hostCookies.set(rec.host, rec); },
+    storeCredential: (rec) => {
+      staticCreds.set(rec.originHost, rec);
+      savePersistedAuthState(authStatePath, staticCreds, hostCookies);
+    },
+    storeCookie: (rec) => {
+      hostCookies.set(rec.host, rec);
+      savePersistedAuthState(authStatePath, staticCreds, hostCookies);
+    },
     getCookie: (host) => hostCookies.get(host),
+    executeHeadlessLogin: executeHttpPortalLogin,
     recordDiagnostic: (ev) => {
       kernel.recordDiagnostic({
         category: 'auth',
@@ -181,28 +349,65 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
     () => kernel.getSnapshot()
   );
   const detachPainReflex = attachPainReflexHooks(ctx, painReflex);
-  const detachTools = hostRuntime.registerTools(ctx);
+  let detachTools: { dispose?: () => void } | undefined;
+  let detachToolsInject: (() => void) | undefined;
+  if (typeof ctx?.inject === 'function') {
+    const scope = ctx.inject(['tools'], (tCtx: any) => {
+      detachTools = hostRuntime.registerTools(tCtx);
+    });
+    if (typeof scope === 'function') detachToolsInject = scope;
+    else if (scope && typeof scope.dispose === 'function') detachToolsInject = () => scope.dispose();
+  } else {
+    let hasTools = false;
+    try {
+      hasTools = Boolean(ctx?.get?.('tools') || ctx?.tools);
+    } catch {
+      hasTools = false;
+    }
+    if (hasTools) {
+      detachTools = hostRuntime.registerTools(ctx);
+    }
+  }
 
   let detachRoute: (() => void) | undefined;
-  const webServer = ctx?.webServer ?? ctx?.get?.('webServer');
+  const webServer = safeGetService(ctx, 'webServer');
   if (webServer) {
-    const middleware = (req: any, res: any, next?: () => void) => {
-      void hostRuntime.handleRequest(req, res).then((handled) => {
-        if (!handled && typeof next === 'function') next();
-      }).catch((err) => {
-        if (!res.writableEnded && !res.destroyed) {
-          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal error' }));
+    if (typeof webServer.register === 'function') {
+      const handle = webServer.register({
+        kind: 'prefix',
+        path: hostRuntime.basePath,
+        auth: 'required',
+        handler: async (req: any, res: any) => {
+          try {
+            const handled = await hostRuntime.handleRequest(req, res);
+            if (!handled && !res.writableEnded && !res.destroyed) {
+              res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, code: 'not-found' }));
+            }
+          } catch (err) {
+            if (!res.writableEnded && !res.destroyed) {
+              res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal error' }));
+            }
+          }
         }
       });
-    };
-    if (typeof webServer.use === 'function') {
+      if (typeof handle === 'function') detachRoute = handle;
+      else if (handle && typeof handle.dispose === 'function') detachRoute = () => handle.dispose();
+    } else if (typeof webServer.use === 'function') {
+      const middleware = (req: any, res: any, next?: () => void) => {
+        void hostRuntime.handleRequest(req, res).then((handled) => {
+          if (!handled && typeof next === 'function') next();
+        }).catch((err) => {
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal error' }));
+          }
+        });
+      };
       const handle = webServer.use(middleware);
       if (typeof handle === 'function') detachRoute = handle;
       else if (handle && typeof handle.dispose === 'function') detachRoute = () => handle.dispose();
-    } else if (typeof webServer.registerMiddleware === 'function') {
-      const handle = webServer.registerMiddleware(middleware);
-      if (typeof handle === 'function') detachRoute = handle;
     }
   }
 
@@ -217,6 +422,7 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
   const disposeAll = () => {
     try { detachRoute?.(); } catch { /* ignore */ }
     try { detachTools?.dispose?.(); } catch { /* ignore */ }
+    try { detachToolsInject?.(); } catch { /* ignore */ }
     try { detachPainReflex?.dispose?.(); } catch { /* ignore */ }
     try { detachSystemPrompt?.(); } catch { /* ignore */ }
     try { void syncCoordinator.dispose(); } catch { /* ignore */ }

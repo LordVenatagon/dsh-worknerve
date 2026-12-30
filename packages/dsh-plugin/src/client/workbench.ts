@@ -24,7 +24,12 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
       const themeListeners = new Set<() => void>();
       const themeBridge = {
         getTheme: (): string => {
-          try { return String(ctx.theme?.getTheme?.() ?? 'dark'); } catch { return 'dark'; }
+          try {
+            const t = ctx.theme?.getTheme?.();
+            return typeof t === 'string'
+              ? t
+              : String(t?.active?.colorScheme ?? t?.active?.id ?? t?.preference ?? 'dark');
+          } catch { return 'dark'; }
         },
         setTheme: (id: string): void => {
           try { ctx.theme?.setTheme?.(id); } catch { /* ignore */ }
@@ -71,7 +76,7 @@ export function createWorkbenchPlugin(_hostReact?: WorkbenchReact) {
 
       const disposeNativeSlots = registerNativeSessionSlots(
         ctx,
-        () => store.getState(),
+        { getState: store.getState, subscribe: store.subscribe },
         (entityId: string) => {
           store.selectEntity(entityId);
           void store.updateViewSpec({ focusEntityId: entityId });

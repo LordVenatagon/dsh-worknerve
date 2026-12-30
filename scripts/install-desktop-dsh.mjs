@@ -81,10 +81,12 @@ for (const [s, d] of checks) {
 }
 
 if (wipeState) {
-  const wnDir = join(dshHome, 'worknerve');
-  if (existsSync(wnDir)) {
-    for (const entry of readdirSync(wnDir)) {
-      rmSync(join(wnDir, entry), { recursive: true, force: true });
+  for (const stateDirName of ['worknerve', 'worknerve-v2']) {
+    const wnDir = join(dshHome, stateDirName);
+    if (existsSync(wnDir)) {
+      for (const entry of readdirSync(wnDir)) {
+        rmSync(join(wnDir, entry), { recursive: true, force: true });
+      }
     }
   }
   const desktopPkg = join(dshHome, 'profiles/desktop/package.json');

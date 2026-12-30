@@ -196,6 +196,7 @@ function mapPortalItems(items: readonly Record<string, unknown>[], config: Decla
   let missingIdCount = 0;
   const observedItemKeys = items.length > 0 ? Object.freeze(Object.keys(items[0]).slice(0, 25)) : Object.freeze([]);
 
+  const rawStatusMap = config?.statusMap && typeof config.statusMap === 'object' ? config.statusMap : {};
   for (const item of items) {
     const rawId = readDotPath(item, config.fieldMap.id);
     const idStr = rawId === undefined || rawId === null ? '' : String(rawId).trim();
@@ -205,9 +206,9 @@ function mapPortalItems(items: readonly Record<string, unknown>[], config: Decla
     const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : idStr;
     const rawStatusVal = readDotPath(item, config.fieldMap.status);
     const rawStatus = rawStatusVal === undefined || rawStatusVal === null ? '' : String(rawStatusVal).trim();
-    const statusMapped = Object.prototype.hasOwnProperty.call(config.statusMap, rawStatus);
+    const statusMapped = Object.prototype.hasOwnProperty.call(rawStatusMap, rawStatus);
     if (!statusMapped) unmappedSet.add(rawStatus || '<empty>');
-    const mappedStatus = statusMapped ? config.statusMap[rawStatus] : `unmapped:${rawStatus || 'empty'}`;
+    const mappedStatus = statusMapped ? rawStatusMap[rawStatus] : `unmapped:${rawStatus || 'empty'}`;
 
     const plannedDate = config.fieldMap.plannedDate ? toCivilDateOrNull(readDotPath(item, config.fieldMap.plannedDate)) : null;
     const startDate = config.fieldMap.startDate ? toCivilDateOrNull(readDotPath(item, config.fieldMap.startDate)) : null;
@@ -239,8 +240,10 @@ function buildDriftReport(
   extra?: Partial<Pick<SanitizedDriftReportInput, 'observedTopKeys' | 'observedItemKeys' | 'unmappedStatuses' | 'cardinality'>>
 ): string {
   return formatSanitizedDriftReport({
-    sourceId: config.sourceId, endpointMethod: config.endpoint.method, endpointPath: config.endpoint.path,
-    kind, reason, expectedItemsPath: config.itemsPath, ...extra
+    sourceId: config?.sourceId || 'portal',
+    endpointMethod: config?.endpoint?.method ?? 'GET',
+    endpointPath: config?.endpoint?.path ?? '/',
+    kind, reason, expectedItemsPath: config?.itemsPath ?? '', ...extra
   });
 }
 
@@ -249,6 +252,15 @@ export function dryRunPortalMapping(
   sampleJson: unknown,
   options?: Readonly<{ priorBaselineCount?: number }>
 ): PortalDryRunResult {
+  if (!config || typeof config !== 'object' || !config.fieldMap || typeof config.fieldMap.id !== 'string' || !config.fieldMap.id.trim()) {
+    const reason = 'Portal config is missing required fieldMap.id';
+    return Object.freeze({
+      ok: false, driftKind: 'schema-drift', reason,
+      observedTopKeys: Object.freeze([]), observedItemKeys: Object.freeze([]),
+      itemCount: 0, missingIdCount: 0, unmappedStatuses: Object.freeze([]), sampleEntities: Object.freeze([]),
+      driftReport: buildDriftReport(config, 'schema-drift', reason)
+    });
+  }
   const extracted = extractPortalItems(sampleJson, config);
   if (!extracted.ok) {
     return Object.freeze({
@@ -341,18 +353,23 @@ export async function collectPortalFacts(
   };
 
   if (rawBody === undefined) {
-    const url = `${config.baseUrl.trim().replace(/\/+$/, '')}${config.endpoint.path.startsWith('/') ? config.endpoint.path : `/${config.endpoint.path}`}`;
+    const endpointMethod = config?.endpoint?.method ?? 'GET';
+    const endpointPath = config?.endpoint?.path ?? '/';
+    if (!config?.baseUrl || typeof config.baseUrl !== 'string' || !config.baseUrl.trim() || !config?.endpoint || typeof config.endpoint.path !== 'string' || !config.endpoint.path.trim()) {
+      return failClosedDrift('schema-drift', 'Portal config is missing required baseUrl or endpoint.path');
+    }
+    const url = `${config.baseUrl.trim().replace(/\/+$/, '')}${endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`}`;
     const headers: Record<string, string> = { accept: 'application/json', ...(config.endpoint.headers ?? {}) };
     if (options.cookieHeader) headers.Cookie = options.cookieHeader;
     if (options.authHeader) headers.Authorization = options.authHeader;
-    if (options.etag && config.endpoint.method === 'GET') headers['If-None-Match'] = options.etag;
-    if (config.endpoint.method === 'POST' && config.endpoint.body !== undefined) {
+    if (options.etag && endpointMethod === 'GET') headers['If-None-Match'] = options.etag;
+    if (endpointMethod === 'POST' && config.endpoint.body !== undefined) {
       headers['content-type'] = headers['content-type'] ?? 'application/json';
     }
 
     const res = await (options.fetchImpl ?? ((u, init) => fetch(u, init)))(url, {
-      method: config.endpoint.method, headers,
-      ...(config.endpoint.method === 'POST' && config.endpoint.body !== undefined ? { body: JSON.stringify(config.endpoint.body) } : {})
+      method: endpointMethod, headers,
+      ...(endpointMethod === 'POST' && config.endpoint.body !== undefined ? { body: JSON.stringify(config.endpoint.body) } : {})
     });
     httpStatus = res.status;
     nextEtag = res.headers.get('etag') ?? options.etag;

@@ -238,15 +238,15 @@ const TOOL_DEFINITIONS: readonly WorkNerveV2ToolDefinition[] = Object.freeze([
     workMode: { type: 'string', enum: [...WORK_MODES] },
     epistemicState: { type: 'string', enum: ['blind', 'drifted', 'unknown', 'clean'] },
     onlyWithPains: { type: 'boolean' }, searchQuery: { type: 'string' },
-    limit: { type: 'number', minimum: 1, maximum: MAX_QUERY_FACTS_LIMIT }
+    limit: { type: 'number' }
   }),
   makeToolDef(WORKNERVE_V2_TOOL_NAMES[1], 'Validate and apply a ViewSpecV2 update with bounded Undo (max 30) and live SSE broadcast.', {
     activeLayers: { type: 'array', items: { type: 'string', enum: [...LAYER_IDS] } },
     groupBy: { type: 'string', enum: ['space', 'risk', 'owner', 'release-train'] },
-    focusEntityId: { type: ['string', 'null'] }, zoomPreset: { type: 'string', enum: ['day', 'week', 'month', 'quarter'] },
-    scrollToDate: { type: ['string', 'null'] }, filterWorkModes: { type: 'array', items: { type: 'string', enum: [...WORK_MODES] } },
+    focusEntityId: { oneOf: [{ type: 'string' }, { type: 'null' }] }, zoomPreset: { type: 'string', enum: ['day', 'week', 'month', 'quarter'] },
+    scrollToDate: { oneOf: [{ type: 'string' }, { type: 'null' }] }, filterWorkModes: { type: 'array', items: { type: 'string', enum: [...WORK_MODES] } },
     filterEpistemic: { type: 'array', items: { type: 'string', enum: ['blind', 'drifted', 'unknown', 'clean'] } },
-    searchQuery: { type: 'string' }, verticalLeafEntityId: { type: ['string', 'null'] },
+    searchQuery: { type: 'string' }, verticalLeafEntityId: { oneOf: [{ type: 'string' }, { type: 'null' }] },
     highlightEntityIds: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' }
   }),
   makeToolDef(WORKNERVE_V2_TOOL_NAMES[2], 'Bind a sessionId to an existing WorkNerve entityId, or promote a capsule session to DSH sidebar (Decision A5). Fails closed if entityId does not exist.', {
@@ -421,14 +421,20 @@ export function registerWorkNerveV2Tools(
   ctx: any,
   toolbox: WorkNerveV2Toolbox
 ): Readonly<{ registeredTools: readonly WorkNerveV2ToolName[]; dispose: () => void }> {
-  if (!ctx?.tools || typeof ctx.tools.register !== 'function') {
+  let toolsService: any;
+  try {
+    toolsService = typeof ctx?.get === 'function' ? ctx.get('tools') : ctx?.tools;
+  } catch {
+    toolsService = undefined;
+  }
+  if (!toolsService || typeof toolsService.register !== 'function') {
     return Object.freeze({ registeredTools: Object.freeze([]), dispose: () => {} });
   }
   const disposers: Array<() => void> = [];
   const registeredTools: WorkNerveV2ToolName[] = [];
   const renderText = (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value ?? null) }];
   for (const def of toolbox.definitions) {
-    const disposer = ctx.tools.register({
+    const disposer = toolsService.register({
       name: def.name, host: 'independent', description: def.description, parameters: def.parameters,
       output: { schema: { type: 'string' }, render: renderText },
       async execute(args: unknown, exec: any) {

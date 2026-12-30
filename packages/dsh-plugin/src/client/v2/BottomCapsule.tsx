@@ -20,7 +20,7 @@ export type BottomCapsuleProps = Readonly<{
   onUndoView: () => void;
   onJumpToday: () => void;
   onQueryFacts: (query: string) => Promise<string>;
-  onPromoteSession: (sessionId: string) => Promise<void>;
+  onPromoteSession: (sessionId: string, entityId?: string | null) => Promise<void>;
   onSetTakeaway: (text: string | null) => void;
 }>;
 
@@ -65,19 +65,44 @@ function extractSessionId(created: any): string | null {
   return typeof id === 'string' && id.trim() ? id.trim() : null;
 }
 
-async function openEphemeralDshSession(dshCtx: any, selectedEntityId: string | null): Promise<EphemeralSessionHandle> {
+async function openEphemeralDshSession(dshCtx: any, _selectedEntityId: string | null): Promise<EphemeralSessionHandle> {
   const api = dshCtx?.sessions;
   if (api && typeof api.create === 'function') {
     try {
-      const created = await api.create({ ephemeral: true, hiddenFromSidebar: true, source: 'worknerve-capsule', ...(selectedEntityId ? { entityId: selectedEntityId } : {}) });
+      const created = await api.create();
       const sessionId = extractSessionId(created) ?? `wn-capsule-${Date.now().toString(36)}`;
+      if (typeof created === 'string') {
+        const ref = typeof api.retain === 'function' ? api.retain(sessionId, { source: 'worknerve-capsule' }) : undefined;
+        const prompt = ref && ref.ready
+          ? async (text: string, mode: 'queue' | 'send' = 'queue') => {
+              const { session } = await ref.ready;
+              return session?.prompt?.([{ type: 'text', text }], mode);
+            }
+          : typeof api.prompt === 'function'
+            ? (text: string, mode: 'queue' | 'send' = 'queue') => api.prompt(sessionId, text, mode)
+            : undefined;
+        const release = ref && typeof ref.release === 'function'
+          ? () => ref.release()
+          : typeof ref === 'function' ? ref : undefined;
+        return { sessionId, prompt, release };
+      }
       const ret = created && typeof created.retain === 'function'
         ? created.retain('worknerve-capsule')
-        : typeof api.retain === 'function' ? api.retain(sessionId, 'worknerve-capsule') : undefined;
+        : typeof api.retain === 'function' ? api.retain(sessionId, { source: 'worknerve-capsule' }) : undefined;
       const prompt = created && typeof created.prompt === 'function'
         ? (text: string, mode: 'queue' | 'send' = 'queue') => created.prompt(text, mode)
-        : typeof api.prompt === 'function' ? (text: string, mode: 'queue' | 'send' = 'queue') => api.prompt(sessionId, text, mode) : undefined;
-      return { sessionId, prompt, release: typeof ret === 'function' ? ret : undefined };
+        : ret && ret.ready
+          ? async (text: string, mode: 'queue' | 'send' = 'queue') => {
+              const { session } = await ret.ready;
+              return session?.prompt?.([{ type: 'text', text }], mode);
+            }
+          : typeof api.prompt === 'function'
+            ? (text: string, mode: 'queue' | 'send' = 'queue') => api.prompt(sessionId, text, mode)
+            : undefined;
+      const release = ret && typeof ret.release === 'function'
+        ? () => ret.release()
+        : typeof ret === 'function' ? ret : undefined;
+      return { sessionId, prompt, release };
     } catch { /* fallback below */ }
   }
   return { sessionId: `wn-capsule-${Date.now().toString(36)}` };
@@ -148,10 +173,14 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
     try {
       const session = await ensureEphemeralSession();
       promotedRef.current = true;
-      await onPromoteSession(session.sessionId);
-      // Decision A5: switch DSH layout ONLY on explicit promote click.
+      await onPromoteSession(session.sessionId, selectedEntityId);
+      // Decision A5: open native session via uiWorkspace.openSession BEFORE deselecting panel.
       try {
-        dshCtx?.sessions?.select?.(session.sessionId);
+        if (typeof dshCtx?.uiWorkspace?.openSession === 'function') {
+          await dshCtx.uiWorkspace.openSession(session.sessionId);
+        } else {
+          dshCtx?.sessions?.select?.(session.sessionId);
+        }
         dshCtx?.layout?.selectPanel?.(null);
       } catch { /* standalone mode */ }
     } catch (err) {
@@ -160,7 +189,7 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
     } finally {
       setPromoting(false);
     }
-  }, [dshCtx, ensureEphemeralSession, onPromoteSession, onSetTakeaway, promoting]);
+  }, [dshCtx, ensureEphemeralSession, onPromoteSession, onSetTakeaway, promoting, selectedEntityId]);
 
   const isAbnormalOnly =
     Boolean(viewSpec.filterEpistemic?.length) &&

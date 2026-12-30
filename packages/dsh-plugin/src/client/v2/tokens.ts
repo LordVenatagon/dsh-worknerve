@@ -109,9 +109,9 @@ export const WORKNERVE_V2_TOKENS_CSS = `
 }
 
 .wn-tree-pane {
-  flex: 0 0 var(--wn-tree-width); width: var(--wn-tree-width); min-width: 0;
+  flex: 0 0 var(--wn-tree-width); width: var(--wn-tree-width); min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0;
   background: var(--wn-bg-surface); border-right: 1px solid var(--wn-border-hairline);
-  overflow-y: auto; padding-bottom: var(--wn-capsule-safe-bottom);
   transition: width var(--wn-transition-fast), flex-basis var(--wn-transition-fast);
 }
 

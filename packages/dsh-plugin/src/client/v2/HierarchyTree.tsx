@@ -38,6 +38,7 @@ export type HierarchyTreeProps = Readonly<{
   onHoverEntity: (entityId: string | null) => void;
   onEnterVerticalLeaf: (entityId: string) => void;
   onScrollYChange: (scrollY: number) => void;
+  totalEntities?: number;
   activePainCountByEntity?: Readonly<Record<string, number>>;
   className?: string;
 }>;
@@ -83,7 +84,7 @@ function findLastRow(rows: readonly HierarchyTreeRow[], prefixY: Float64Array, t
 export function HierarchyTree({
   rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding,
   selectedEntityId, hoveredEntityId, onToggleGroup, onSelectEntity,
-  onHoverEntity, onEnterVerticalLeaf, onScrollYChange, activePainCountByEntity, className
+  onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity, className
 }: HierarchyTreeProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const syncingRef = useRef(false);
@@ -297,7 +298,9 @@ export function HierarchyTree({
           );
         })}
         {rows.length === 0 ? (
-          <div style={{ padding: 16, fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>当前筛选条件下暂无条目</div>
+          <div style={{ padding: 16, fontSize: 12, color: 'var(--wn-text-muted, #526277)' }}>
+            {totalEntities === 0 ? '尚未加载业务条目' : '当前筛选条件下暂无条目'}
+          </div>
         ) : null}
       </div>
     </div>

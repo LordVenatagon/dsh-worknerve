@@ -72,11 +72,16 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   const clientBundleCode = readFileSync(join(root, 'packages/dsh-plugin/dist/dsh/client.js'), 'utf8');
   const reactShimCode = await buildReact19HostShim();
 
+  const registeredRoutes = [];
   const middlewares = [];
   const cordisListeners = new Map();
   const fakeHostCtx = {
-    connection: { admit: () => ({ ok: true }) },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: {
+      register({ kind, path, handler }) {
+        registeredRoutes.push({ kind, path, handler });
+        return () => {};
+      },
       use(fn) {
         middlewares.push(fn);
         return () => {};
@@ -218,8 +223,11 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
       theme: 'dark',
       themeListeners: [],
       selectedPanel: 'worknerve',
-      promotedSessions: [],
+      openedSessions: [],
       createdSessions: [],
+      retainedSessions: [],
+      promptedCalls: [],
+      releasedSessions: [],
       registeredSlots: []
     };
     let loadedPlugin = null;
@@ -241,7 +249,13 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
       let MainPanel = null;
       const dshCtx = {
         theme: {
-          getTheme: () => window.__E2E_STATE__.theme,
+          getTheme: () => ({
+            preference: window.__E2E_STATE__.theme,
+            active: {
+              id: 'dsh-' + window.__E2E_STATE__.theme,
+              colorScheme: window.__E2E_STATE__.theme
+            }
+          }),
           setTheme: (id) => {
             window.__E2E_STATE__.theme = id;
             for (const fn of window.__E2E_STATE__.themeListeners) fn();
@@ -254,14 +268,30 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
         layout: {
           selectPanel(id) { window.__E2E_STATE__.selectedPanel = id; }
         },
+        uiWorkspace: {
+          openSession(sid) { window.__E2E_STATE__.openedSessions.push(sid); }
+        },
         sessions: {
           async create() {
             const id = 'dsh-ephemeral-' + (window.__E2E_STATE__.createdSessions.length + 1);
             window.__E2E_STATE__.createdSessions.push(id);
+            return id;
+          },
+          retain(sid, opts) {
+            if (!opts || typeof opts !== 'object' || !opts.source) {
+              throw new Error('ISessions.retain requires { source } options object');
+            }
+            window.__E2E_STATE__.retainedSessions.push({ sid, source: opts.source });
             return {
-              id,
-              retain() { return () => {}; },
-              async prompt(text) { return { ok: true, summary: '已处理：' + text }; }
+              ready: Promise.resolve({
+                session: {
+                  async prompt(parts, mode) {
+                    window.__E2E_STATE__.promptedCalls.push({ sid, parts, mode });
+                    return { ok: true };
+                  }
+                }
+              }),
+              release() { window.__E2E_STATE__.releasedSessions.push(sid); }
             };
           }
         },
@@ -308,6 +338,19 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
       res.end(clientBundleCode);
       return;
     }
+    for (const r of registeredRoutes) {
+      const matched = r.kind === 'prefix'
+        ? (url.pathname === r.path || url.pathname.startsWith(r.path.endsWith('/') ? r.path : r.path + '/'))
+        : url.pathname === r.path;
+      if (matched) {
+        Promise.resolve(r.handler(req, res)).catch((err) => {
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(500).end(String(err));
+          }
+        });
+        return;
+      }
+    }
     let idx = 0;
     const next = () => {
       const mw = middlewares[idx++];
@@ -353,27 +396,38 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.waitForSelector('canvas', { timeout: 10_000 });
   await page.waitForSelector('[data-testid="wn-bottom-capsule"]', { timeout: 10_000 });
 
-  // 1) Verify ZERO raw <select> elements & virtualized treegrid bounds (<50 rendered rows for 100 items) & exact 1.25x DPR canvas!
+  // 1) Verify ZERO raw <select>, dark ThemeSnapshot parity, virtualized treegrid bounds,
+  //    exact 1.25x DPR canvas, exact 48px Tree/Canvas row-0 alignment (<=2px), and zero nested scrollbar!
   const initialMetrics = await page.evaluate(() => {
+    const rootEl = document.querySelector('.wn-v2-root');
     const rawSelects = document.querySelectorAll('select').length;
     const rows = document.querySelectorAll('[role="treegrid"] [role="row"]').length;
+    const firstRow = document.querySelector('[role="treegrid"] [role="row"]');
+    const treePane = document.querySelector('.wn-tree-pane');
     const canvas = document.querySelector('canvas');
     const rect = canvas.getBoundingClientRect();
+    const firstRowRect = firstRow ? firstRow.getBoundingClientRect() : null;
     const capsule = document.querySelector('[data-testid="wn-bottom-capsule"]');
     const capsuleStyle = capsule ? getComputedStyle(capsule) : null;
     return {
+      initialTheme: rootEl ? rootEl.getAttribute('data-wn-theme') : null,
       rawSelects,
       renderedRows: rows,
       canvasWidthAttr: canvas.width,
       expectedCanvasWidth: Math.round(rect.width * window.devicePixelRatio),
       dpr: window.devicePixelRatio,
+      row0TopDelta: firstRowRect ? Math.abs(firstRowRect.top - (rect.top + 48)) : 999,
+      treePaneOverflowY: treePane ? getComputedStyle(treePane).overflowY : null,
       hasBackdrop: Boolean(capsuleStyle && (capsuleStyle.backdropFilter.includes('blur') || capsuleStyle.webkitBackdropFilter?.includes('blur'))),
       registeredSlots: window.__E2E_STATE__.registeredSlots
     };
   });
+  assert.equal(initialMetrics.initialTheme, 'dark', 'Real DSH ThemeSnapshot object must resolve to dark mode');
   assert.equal(initialMetrics.rawSelects, 0, 'MUST have 0 raw <select> elements');
   assert.ok(initialMetrics.renderedRows > 5 && initialMetrics.renderedRows < 55, `Expected virtualized DOM rows (<55 for 100 items), got ${initialMetrics.renderedRows}`);
   assert.ok(Math.abs(initialMetrics.canvasWidthAttr - initialMetrics.expectedCanvasWidth) <= 2, `Canvas DPR mismatch: ${initialMetrics.canvasWidthAttr} vs ${initialMetrics.expectedCanvasWidth}`);
+  assert.ok(initialMetrics.row0TopDelta <= 2, `HierarchyTree row 0 must align with Canvas TIMELINE_HEADER_HEIGHT (48px) within <=2px, got delta ${initialMetrics.row0TopDelta}px`);
+  assert.equal(initialMetrics.treePaneOverflowY, 'hidden', '.wn-tree-pane must have overflow-y: hidden (zero nested scrollbar)');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.header.actions'), 'must mount lightweight header.actions slot');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.panel.section'), 'must mount panel.section slot');
 
@@ -408,6 +462,19 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   const promoteBtn = page.locator('[data-testid="wn-promote-session"]');
   await promoteBtn.waitFor({ state: 'visible', timeout: 5_000 });
   await promoteBtn.click();
+  await page.waitForTimeout(150);
+  const dshSessionMetrics = await page.evaluate(() => ({
+    created: window.__E2E_STATE__.createdSessions,
+    retained: window.__E2E_STATE__.retainedSessions,
+    prompted: window.__E2E_STATE__.promptedCalls,
+    opened: window.__E2E_STATE__.openedSessions,
+    selectedPanel: window.__E2E_STATE__.selectedPanel
+  }));
+  assert.equal(dshSessionMetrics.created.length, 1, 'must call real DSH sessions.create() returning string SessionId');
+  assert.equal(dshSessionMetrics.retained.length, 1, 'must call real DSH sessions.retain(sid, { source })');
+  assert.equal(dshSessionMetrics.prompted.length, 1, 'must call (await ref.ready).session.prompt(parts, mode)');
+  assert.equal(dshSessionMetrics.opened[0], dshSessionMetrics.created[0], 'promote must call uiWorkspace.openSession(sid)');
+  assert.equal(dshSessionMetrics.selectedPanel, null, 'promote must deselect workbench panel after openSession');
 
   // 6) Decision A2 (Full-Screen Vertical Leaf Timeline) + Decision A4 callout + crisp 1-click Back!
   // Focus inside container, then press container-scoped Ctrl+F to bring our code-advanced entity into view!

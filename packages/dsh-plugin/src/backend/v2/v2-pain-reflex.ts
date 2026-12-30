@@ -259,7 +259,7 @@ export function attachPainReflexHooks(
   const disposers: Array<() => void> = [];
   const attachedEvents: PainReflexTrigger[] = [];
 
-  const bindEvent = (eventName: PainReflexTrigger, handler: (...args: unknown[]) => void): void => {
+  const bindEvent = (eventName: PainReflexTrigger, handler: (...args: unknown[]) => unknown): void => {
     try {
       const off = ctx.on(eventName, handler);
       attachedEvents.push(eventName);
@@ -268,9 +268,58 @@ export function attachPainReflexHooks(
     } catch { /* fail-safe if event is unavailable */ }
   };
 
-  bindEvent('tools/pre-execute', (...args) => { controller.handlePreExecute(...args); });
-  bindEvent('tools/post-execute', (...args) => { controller.handlePostExecute(...args); });
-  bindEvent('agent/pre-step', (...args) => { controller.handlePreStep(...args); });
+  const freezeWaterfallArgs = (hookArgs: readonly unknown[]): unknown[] =>
+    hookArgs.map((arg) => {
+      if (!arg || typeof arg !== 'object' || Array.isArray(arg)) return arg;
+      const { additionalContexts: _ignored, ...rest } = arg as Record<string, unknown>;
+      return Object.freeze(rest);
+    });
+
+  bindEvent('tools/pre-execute', (...args) => {
+    const lastArg = args.length >= 2 ? args[args.length - 1] : undefined;
+    if (typeof lastArg === 'function') {
+      return (async () => {
+        try { controller.handlePreExecute(...args.slice(0, -1)); } catch { /* non-blocking */ }
+        return await (lastArg as () => unknown)();
+      })();
+    }
+    controller.handlePreExecute(...args);
+  });
+
+  bindEvent('tools/post-execute', (...args) => {
+    const lastArg = args.length >= 2 ? args[args.length - 1] : undefined;
+    if (typeof lastArg === 'function') {
+      return (async () => {
+        const decision = await (lastArg as () => unknown)();
+        let injection: PainReflexInjectionV2 | null = null;
+        try {
+          injection = controller.handlePostExecute(...freezeWaterfallArgs(args.slice(0, -1)));
+        } catch { /* non-blocking */ }
+        if (!injection) return decision;
+        const base = decision && typeof decision === 'object' ? (decision as Record<string, unknown>) : {};
+        const prevContexts = Array.isArray(base.additionalContexts) ? base.additionalContexts : [];
+        return {
+          ...base,
+          additionalContexts: [
+            ...prevContexts,
+            { role: 'user', content: [{ type: 'text', text: injection.additionalContext }] }
+          ]
+        };
+      })();
+    }
+    controller.handlePostExecute(...args);
+  });
+
+  bindEvent('agent/pre-step', (...args) => {
+    const lastArg = args.length >= 2 ? args[args.length - 1] : undefined;
+    if (typeof lastArg === 'function') {
+      return (async () => {
+        try { controller.handlePreStep(...args.slice(0, -1)); } catch { /* non-blocking */ }
+        return await (lastArg as () => unknown)();
+      })();
+    }
+    controller.handlePreStep(...args);
+  });
 
   let disposed = false;
   const dispose = (): void => {

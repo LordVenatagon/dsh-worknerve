@@ -62,7 +62,7 @@ export type WorkNerveV2Store = Readonly<{
   ackPain: (entityId: string, painId: string) => Promise<Readonly<{ ok: boolean; error?: string }>>;
   invokeTool: (toolName: string, args?: Record<string, unknown>, sessionId?: string) => Promise<Readonly<Record<string, unknown>>>;
   submitLogin: (payload: Record<string, unknown>) => Promise<Readonly<Record<string, unknown>>>;
-  promoteSession: (sessionId: string) => Promise<Readonly<Record<string, unknown>>>;
+  promoteSession: (sessionId: string, entityId?: string | null) => Promise<Readonly<Record<string, unknown>>>;
 }>;
 
 type MutableStatePatch = { -readonly [K in keyof WorkNerveV2ClientState]?: WorkNerveV2ClientState[K] };
@@ -80,6 +80,15 @@ function normalizeViewSpec(spec: Partial<ViewSpecV2> | undefined, fallback: View
     activeLayers: Array.isArray(spec.activeLayers) ? spec.activeLayers : fallback.activeLayers,
     groupBy: typeof spec.groupBy === 'string' ? spec.groupBy : fallback.groupBy
   });
+}
+
+function isDefaultViewSpec(spec: ViewSpecV2): boolean {
+  if (spec.groupBy !== DEFAULT_CLIENT_VIEW_SPEC_V2.groupBy) return false;
+  if (spec.activeLayers.length !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers.length
+    || spec.activeLayers.some((l, i) => l !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers[i])) return false;
+  if (spec.focusEntityId || spec.zoomPreset || spec.scrollToDate || spec.searchQuery || spec.verticalLeafEntityId) return false;
+  if (spec.filterWorkModes?.length || spec.filterEpistemic?.length || spec.highlightEntityIds?.length) return false;
+  return true;
 }
 
 function loadViewMemory(storage: Storage | null): { viewSpec?: ViewSpecV2; collapsedGroups?: Record<string, boolean> } {
@@ -203,16 +212,27 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
       } else if (!snapRes.ok) {
         patch.error = String(snapRes.data.error ?? snapRes.data.message ?? `HTTP ${snapRes.status}`);
       }
+      let shouldPushLocalView = false;
       if (viewRes.ok && viewRes.data.viewSpec && typeof viewRes.data.viewSpec === 'object') {
-        patch.viewSpec = normalizeViewSpec(viewRes.data.viewSpec as Partial<ViewSpecV2>, DEFAULT_CLIENT_VIEW_SPEC_V2);
-        if (typeof viewRes.data.canUndo === 'boolean') patch.canUndoView = viewRes.data.canUndo;
-        if (typeof viewRes.data.undoDepth === 'number') patch.undoDepth = viewRes.data.undoDepth;
+        const serverSpec = normalizeViewSpec(viewRes.data.viewSpec as Partial<ViewSpecV2>, DEFAULT_CLIENT_VIEW_SPEC_V2);
+        const serverUndoDepth = typeof viewRes.data.undoDepth === 'number' ? viewRes.data.undoDepth : 0;
+        if (serverUndoDepth === 0 && isDefaultViewSpec(serverSpec) && !isDefaultViewSpec(state.viewSpec)) {
+          shouldPushLocalView = true;
+        } else {
+          patch.viewSpec = serverSpec;
+          if (typeof viewRes.data.canUndo === 'boolean') patch.canUndoView = viewRes.data.canUndo;
+          if (typeof viewRes.data.undoDepth === 'number') patch.undoDepth = viewRes.data.undoDepth;
+        }
       }
       if (sessRes.ok && Array.isArray(sessRes.data.sessions)) {
         patch.sessions = Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]);
       }
       setState(patch);
       if (patch.viewSpec) persistMemory();
+      if (shouldPushLocalView) {
+        const { version: _v, ...rest } = state.viewSpec;
+        void requestJson('/view-spec', { method: 'POST', body: JSON.stringify({ viewSpec: rest }) }).catch(() => {});
+      }
     } catch (err) {
       if (!destroyed) setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -221,38 +241,57 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
   const connectStreams = (): void => {
     const EventSourceCtor = typeof globalThis !== 'undefined' ? globalThis.EventSource : undefined;
     if (destroyed || typeof EventSourceCtor !== 'function') return;
+    let hadSseError = false;
     const syncConn = () => setState({ sseConnected: dataOpen || neuralOpen });
     const since = state.snapshot ? `?since=${state.snapshot.commitSeq}` : '';
     try {
       dataStream = new EventSourceCtor(`${basePath}/stream${since}`);
-      dataStream.onopen = () => { dataOpen = true; syncConn(); };
-      dataStream.onerror = () => { dataOpen = false; syncConn(); };
+      dataStream.onopen = () => {
+        const shouldRefresh = hadSseError;
+        hadSseError = false;
+        dataOpen = true;
+        syncConn();
+        if (shouldRefresh) void refresh();
+      };
+      dataStream.onerror = () => { hadSseError = true; dataOpen = false; syncConn(); };
       dataStream.addEventListener('delta', (ev: Event) => {
         if (destroyed) return;
         try {
           const delta = JSON.parse((ev as MessageEvent<string>).data) as SseDeltaEnvelope;
           if (!state.snapshot || delta.fromCommitSeq > state.snapshot.commitSeq) { void refresh(); return; }
           setState({ snapshot: applySseDelta(state.snapshot, delta) });
+          if (delta.fromCommitSeq === 0) void refresh();
         } catch { /* ignore malformed delta */ }
       });
     } catch { dataStream = null; }
     try {
       neuralStream = new EventSourceCtor(`${basePath}/neural-stream`);
-      neuralStream.onopen = () => { neuralOpen = true; syncConn(); };
-      neuralStream.onerror = () => { neuralOpen = false; syncConn(); };
-      neuralStream.addEventListener('view-spec', (ev: Event) => {
+      neuralStream.onopen = () => {
+        const shouldRefresh = hadSseError;
+        hadSseError = false;
+        neuralOpen = true;
+        syncConn();
+        if (shouldRefresh) void refresh();
+      };
+      neuralStream.onerror = () => { hadSseError = true; neuralOpen = false; syncConn(); };
+      const applyNeuralViewSpec = (rawData: string, isReady: boolean) => {
         if (destroyed) return;
         try {
-          const p = JSON.parse((ev as MessageEvent<string>).data) as { viewSpec?: Partial<ViewSpecV2>; canUndo?: boolean; undoDepth?: number };
+          const p = JSON.parse(rawData) as { viewSpec?: Partial<ViewSpecV2>; canUndo?: boolean; undoDepth?: number };
           if (!p.viewSpec) return;
+          const nextSpec = normalizeViewSpec(p.viewSpec, DEFAULT_CLIENT_VIEW_SPEC_V2);
+          const nextUndoDepth = typeof p.undoDepth === 'number' ? p.undoDepth : state.undoDepth;
+          if (isReady && nextUndoDepth === 0 && isDefaultViewSpec(nextSpec) && !isDefaultViewSpec(state.viewSpec)) return;
           setState({
-            viewSpec: normalizeViewSpec(p.viewSpec, DEFAULT_CLIENT_VIEW_SPEC_V2),
+            viewSpec: nextSpec,
             canUndoView: typeof p.canUndo === 'boolean' ? p.canUndo : state.canUndoView,
-            undoDepth: typeof p.undoDepth === 'number' ? p.undoDepth : state.undoDepth
+            undoDepth: nextUndoDepth
           });
           persistMemory();
         } catch { /* ignore malformed view-spec */ }
-      });
+      };
+      neuralStream.addEventListener('ready', (ev: Event) => applyNeuralViewSpec((ev as MessageEvent<string>).data, true));
+      neuralStream.addEventListener('view-spec', (ev: Event) => applyNeuralViewSpec((ev as MessageEvent<string>).data, false));
       neuralStream.addEventListener('session-binding', (ev: Event) => {
         if (destroyed) return;
         try {
@@ -385,10 +424,22 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
   };
 
-  const promoteSession = async (sessionId: string): Promise<Readonly<Record<string, unknown>>> => {
-    const res = await requestJson('/sessions/promote', { method: 'POST', body: JSON.stringify({ sessionId }) });
-    if (res.ok && res.data.binding && typeof res.data.binding === 'object') {
-      setState({ sessions: upsertSessionList(state.sessions, res.data.binding as SessionBindingV2), lastToast: '已转入 DSH 原生会话栏' });
+  const promoteSession = async (sessionId: string, entityId?: string | null): Promise<Readonly<Record<string, unknown>>> => {
+    const res = await requestJson('/sessions/promote', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, ...(entityId ? { entityId } : {}) })
+    });
+    if (res.ok) {
+      const binding = res.data.binding && typeof res.data.binding === 'object' ? (res.data.binding as SessionBindingV2) : null;
+      setState({
+        ...(binding ? { sessions: upsertSessionList(state.sessions, binding) } : {}),
+        lastToast: '已转入 DSH 原生会话栏'
+      });
+      void requestJson('/sessions?includeEphemeral=1').then((sessRes) => {
+        if (!destroyed && sessRes.ok && Array.isArray(sessRes.data.sessions)) {
+          setState({ sessions: Object.freeze([...(sessRes.data.sessions as SessionBindingV2[])]) });
+        }
+      }).catch(() => {});
     }
     return Object.freeze({ ...res.data, ok: res.ok, status: res.status });
   };
