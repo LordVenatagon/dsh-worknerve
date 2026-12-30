@@ -5,19 +5,22 @@ import type {
 
 /**
  * Layer 4 Track A: Pure-TS Canvas 2D Spatial Timeline Engine (ADR-0008 v2).
- * Approved WorkNerve Emerald-Teal editorial Canvas palette (light & dark),
+ * Full-width editorial strip + track layout matching worknerve-calendar.png,
  * O(R) row-height prefix sums, O(log R) culling & hit-testing, O(1) zoom, CJK LRU.
  */
 
-export const MS_PER_DAY = 86_400_000;
-export const TIMELINE_HEADER_HEIGHT = 56;
-export const GROUP_ROW_HEIGHT = 34;
-export const ENTITY_ROW_HEIGHT = 68;
-export const MIN_PX_PER_DAY = 3;
-export const MAX_PX_PER_DAY = 220;
-const MAX_MEASURE_CACHE = 2000;
+export const MS_PER_DAY = 86_400_000, TIMELINE_HEADER_HEIGHT = 56, GROUP_ROW_HEIGHT = 32;
+export const ENTITY_ROW_HEIGHT = 92, MIN_PX_PER_DAY = 3, MAX_PX_PER_DAY = 220;
+const HEADER_CORNER_W = 136, BAR_TOP_OFFSET = 46, BAR_H = 28, MAX_MEASURE_CACHE = 2000;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 const FONT_FAM = "'Segoe UI','Microsoft YaHei UI','PingFang SC',-apple-system,sans-serif";
+const STATUS_LABELS: Readonly<Record<string, string>> = {
+  developing: '开发中', testing: '测试中', 'in-progress': '进行中', in_progress: '进行中', verifying: '验收中',
+  reviewing: '评审中', implementing: '实施中', active: '进行中', released: '已完成', done: '已完成', closed: '已完成',
+  completed: '已完成', verified: '已完成', success: '已完成', merged: '已合入', 'code-merged': '已合入',
+  failed: '构建失败', failure: '构建失败', blocked: '已阻塞', running: '运行中', ready: '待验收',
+  upcoming: '下一步', next: '下一步', queued: '排队中', planned: '待处理', backlog: '待处理', open: '待处理', todo: '待处理', unknown: '未知'
+};
 export type TimelineRowKind = 'group' | 'entity';
 export type TimelineLayoutRow = Readonly<{
   rowIndex: number; id: string; kind: TimelineRowKind; label: string; height: number; topY: number;
@@ -49,7 +52,7 @@ function formatCivilUtc(ms: number): CivilDate {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}` as CivilDate;
 }
 export function resolveTimelineLod(pxPerDay: number): ViewZoomPreset {
-  return pxPerDay >= 28 ? 'day' : pxPerDay >= 11 ? 'week' : pxPerDay >= 4.5 ? 'month' : 'quarter';
+  return pxPerDay >= 32 ? 'day' : pxPerDay >= 11 ? 'week' : pxPerDay >= 4.5 ? 'month' : 'quarter';
 }
 function matchesSearch(e: ProjectedEntity, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
@@ -57,24 +60,20 @@ function matchesSearch(e: ProjectedEntity, rawQuery: string): boolean {
   return e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.spaceId.toLowerCase().includes(q) ||
     e.displayStatus.toLowerCase().includes(q) || e.portalStatus.toLowerCase().includes(q) || e.linkedIds.some((id) => id.toLowerCase().includes(q));
 }
-
 function resolveGroupMeta(
-  entity: ProjectedEntity, viewSpec: ViewSpecV2,
-  spaceNames: ReadonlyMap<string, string>, peopleNames: ReadonlyMap<string, string>,
-  activePains: ReadonlyMap<string, ProjectedPainAlert>
+  entity: ProjectedEntity, viewSpec: ViewSpecV2, spaceNames: ReadonlyMap<string, string>,
+  peopleNames: ReadonlyMap<string, string>, activePains: ReadonlyMap<string, ProjectedPainAlert>
 ): { groupId: string; label: string; order: number } {
   if (viewSpec.groupBy === 'risk') {
-    if (entity.painIds.some((id) => activePains.has(id)) || entity.epistemicState === 'drifted') {
-      return { groupId: 'group:risk:drifted', label: '漂移与阻塞风险', order: 0 };
-    }
+    if (entity.painIds.some((id) => activePains.has(id)) || entity.epistemicState === 'drifted') return { groupId: 'group:risk:drifted', label: '漂移与阻塞风险', order: 0 };
     if (entity.staleSource || entity.epistemicState === 'blind') return { groupId: 'group:risk:stale', label: '源失效 / 盲区', order: 1 };
     if (entity.epistemicState === 'unknown') return { groupId: 'group:risk:unknown', label: '状态待确认', order: 2 };
     return { groupId: 'group:risk:clean', label: '正常推进', order: 3 };
   }
   if (viewSpec.groupBy === 'owner') {
     const primary = entity.participants.find((p) => p.role === 'owner' || p.role === 'assignee') ?? entity.participants[0];
-    if (!primary) return { groupId: 'group:owner:unassigned', label: '未指派', order: 1 };
-    return { groupId: `group:owner:${primary.personId}`, label: peopleNames.get(primary.personId) ?? primary.personId, order: 0 };
+    return primary ? { groupId: `group:owner:${primary.personId}`, label: peopleNames.get(primary.personId) ?? primary.personId, order: 0 }
+      : { groupId: 'group:owner:unassigned', label: '未指派', order: 1 };
   }
   if (viewSpec.groupBy === 'release-train') {
     if (entity.workMode === 'release-train') return { groupId: `group:train:${entity.id}`, label: `发版列车 · ${entity.title}`, order: 0 };
@@ -108,7 +107,6 @@ export function buildTimelineLayout(
     if (!b) { b = { id: meta.groupId, label: meta.label, order: meta.order, entities: [] }; buckets.set(meta.groupId, b); }
     b.entities.push(entity);
   }
-
   const ordered = [...buckets.values()].sort((a, b) => (a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)));
   if (tbd.length > 0) ordered.push({ id: 'group:tbd', label: `未排期 (${tbd.length})`, order: 99, entities: tbd });
 
@@ -117,22 +115,15 @@ export function buildTimelineLayout(
   for (const bucket of ordered) {
     const collapsed = Boolean(collapsedGroups[bucket.id]);
     rows.push(Object.freeze({
-      rowIndex: rows.length, id: bucket.id, kind: 'group', label: bucket.label,
-      height: GROUP_ROW_HEIGHT, topY: cursorY, groupId: bucket.id, collapsed,
-      count: bucket.entities.length, isUnscheduledGroup: bucket.id === 'group:tbd'
+      rowIndex: rows.length, id: bucket.id, kind: 'group', label: bucket.label, height: GROUP_ROW_HEIGHT, topY: cursorY,
+      groupId: bucket.id, collapsed, count: bucket.entities.length, isUnscheduledGroup: bucket.id === 'group:tbd'
     }));
     cursorY += GROUP_ROW_HEIGHT;
-    if (!collapsed) {
-      for (const entity of bucket.entities) {
-        rows.push(Object.freeze({
-          rowIndex: rows.length, id: entity.id, kind: 'entity', label: entity.title,
-          height: ENTITY_ROW_HEIGHT, topY: cursorY, groupId: bucket.id, entity
-        }));
-        cursorY += ENTITY_ROW_HEIGHT;
-      }
+    if (!collapsed) for (const entity of bucket.entities) {
+      rows.push(Object.freeze({ rowIndex: rows.length, id: entity.id, kind: 'entity', label: entity.title, height: ENTITY_ROW_HEIGHT, topY: cursorY, groupId: bucket.id, entity }));
+      cursorY += ENTITY_ROW_HEIGHT;
     }
   }
-
   const prefixY = new Float64Array(rows.length + 1);
   for (let i = 0; i < rows.length; i++) prefixY[i] = rows[i].topY;
   prefixY[rows.length] = cursorY;
@@ -172,7 +163,8 @@ export function zoomCameraAtPointer(camera: TimelineCamera, pointerX: number, fa
   return Object.freeze({ ...camera, pxPerDay: nextPxPerDay, centerDateMs: anchorDateMs - ((pointerX - camera.viewportWidth / 2) / nextPxPerDay) * MS_PER_DAY });
 }
 function computeBarSpan(entity: ProjectedEntity, camera: TimelineCamera): { x1: number; x2: number; isPoint: boolean; days: number | null } {
-  if (entity.scheduleState === 'tbd') return { x1: 16, x2: 148, isPoint: false, days: null };
+  const minBarW = resolveTimelineLod(camera.pxPerDay) === 'day' ? 108 : 28;
+  if (entity.scheduleState === 'tbd') return { x1: 18, x2: Math.max(158, 18 + minBarW), isPoint: false, days: null };
   const startMs = parseCivilDateMs(entity.startDate), planMs = parseCivilDateMs(entity.currentPlanDate ?? entity.originalPlanDate);
   if (entity.workMode === 'release-train' && planMs !== null) {
     const cx = dateToX(planMs + MS_PER_DAY * 0.5, camera);
@@ -180,17 +172,21 @@ function computeBarSpan(entity: ProjectedEntity, camera: TimelineCamera): { x1: 
   }
   if (startMs !== null && planMs !== null) {
     const lo = Math.min(startMs, planMs), hi = Math.max(startMs, planMs), x1 = dateToX(lo, camera);
-    return { x1, x2: Math.max(x1 + 28, dateToX(hi + MS_PER_DAY, camera)), isPoint: false, days: Math.max(1, Math.round((hi - lo) / MS_PER_DAY) + 1) };
+    return { x1, x2: Math.max(x1 + minBarW, dateToX(hi + MS_PER_DAY, camera)), isPoint: false, days: Math.max(1, Math.round((hi - lo) / MS_PER_DAY) + 1) };
   }
-  const anchor = planMs ?? startMs ?? camera.centerDateMs, x2 = dateToX(anchor + MS_PER_DAY, camera);
-  return { x1: Math.min(x2 - 30, dateToX(anchor - 2 * MS_PER_DAY, camera)), x2, isPoint: false, days: 3 };
+  const anchor = planMs ?? startMs ?? camera.centerDateMs;
+  const rawX1 = dateToX(anchor - 2 * MS_PER_DAY, camera), rawX2 = dateToX(anchor + MS_PER_DAY, camera);
+  return { x1: rawX1, x2: Math.max(rawX1 + minBarW, rawX2), isPoint: false, days: 3 };
 }
 export function hitTestTimelinePoint(
   layout: TimelineLayoutModel, _snapshot: ProjectedWorkspaceSnapshot, camera: TimelineCamera, x: number, y: number
 ): { row: TimelineLayoutRow | null; entity: ProjectedEntity | null } {
   if (y < TIMELINE_HEADER_HEIGHT || y > camera.viewportHeight - Math.max(0, camera.bottomSafePadding)) return { row: null, entity: null };
-  const row = findRowAtY(layout, y - TIMELINE_HEADER_HEIGHT + camera.scrollY);
+  const contentY = y - TIMELINE_HEADER_HEIGHT + camera.scrollY;
+  const row = findRowAtY(layout, contentY);
   if (!row || row.kind !== 'entity' || !row.entity) return { row, entity: null };
+  const localY = contentY - row.topY;
+  if (localY < BAR_TOP_OFFSET || localY > BAR_TOP_OFFSET + BAR_H) return { row, entity: null };
   const span = computeBarSpan(row.entity, camera);
   return { row, entity: x >= span.x1 - 8 && x <= span.x2 + 8 ? row.entity : null };
 }
@@ -200,55 +196,43 @@ type BarStyle = Readonly<{ fill: string; stroke: string; ink: string; topHighlig
 const PAST_SET = new Set(['released', 'done', 'closed', 'completed', 'finished', 'verified', 'archived', '已完成', '已发布', '已关闭']);
 const ACTIVE_SET = new Set(['developing', 'testing', 'in-progress', 'in_progress', 'active', 'verifying', 'implementing', 'reviewing', '进行中', '开发中', '测试中']);
 const NEXT_SET = new Set(['upcoming', 'next', 'ready', 'queued', '待验证', '下一步']);
-
 function classifyBarState(entity: ProjectedEntity): BarState {
   const st = (entity.displayStatus || entity.portalStatus || '').trim().toLowerCase();
   if (PAST_SET.has(st)) return 'past';
   if (entity.advancedByCodeOrCi) return 'next';
-  if (ACTIVE_SET.has(st)) return 'active';
-  return NEXT_SET.has(st) ? 'next' : 'future';
+  return ACTIVE_SET.has(st) ? 'active' : NEXT_SET.has(st) ? 'next' : 'future';
 }
-
 type CanvasPalette = Readonly<{
-  bg: string; headerBg: string; groupBg: string; gridLine: string; headerBorder: string;
-  text: string; body: string; muted: string; subtle: string;
-  weekendBg: string; weekendText: string; holidayBg: string; holidayFg: string;
-  makeupBg: string; makeupFg: string; freezeInk: string;
+  bg: string; headerBg: string; groupWash: string; gridLine: string; headerBorder: string;
+  text: string; body: string; muted: string; subtle: string; weekendBg: string; weekendText: string;
+  holidayBg: string; holidayFg: string; makeupBg: string; makeupFg: string; freezeInk: string;
   accent: string; todayPillBg: string; todayLine: string; todayWash: string;
   rowHover: string; rowSelected: string; staleFill: string; staleStroke: string;
-  danger: string; warning: string; a4: string;
-  bars: Readonly<Record<BarState, BarStyle>>;
+  danger: string; warning: string; a4: string; bars: Readonly<Record<BarState, BarStyle>>;
 }>;
-
 const PALETTES: Readonly<Record<'light' | 'dark', CanvasPalette>> = {
   light: {
-    bg: '#ffffff', headerBg: '#ffffff', groupBg: '#f4f6f9', gridLine: '#eef2f6', headerBorder: '#dde4ec',
-    text: '#111827', body: '#334155', muted: '#526072', subtle: '#94a3b8',
-    weekendBg: '#f4f7fa', weekendText: '#3b6399', holidayBg: '#f3f1fb', holidayFg: '#6b5b9e',
-    makeupBg: '#fef9ef', makeupFg: '#a14807', freezeInk: 'rgba(51, 65, 85, 0.05)',
-    accent: '#0b7a6b', todayPillBg: '#0b7a6b', todayLine: 'rgba(11, 122, 107, 0.38)', todayWash: 'rgba(11, 122, 107, 0.03)',
-    rowHover: 'rgba(11, 122, 107, 0.035)', rowSelected: 'rgba(11, 122, 107, 0.07)',
+    bg: '#ffffff', headerBg: '#ffffff', groupWash: 'rgba(244, 246, 249, 0.42)', gridLine: '#eef2f6', headerBorder: '#dde4ec',
+    text: '#111827', body: '#334155', muted: '#526072', subtle: '#94a3b8', weekendBg: '#f4f7fa', weekendText: '#3b6399',
+    holidayBg: '#f3f1fb', holidayFg: '#6b5b9e', makeupBg: '#fef9ef', makeupFg: '#a14807', freezeInk: 'rgba(51, 65, 85, 0.05)',
+    accent: '#0b7a6b', todayPillBg: '#0b7a6b', todayLine: 'rgba(11, 122, 107, 0.36)', todayWash: 'rgba(11, 122, 107, 0.025)',
+    rowHover: 'rgba(11, 122, 107, 0.03)', rowSelected: 'rgba(11, 122, 107, 0.065)',
     staleFill: '#edf1f5', staleStroke: '#94a3b8', danger: '#c0392b', warning: '#a14807', a4: '#0b7a6b',
     bars: {
-      past: { fill: '#e3e9ef', stroke: '#cfd8e3', ink: '#334155' },
-      active: { fill: '#0c7a6b', stroke: '#0b6e60', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.22)' },
-      next: { fill: '#e7f5f2', stroke: '#a7d9cf', ink: '#0b7a6b' },
-      future: { fill: '#ffffff', stroke: '#cbd5e1', ink: '#334155' }
+      past: { fill: '#e3e9ef', stroke: '#cfd8e3', ink: '#334155' }, active: { fill: '#0c7a6b', stroke: '#0b6e60', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.22)' },
+      next: { fill: '#e7f5f2', stroke: '#a7d9cf', ink: '#0b7a6b' }, future: { fill: '#ffffff', stroke: '#cbd5e1', ink: '#334155' }
     }
   },
   dark: {
-    bg: '#11151b', headerBg: '#161b22', groupBg: '#191f27', gridLine: '#1f2731', headerBorder: '#2d3744',
-    text: '#eef3f8', body: '#c3d0dd', muted: '#8b9db0', subtle: '#556577',
-    weekendBg: '#171e27', weekendText: '#8cb4f5', holidayBg: '#221f33', holidayFg: '#b89cf2',
-    makeupBg: '#2b2418', makeupFg: '#f0a868', freezeInk: 'rgba(203, 213, 225, 0.05)',
-    accent: '#45c4ab', todayPillBg: '#1f7a6a', todayLine: 'rgba(69, 196, 171, 0.42)', todayWash: 'rgba(69, 196, 171, 0.04)',
-    rowHover: 'rgba(69, 196, 171, 0.055)', rowSelected: 'rgba(69, 196, 171, 0.11)',
+    bg: '#11151b', headerBg: '#161b22', groupWash: 'rgba(25, 31, 39, 0.48)', gridLine: '#1f2731', headerBorder: '#2d3744',
+    text: '#eef3f8', body: '#c3d0dd', muted: '#8b9db0', subtle: '#556577', weekendBg: '#171e27', weekendText: '#8cb4f5',
+    holidayBg: '#221f33', holidayFg: '#b89cf2', makeupBg: '#2b2418', makeupFg: '#f0a868', freezeInk: 'rgba(203, 213, 225, 0.05)',
+    accent: '#45c4ab', todayPillBg: '#1f7a6a', todayLine: 'rgba(69, 196, 171, 0.40)', todayWash: 'rgba(69, 196, 171, 0.035)',
+    rowHover: 'rgba(69, 196, 171, 0.05)', rowSelected: 'rgba(69, 196, 171, 0.10)',
     staleFill: '#1e2631', staleStroke: '#556577', danger: '#f2847d', warning: '#f0a868', a4: '#45c4ab',
     bars: {
-      past: { fill: '#26313d', stroke: '#344353', ink: '#c3d0dd' },
-      active: { fill: '#1f7a6a', stroke: '#2c9381', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.18)' },
-      next: { fill: '#183430', stroke: '#2c685d', ink: '#45c4ab' },
-      future: { fill: '#161b22', stroke: '#3a4858', ink: '#c3d0dd' }
+      past: { fill: '#26313d', stroke: '#344353', ink: '#c3d0dd' }, active: { fill: '#1f7a6a', stroke: '#2c9381', ink: '#ffffff', topHighlight: 'rgba(255, 255, 255, 0.18)' },
+      next: { fill: '#183430', stroke: '#2c685d', ink: '#45c4ab' }, future: { fill: '#161b22', stroke: '#3a4858', ink: '#c3d0dd' }
     }
   }
 };
@@ -292,18 +276,28 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     measureCache.set(key, width);
     return width;
   };
-
   const truncateCjk = (ctx: CanvasRenderingContext2D, font: string, text: string, maxW: number): string => {
     if (maxW <= 8 || !text) return '';
     if (measureCached(ctx, font, text) <= maxW) return text;
     const ellW = measureCached(ctx, font, '…');
     if (ellW >= maxW) return '';
     let lo = 0, hi = text.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >>> 1;
-      if (measureCached(ctx, font, text.slice(0, mid)) + ellW <= maxW) lo = mid; else hi = mid - 1;
-    }
+    while (lo < hi) { const mid = (lo + hi + 1) >>> 1; if (measureCached(ctx, font, text.slice(0, mid)) + ellW <= maxW) lo = mid; else hi = mid - 1; }
     return lo > 0 ? text.slice(0, lo) + '…' : '';
+  };
+  const fitBarLabel = (ctx: CanvasRenderingContext2D, font: string, entity: ProjectedEntity, state: BarState, days: number | null, maxW: number): string => {
+    const pfx = state === 'past' ? '✓ ' : '', dur = days !== null ? ` · ${days}天` : '';
+    const full = `${pfx}${entity.title}${dur}`;
+    if (measureCached(ctx, font, full) <= maxW) return full;
+    const stKey = (entity.displayStatus || entity.portalStatus || '').trim().toLowerCase();
+    const stCand = `${pfx}${STATUS_LABELS[stKey] ?? (entity.displayStatus || entity.title)}${dur}`;
+    if (maxW < 148 && measureCached(ctx, font, stCand) <= maxW) return stCand;
+    const durW = dur ? measureCached(ctx, font, dur) : 0;
+    if (dur && maxW - durW >= 34) {
+      const head = truncateCjk(ctx, font, `${pfx}${entity.title}`, maxW - durW);
+      if (head) return `${head}${dur}`;
+    }
+    return measureCached(ctx, font, stCand) <= maxW ? stCand : truncateCjk(ctx, font, full, maxW);
   };
 
   const render: TimelineCanvasRenderer['render'] = (layout, snapshot, viewSpec, camera, themeMode, selectedId, hoveredId) => {
@@ -319,14 +313,15 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     const pal = PALETTES[themeMode], activeLayers = new Set(viewSpec.activeLayers), lod = resolveTimelineLod(camera.pxPerDay);
     const bodyBottom = Math.max(TIMELINE_HEADER_HEIGHT, cssH - Math.max(0, camera.bottomSafePadding));
     const labelFont = `500 12.5px ${FONT_FAM}`, activeFont = `600 12.5px ${FONT_FAM}`;
-    const dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`;
-    const subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
+    const dayFont = `500 13px ${FONT_FAM}`, dayBoldFont = `600 13px ${FONT_FAM}`, subFont = `500 11px ${FONT_FAM}`, subBoldFont = `600 11px ${FONT_FAM}`;
     ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, cssW, cssH);
 
     const calMap = new Map<CivilDate, CalendarDayFacet>(snapshot.calendarDays.map((d) => [d.civilDate, d]));
     const minDayMs = Math.floor(xToDateMs(0, camera) / MS_PER_DAY) * MS_PER_DAY - MS_PER_DAY;
     const maxDayMs = Math.ceil(xToDateMs(cssW, camera) / MS_PER_DAY) * MS_PER_DAY + MS_PER_DAY;
-    const todayCivil = formatCivilUtc(snapshot.evalTimeMs), todayDate = new Date(snapshot.evalTimeMs), todayX = dateToX(snapshot.evalTimeMs, camera);
+    const todayCivil = formatCivilUtc(snapshot.evalTimeMs), todayDate = new Date(snapshot.evalTimeMs);
+    const todayStartMs = parseCivilDateMs(todayCivil) ?? snapshot.evalTimeMs;
+    const todayX = lod === 'day' ? dateToX(todayStartMs + MS_PER_DAY * 0.5, camera) : dateToX(snapshot.evalTimeMs, camera);
 
     if (activeLayers.has('calendar')) {
       for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
@@ -350,8 +345,8 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     for (let i = startIndex; i <= endIndex; i++) {
       const row = layout.rows[i], rowY = TIMELINE_HEADER_HEIGHT + row.topY - camera.scrollY;
       if (row.kind === 'group') {
-        ctx.fillStyle = pal.groupBg; ctx.fillRect(0, rowY, cssW, row.height);
-        ctx.strokeStyle = pal.headerBorder; ctx.lineWidth = 1;
+        ctx.fillStyle = pal.groupWash; ctx.fillRect(0, rowY, cssW, row.height);
+        ctx.strokeStyle = pal.gridLine; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(0, snap(rowY + row.height - 1)); ctx.lineTo(cssW, snap(rowY + row.height - 1)); ctx.stroke();
         continue;
       }
@@ -364,8 +359,9 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       ctx.strokeStyle = pal.gridLine; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(0, snap(rowY + row.height - 1)); ctx.lineTo(cssW, snap(rowY + row.height - 1)); ctx.stroke();
 
-      const span = computeBarSpan(entity, camera), barH = 28, barY = rowY + Math.floor((row.height - barH) / 2);
-      const barW = Math.max(26, span.x2 - span.x1), barState = classifyBarState(entity), bStyle = pal.bars[barState];
+      const span = computeBarSpan(entity, camera), barY = rowY + BAR_TOP_OFFSET, barH = BAR_H;
+      const barW = span.isPoint ? Math.max(26, span.x2 - span.x1) : Math.max(lod === 'day' ? 108 : 26, span.x2 - span.x1);
+      const barState = classifyBarState(entity), bStyle = pal.bars[barState];
       const isSelected = entity.id === selectedId || highlights.has(entity.id);
 
       if (activeLayers.has('delivery') && entity.originalPlanDate && entity.currentPlanDate && entity.originalPlanDate !== entity.currentPlanDate) {
@@ -384,13 +380,9 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
       if (entity.staleSource) ctx.setLineDash([2, 3]); else if (entity.workMode === 'tech-debt') ctx.setLineDash([5, 3]);
       if (entity.workMode === 'release-train') {
         const cx = (span.x1 + span.x2) / 2;
-        ctx.beginPath(); ctx.moveTo(snap(cx), rowY + 8); ctx.lineTo(snap(cx), rowY + row.height - 8); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(snap(cx), rowY + 40); ctx.lineTo(snap(cx), rowY + row.height - 8); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(cx, barY + 2); ctx.lineTo(cx + 13, barY + 10); ctx.lineTo(cx, barY + 18); ctx.closePath(); ctx.fill(); ctx.stroke();
-      } else if (entity.workMode === 'incident-or-todo') {
-        traceChamfer(ctx, span.x1, barY, barW, barH); ctx.fill(); ctx.stroke();
-      } else {
-        tracePill(ctx, span.x1, barY, barW, barH, 7); ctx.fill(); ctx.stroke();
-      }
+      } else { (entity.workMode === 'incident-or-todo' ? traceChamfer(ctx, span.x1, barY, barW, barH) : tracePill(ctx, span.x1, barY, barW, barH, 7)); ctx.fill(); ctx.stroke(); }
       if (!entity.staleSource && !span.isPoint && bStyle.topHighlight && entity.workMode !== 'incident-or-todo') {
         ctx.strokeStyle = bStyle.topHighlight; ctx.lineWidth = 1; ctx.setLineDash([]);
         ctx.beginPath(); ctx.moveTo(span.x1 + 7, snap(barY + 1)); ctx.lineTo(span.x1 + barW - 7, snap(barY + 1)); ctx.stroke();
@@ -401,10 +393,8 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
         ctx.save(); tracePill(ctx, span.x1, barY, barW, barH, 7); ctx.clip();
         ctx.fillStyle = pal.a4; ctx.fillRect(span.x1, barY, 4, barH); ctx.restore();
       }
-
       const entityPains = activeLayers.has('pain')
-        ? entity.painIds.map((pid) => activePains.get(pid)).filter((p): p is ProjectedPainAlert => Boolean(p))
-        : [];
+        ? entity.painIds.map((pid) => activePains.get(pid)).filter((p): p is ProjectedPainAlert => Boolean(p)) : [];
       const hasDanger = entityPains.some((p) => p.severity === 'danger');
       if (hasDanger || entityPains.length > 0 || entity.epistemicState === 'drifted') {
         const painColor = hasDanger ? pal.danger : pal.warning;
@@ -413,17 +403,21 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
         ctx.fillStyle = painColor; ctx.beginPath(); ctx.arc(span.x1 + barW - 2, barY + 2, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
       }
 
-      const titleText = `${barState === 'past' ? '✓ ' : ''}${entity.title}`, durationText = span.days !== null ? `${span.days}天` : '';
       const barFont = barState === 'active' ? activeFont : labelFont;
       ctx.textBaseline = 'middle';
       if (entity.workMode === 'release-train' || barW < 58) {
-        const outX = span.x2 + 8, clipped = truncateCjk(ctx, labelFont, durationText ? `${titleText}  ${durationText}` : titleText, Math.max(0, cssW - outX - 10));
-        if (clipped) { ctx.font = labelFont; ctx.fillStyle = entity.staleSource ? pal.muted : pal.body; ctx.fillText(clipped, outX, barY + barH / 2); }
+        const durText = span.days !== null ? ` ${span.days}天` : '', outX = span.x2 + 8;
+        const clipped = truncateCjk(ctx, labelFont, `${barState === 'past' ? '✓ ' : ''}${entity.title}${durText}`, Math.max(0, cssW - outX - 10));
+        if (clipped) { ctx.textAlign = 'left'; ctx.font = labelFont; ctx.fillStyle = entity.staleSource ? pal.muted : pal.body; ctx.fillText(clipped, outX, barY + barH / 2); }
       } else {
-        const leftPad = entity.advancedByCodeOrCi || entity.workMode === 'incident-or-todo' ? 12 : 10;
-        const clipped = truncateCjk(ctx, barFont, titleText, Math.max(0, barW - leftPad - 10));
-        if (clipped) { ctx.font = barFont; ctx.fillStyle = entity.staleSource ? pal.muted : bStyle.ink; ctx.fillText(clipped, span.x1 + leftPad, barY + barH / 2); }
-        if (durationText && span.x2 + 34 < cssW) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(durationText, span.x2 + 7, barY + barH / 2); }
+        const pad = entity.advancedByCodeOrCi || entity.workMode === 'incident-or-todo' ? 12 : 10;
+        const visL = Math.max(0, span.x1), visR = Math.min(cssW, span.x1 + barW), visW = visR - visL;
+        const boxL = visW >= 68 ? visL : span.x1, boxW = visW >= 68 ? visW : barW;
+        const text = fitBarLabel(ctx, barFont, entity, barState, span.days, Math.max(0, boxW - pad * 2));
+        if (text) {
+          ctx.textAlign = 'center'; ctx.font = barFont; ctx.fillStyle = entity.staleSource ? pal.muted : bStyle.ink;
+          ctx.fillText(text, boxL + boxW / 2 + (entity.advancedByCodeOrCi ? 2 : 0), barY + barH / 2);
+        }
       }
     }
     ctx.restore();
@@ -434,6 +428,8 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
     }
 
     ctx.fillStyle = pal.headerBg; ctx.fillRect(0, 0, cssW, TIMELINE_HEADER_HEIGHT);
+    const cornerW = cssW >= 260 ? HEADER_CORNER_W : 0;
+    ctx.save(); ctx.beginPath(); ctx.rect(cornerW, 0, Math.max(0, cssW - cornerW), TIMELINE_HEADER_HEIGHT - 1); ctx.clip();
     ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     for (let dayMs = minDayMs; dayMs <= maxDayMs; dayMs += MS_PER_DAY) {
       const dt = new Date(dayMs), civil = formatCivilUtc(dayMs), facet = calMap.get(civil), dow = dt.getUTCDay();
@@ -443,10 +439,10 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
 
       if (lod === 'day') {
         if (civil === todayCivil) {
-          const pillW = Math.min(48, Math.max(38, w - 4));
-          ctx.fillStyle = pal.todayPillBg; tracePill(ctx, cx - pillW / 2, 7, pillW, 22, 6); ctx.fill();
-          ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${monthNum}/${dayNum}`, cx, 18);
-          ctx.font = subBoldFont; ctx.fillStyle = pal.accent; ctx.fillText('今天', cx, 42);
+          const pillW = Math.min(48, Math.max(40, w - 4));
+          ctx.fillStyle = pal.todayPillBg; tracePill(ctx, cx - pillW / 2, 8, pillW, 22, 6); ctx.fill();
+          ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${monthNum}/${dayNum}`, cx, 19);
+          ctx.font = subBoldFont; ctx.fillStyle = pal.accent; ctx.fillText('今天', cx, 41);
         } else {
           const isHoliday = facet?.workStatus === 'statutory-holiday', isMakeup = facet?.workStatus === 'makeup-workday';
           const isWknd = facet ? facet.workStatus === 'weekend' : (dow === 0 || dow === 6);
@@ -459,27 +455,36 @@ export function createTimelineCanvasRenderer(canvas: HTMLCanvasElement): Timelin
         }
       } else {
         ctx.textAlign = 'left';
-        const nearTodayTop = todayX >= 0 && todayX <= cssW && Math.abs(x - todayX) < 58;
-        const nearTodaySub = todayX >= 0 && todayX <= cssW && Math.abs(x - todayX) < 44;
-        if (dayNum === 1 && !nearTodayTop) { ctx.font = subBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${dt.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 16); }
-        if (lod === 'week' && dow === 1 && !nearTodaySub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`${monthNum}/${dayNum}`, x + 4, 41); }
-        else if (lod === 'quarter' && dayNum === 1 && (monthNum - 1) % 3 === 0 && !nearTodaySub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`Q${Math.floor((monthNum - 1) / 3) + 1}`, x + 4, 41); }
-        if (camera.pxPerDay >= 15 && !nearTodaySub && (facet?.workStatus === 'makeup-workday' || facet?.workStatus === 'statutory-holiday')) {
+        const nearTop = todayX >= cornerW && todayX <= cssW && Math.abs(x - todayX) < 58;
+        const nearSub = todayX >= cornerW && todayX <= cssW && Math.abs(x - todayX) < 44;
+        if (dayNum === 1 && !nearTop) { ctx.font = subBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${dt.getUTCFullYear()}-${String(monthNum).padStart(2, '0')}`, x + 4, 16); }
+        if (lod === 'week' && dow === 1 && !nearSub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`${monthNum}/${dayNum}`, x + 4, 41); }
+        else if (lod === 'quarter' && dayNum === 1 && (monthNum - 1) % 3 === 0 && !nearSub) { ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`Q${Math.floor((monthNum - 1) / 3) + 1}`, x + 4, 41); }
+        if (camera.pxPerDay >= 15 && !nearSub && (facet?.workStatus === 'makeup-workday' || facet?.workStatus === 'statutory-holiday')) {
           ctx.font = subBoldFont; ctx.fillStyle = facet.workStatus === 'makeup-workday' ? pal.makeupFg : pal.holidayFg;
           ctx.fillText(facet.workStatus === 'makeup-workday' ? '班' : '休', x + 3, 41);
         }
         ctx.textAlign = 'center';
       }
     }
-    if (lod !== 'day' && todayX >= 0 && todayX <= cssW) {
-      ctx.fillStyle = pal.todayPillBg; tracePill(ctx, todayX - 22, 7, 44, 21, 6); ctx.fill();
-      ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, todayX, 17.5);
+    if (lod !== 'day' && todayX >= cornerW && todayX <= cssW) {
+      ctx.fillStyle = pal.todayPillBg; tracePill(ctx, todayX - 22, 8, 44, 21, 6); ctx.fill();
+      ctx.font = subBoldFont; ctx.fillStyle = '#ffffff'; ctx.fillText(`${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, todayX, 18.5);
       ctx.font = subBoldFont; ctx.fillStyle = pal.accent; ctx.fillText('今天', todayX, 41);
     }
-    ctx.textAlign = 'left';
-    ctx.strokeStyle = pal.headerBorder; ctx.lineWidth = 1;
+    ctx.restore();
+
+    if (cornerW > 0) {
+      const centerDt = new Date(Number.isFinite(camera.centerDateMs) ? camera.centerDateMs : snapshot.evalTimeMs);
+      ctx.fillStyle = pal.headerBg; ctx.fillRect(0, 0, cornerW, TIMELINE_HEADER_HEIGHT - 1);
+      ctx.strokeStyle = pal.gridLine; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(snap(cornerW), 8); ctx.lineTo(snap(cornerW), TIMELINE_HEADER_HEIGHT - 9); ctx.stroke();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.font = dayBoldFont; ctx.fillStyle = pal.text; ctx.fillText(`${centerDt.getUTCFullYear()}年 ${centerDt.getUTCMonth() + 1}月`, 18, 19);
+      ctx.font = subFont; ctx.fillStyle = pal.muted; ctx.fillText(`今天 ${todayDate.getUTCMonth() + 1}/${todayDate.getUTCDate()}`, 18, 41);
+    }
+    ctx.textAlign = 'left'; ctx.strokeStyle = pal.headerBorder; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.lineTo(cssW, snap(TIMELINE_HEADER_HEIGHT - 1)); ctx.stroke();
   };
-
   return Object.freeze({ render, destroy: () => { measureCache.clear(); } });
 }

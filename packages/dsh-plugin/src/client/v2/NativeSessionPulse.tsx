@@ -5,6 +5,7 @@ import type {
   ProjectedWorkspaceSnapshot,
   SessionBindingV2
 } from '@worknerve/contracts/kernel';
+import { formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
 
 /**
  * Layer 4 Track C: Lightweight Native DSH Session Integration (ADR-0008 v2).
@@ -166,7 +167,7 @@ export function createNativeSessionPanelSection(
     if (!binding) return null;
 
     const planText = entity
-      ? entity.currentPlanDate ?? (entity.scheduleState === 'tbd' ? '未排期 (TBD)' : '持续跟踪')
+      ? entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)
       : '—';
 
     return (
@@ -185,8 +186,8 @@ export function createNativeSessionPanelSection(
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
-          <span>展示进度：{entity?.displayStatus ?? '未知'}</span>
-          <span style={{ opacity: 0.78 }}>门户状态：{entity?.portalStatus ?? '未知'}</span>
+          <span>展示进度：{entity ? formatStatusLabel(entity.displayStatus) : '未知'}</span>
+          <span style={{ opacity: 0.78 }}>门户状态：{entity ? formatStatusLabel(entity.portalStatus) : '未知'}</span>
           <span>计划日期：{planText}</span>
         </div>
 

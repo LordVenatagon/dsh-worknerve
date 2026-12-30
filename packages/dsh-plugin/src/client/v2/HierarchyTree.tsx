@@ -1,37 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectedEntity } from '@worknerve/contracts/kernel';
-import { CopyChip, WorkModeGlyph } from './primitives.tsx';
+import { CopyChip, WorkModeGlyph, formatStatusLabel } from './primitives.tsx';
 
 /**
- * Layer 4 Track B — Virtualized DOM Hierarchy Tree (`role="treegrid"`).
- * Synchronized 1:1 with right Canvas rows via `topY`/`prefixY`/`scrollY` (O(visible rows) DOM nodes).
+ * Layer 4 Track B — Full-Width Overlay Virtualized Hierarchy Tree (`role="treegrid"`).
+ * Renders whisper-quiet group pills and 36px entity title strips over the full-width Canvas
+ * while keeping the bottom 56px of each 92px entity row 100% transparent for bar interaction.
  */
 
 export type HierarchyTreeRowKind = 'group' | 'entity';
-
 export type HierarchyTreeRow = Readonly<{
   rowIndex?: number; id: string; kind: HierarchyTreeRowKind; label: string; height: number; topY: number;
   groupId?: string; entity?: ProjectedEntity; collapsed?: boolean; count?: number;
   isUnscheduledGroup?: boolean; painCount?: number;
 }>;
-
 export type HierarchyTreeProps = Readonly<{
-  rows: readonly HierarchyTreeRow[];
-  prefixY: Float64Array;
-  totalHeight: number;
-  scrollY: number;
-  viewportHeight: number;
-  bottomSafePadding: number;
-  selectedEntityId: string | null;
-  hoveredEntityId: string | null;
-  onToggleGroup: (groupId: string) => void;
-  onSelectEntity: (entityId: string) => void;
-  onHoverEntity: (entityId: string | null) => void;
-  onEnterVerticalLeaf: (entityId: string) => void;
-  onScrollYChange: (scrollY: number) => void;
-  totalEntities?: number;
-  activePainCountByEntity?: Readonly<Record<string, number>>;
-  className?: string;
+  rows: readonly HierarchyTreeRow[]; prefixY: Float64Array; totalHeight: number; scrollY: number;
+  viewportHeight: number; bottomSafePadding: number; topOffset?: number;
+  selectedEntityId: string | null; hoveredEntityId: string | null;
+  onToggleGroup: (groupId: string) => void; onSelectEntity: (entityId: string) => void;
+  onHoverEntity: (entityId: string | null) => void; onEnterVerticalLeaf: (entityId: string) => void;
+  onScrollYChange: (scrollY: number) => void; totalEntities?: number;
+  activePainCountByEntity?: Readonly<Record<string, number>>; className?: string;
 }>;
 
 const OVERSCAN_PX = 200;
@@ -41,10 +31,7 @@ function findFirstRow(rows: readonly HierarchyTreeRow[], prefixY: Float64Array, 
   if (n === 0) return 0;
   if (prefixY.length >= n) {
     let lo = 0, hi = n - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (prefixY[mid] + rows[mid].height < targetY) lo = mid + 1; else hi = mid;
-    }
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (prefixY[mid] + rows[mid].height < targetY) lo = mid + 1; else hi = mid; }
     return lo;
   }
   const idx = rows.findIndex((r) => r.topY + r.height >= targetY);
@@ -56,10 +43,7 @@ function findLastRow(rows: readonly HierarchyTreeRow[], prefixY: Float64Array, t
   if (n === 0 || start >= n) return -1;
   if (prefixY.length >= n) {
     let lo = start, hi = n - 1, ans = start;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      if (prefixY[mid] <= targetY) { ans = mid; lo = mid + 1; } else hi = mid - 1;
-    }
+    while (lo <= hi) { const mid = (lo + hi) >>> 1; if (prefixY[mid] <= targetY) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
     return ans;
   }
   let ans = start;
@@ -67,13 +51,20 @@ function findLastRow(rows: readonly HierarchyTreeRow[], prefixY: Float64Array, t
   return ans;
 }
 
+function formatGroupPillLabel(row: HierarchyTreeRow): string {
+  const count = typeof row.count === 'number' ? row.count : null;
+  if (row.isUnscheduledGroup) return count !== null ? `未排期 · ${count}` : '未排期';
+  return count !== null ? `${row.label} · ${count}` : row.label;
+}
+
 export function HierarchyTree({
-  rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding,
+  rows, prefixY, totalHeight, scrollY, viewportHeight, bottomSafePadding, topOffset = 56,
   selectedEntityId, hoveredEntityId, onToggleGroup, onSelectEntity,
   onHoverEntity, onEnterVerticalLeaf, onScrollYChange, totalEntities, activePainCountByEntity, className
 }: HierarchyTreeProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const syncingRef = useRef(false);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
 
   useEffect(() => {
@@ -94,19 +85,14 @@ export function HierarchyTree({
   const visibleRange = useMemo(() => {
     if (rows.length === 0) return { start: 0, end: -1 };
     const start = findFirstRow(rows, prefixY, Math.max(0, scrollY - OVERSCAN_PX));
-    const end = findLastRow(rows, prefixY, scrollY + effectiveViewport + OVERSCAN_PX, start);
-    return { start, end };
+    return { start, end: findLastRow(rows, prefixY, scrollY + effectiveViewport + OVERSCAN_PX, start) };
   }, [rows, prefixY, scrollY, effectiveViewport]);
-
-  const visibleRows = useMemo(
-    () => (visibleRange.end >= visibleRange.start ? rows.slice(visibleRange.start, visibleRange.end + 1) : []),
-    [rows, visibleRange]
-  );
+  const visibleRows = useMemo(() => (visibleRange.end >= visibleRange.start ? rows.slice(visibleRange.start, visibleRange.end + 1) : []), [rows, visibleRange]);
 
   const ensureRowVisible = useCallback((index: number) => {
     const row = rows[index];
     if (!row) return;
-    const safeVisible = Math.max(60, effectiveViewport - Math.max(92, bottomSafePadding));
+    const safeVisible = Math.max(60, effectiveViewport - Math.max(84, bottomSafePadding));
     if (row.topY < scrollY) onScrollYChange(Math.max(0, row.topY));
     else if (row.topY + row.height > scrollY + safeVisible) onScrollYChange(Math.max(0, row.topY + row.height - safeVisible));
   }, [rows, scrollY, effectiveViewport, bottomSafePadding, onScrollYChange]);
@@ -118,8 +104,7 @@ export function HierarchyTree({
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const next = e.key === 'ArrowDown' ? Math.min(rows.length - 1, current + 1) : Math.max(0, current - 1);
-      setFocusedIndex(next);
-      ensureRowVisible(next);
+      setFocusedIndex(next); ensureRowVisible(next);
       const nextRow = rows[next];
       if (nextRow?.kind === 'entity' && nextRow.entity) onSelectEntity(nextRow.entity.id);
     } else if (e.key === 'ArrowLeft' && row) {
@@ -136,126 +121,112 @@ export function HierarchyTree({
     } else if (e.key === 'Enter' && row) {
       e.preventDefault();
       if (row.kind === 'group') onToggleGroup(row.groupId ?? row.id);
-      else if (row.entity) onSelectEntity(row.entity.id);
+      else if (row.entity) onEnterVerticalLeaf(row.entity.id);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && row?.kind === 'entity' && row.entity) {
       const sel = (scrollRef.current?.ownerDocument ?? document).getSelection?.()?.toString().trim();
       if (!sel && navigator.clipboard?.writeText) void navigator.clipboard.writeText(`${row.entity.id} ${row.entity.title}`).catch(() => {});
     }
   }, [rows, focusedIndex, ensureRowVisible, onSelectEntity, onToggleGroup, onEnterVerticalLeaf]);
 
-  const safeBottom = Math.max(92, bottomSafePadding);
+  const safeBottom = Math.max(84, bottomSafePadding);
 
   return (
     <div
-      ref={scrollRef}
-      role="treegrid"
-      aria-label="工作层级树"
-      data-testid="wn-hierarchy-tree"
-      tabIndex={0}
-      onScroll={(e) => { if (!syncingRef.current) onScrollYChange(e.currentTarget.scrollTop); }}
-      onKeyDown={handleKeyDown}
-      className={className}
-      style={{
-        position: 'relative', overflowY: 'auto', overflowX: 'hidden', height: '100%', outline: 'none',
-        userSelect: 'text', background: 'var(--wn-bg-page, #ffffff)', color: 'var(--wn-text-primary, #111827)'
-      }}
+      ref={scrollRef} role="treegrid" aria-label="工作层级树" data-testid="wn-hierarchy-tree" tabIndex={0} className={className}
+      onScroll={(e) => { if (!syncingRef.current) onScrollYChange(e.currentTarget.scrollTop); }} onKeyDown={handleKeyDown}
+      style={{ position: 'absolute', inset: 0, top: topOffset, overflowY: 'auto', overflowX: 'hidden', outline: 'none', pointerEvents: 'none', background: 'transparent', color: 'var(--wn-text-primary, #111827)' }}
     >
-      <div style={{ position: 'relative', width: '100%', height: Math.max(totalHeight, 0) + safeBottom }}>
+      <div style={{ position: 'relative', width: '100%', height: Math.max(totalHeight, 0) + safeBottom, pointerEvents: 'none' }}>
         {visibleRows.map((row, offset) => {
           const absIndex = visibleRange.start + offset;
-          const isFocused = absIndex === focusedIndex;
 
           if (row.kind === 'group') {
             const gid = row.groupId ?? row.id;
-            const groupLabel = row.isUnscheduledGroup
-              ? (row.label.includes('(') ? row.label : `未排期 (${row.count ?? 0})`)
-              : row.label;
             return (
               <div
                 key={row.id} role="row" aria-level={1} aria-expanded={!row.collapsed}
                 data-row-kind="group" data-group-id={gid} data-unscheduled={row.isUnscheduledGroup ? 'true' : 'false'}
-                onClick={() => { setFocusedIndex(absIndex); onToggleGroup(gid); }}
-                style={{
-                  position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box',
-                  display: 'flex', alignItems: 'center', gap: 7, padding: '0 14px', cursor: 'pointer',
-                  fontSize: 12, fontWeight: 600, background: 'var(--wn-bg-rail, #f4f6f9)', color: 'var(--wn-text-secondary, #526072)',
-                  borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)',
-                  boxShadow: isFocused ? 'inset 2.5px 0 0 var(--wn-accent, #0b7a6b)' : undefined
-                }}
+                style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', display: 'flex', alignItems: 'center', padding: '0 14px', pointerEvents: 'none' }}
               >
-                <span aria-hidden="true" style={{ width: 12, textAlign: 'center', color: 'var(--wn-text-muted, #94a3b8)', fontSize: 10 }}>
-                  {row.collapsed ? '▸' : '▾'}
-                </span>
-                <span role="gridcell" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{groupLabel}</span>
-                {typeof row.count === 'number' && !row.isUnscheduledGroup ? (
-                  <span style={{ fontSize: 11, fontWeight: 500, padding: '0 7px', lineHeight: '18px', borderRadius: 999, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)', color: 'var(--wn-text-muted, #94a3b8)' }}>
-                    {row.count}
-                  </span>
-                ) : null}
+                <button
+                  type="button" role="gridcell" onClick={() => { setFocusedIndex(absIndex); onToggleGroup(gid); }}
+                  style={{
+                    pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, height: 22, padding: '0 10px',
+                    borderRadius: 999, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap',
+                    border: '1px solid var(--wn-border-hairline, #eaf0f5)', background: 'var(--wn-capsule-bg, rgba(255, 255, 255, 0.78))',
+                    backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', color: 'var(--wn-text-secondary, #526072)'
+                  }}
+                >
+                  <span aria-hidden="true" style={{ fontSize: 9.5, color: 'var(--wn-text-muted, #94a3b8)' }}>{row.collapsed ? '▸' : '▾'}</span>
+                  <span>{formatGroupPillLabel(row)}</span>
+                </button>
               </div>
             );
           }
 
           const entity = row.entity;
           if (!entity) return null;
-          const isSelected = selectedEntityId === entity.id;
-          const isHovered = hoveredEntityId === entity.id;
+          const isSelected = selectedEntityId === entity.id, isHovered = hoveredEntityId === entity.id;
           const painCount = row.painCount ?? activePainCountByEntity?.[entity.id] ?? entity.painIds.length;
-          const statusLabel = entity.displayStatus || entity.portalStatus;
+          const statusLabel = formatStatusLabel(entity.displayStatus || entity.portalStatus);
+          const portalLabel = formatStatusLabel(entity.portalStatus);
 
           return (
             <div
-              key={row.id} role="row" aria-level={2} aria-selected={isSelected}
-              data-row-kind="entity" data-entity-id={entity.id}
-              onMouseEnter={() => onHoverEntity(entity.id)} onMouseLeave={() => onHoverEntity(null)}
-              onClick={() => { setFocusedIndex(absIndex); onSelectEntity(entity.id); }}
-              onDoubleClick={() => onEnterVerticalLeaf(entity.id)}
-              style={{
-                position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box',
-                display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 5,
-                padding: '8px 12px 8px 16px', cursor: 'pointer',
-                borderBottom: '1px solid var(--wn-border-hairline, #eaf0f5)',
-                background: isSelected ? 'var(--wn-accent-soft, #e7f5f2)' : isHovered ? 'var(--wn-bg-hover, #f3f6fa)' : 'transparent',
-                boxShadow: isFocused || isSelected ? 'inset 2.5px 0 0 var(--wn-accent, #0b7a6b)' : undefined,
-                opacity: entity.staleSource ? 0.78 : 1
-              }}
+              key={row.id} role="row" aria-level={2} aria-selected={isSelected} data-row-kind="entity" data-entity-id={entity.id}
+              style={{ position: 'absolute', top: row.topY, left: 0, right: 0, height: row.height, boxSizing: 'border-box', pointerEvents: 'none', background: 'transparent' }}
             >
-              <div role="gridcell" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <span title={entity.title} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, fontWeight: 600, lineHeight: '20px', color: 'var(--wn-text-primary, #111827)', userSelect: 'text' }}>
+              <div
+                role="gridcell"
+                style={{ height: 36, boxSizing: 'border-box', padding: '8px 18px 0', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, pointerEvents: 'none', opacity: entity.staleSource ? 0.78 : 1 }}
+              >
+                <button
+                  type="button" data-testid="wn-row-title" title={entity.title}
+                  onMouseEnter={() => onHoverEntity(entity.id)} onMouseLeave={() => onHoverEntity(null)}
+                  onPointerDown={(e) => { pointerDownRef.current = { x: e.clientX, y: e.clientY }; }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const down = pointerDownRef.current;
+                    pointerDownRef.current = null;
+                    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+                    const sel = (e.currentTarget.ownerDocument?.defaultView ?? window).getSelection?.()?.toString().trim();
+                    if (sel) return;
+                    setFocusedIndex(absIndex);
+                    onEnterVerticalLeaf(entity.id);
+                  }}
+                  style={{
+                    pointerEvents: 'auto', minWidth: 0, maxWidth: 'min(48vw, 440px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    border: 'none', background: 'transparent', padding: '1px 2px', margin: 0, fontSize: 15, fontWeight: 600, lineHeight: '22px',
+                    textAlign: 'left', color: isSelected || isHovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-primary, #111827)', cursor: 'pointer', userSelect: 'text'
+                  }}
+                >
                   {entity.title}
+                </button>
+                <span style={{ pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                  <CopyChip value={entity.id} label={entity.id} title={`复制编号 ${entity.id}`} />
                 </span>
-                <CopyChip value={entity.id} label={entity.id} title={`复制编号 ${entity.id}`} />
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, lineHeight: '18px' }}>
                 <WorkModeGlyph mode={entity.workMode} size={13} />
                 {statusLabel ? (
-                  <span title={`状态：${statusLabel}（门户：${entity.portalStatus}）`} style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 96 }}>
+                  <span title={`状态：${statusLabel}（门户：${portalLabel}）`} style={{ fontSize: 12, fontWeight: 500, color: 'var(--wn-accent, #0b7a6b)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 112 }}>
                     {statusLabel}
                   </span>
                 ) : null}
                 {entity.advancedByCodeOrCi ? (
-                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ fontSize: 10.5, fontWeight: 600, padding: '0 6px', lineHeight: '17px', borderRadius: 5, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
+                  <span data-testid={`wn-a4-badge-${entity.id}`} title={entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'} style={{ fontSize: 11, fontWeight: 600, padding: '1px 7px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-accent, #0b7a6b)', background: 'var(--wn-accent-soft, #e7f5f2)', border: '1px solid var(--wn-accent-line, #a7d9cf)' }}>
                     代码已推进
                   </span>
                 ) : null}
                 {painCount > 0 ? (
-                  <span title={`${painCount} 项活动风险/痛觉`} style={{ fontSize: 11, fontWeight: 600, padding: '0 5px', lineHeight: '17px', borderRadius: 5, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
+                  <span title={`${painCount} 项活动风险/痛觉`} style={{ fontSize: 11.5, fontWeight: 600, padding: '1px 6px', lineHeight: '17px', borderRadius: 999, whiteSpace: 'nowrap', color: 'var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)' }}>
                     ⚠ {painCount} 项异常
                   </span>
                 ) : null}
-                <span style={{ flex: 1, minWidth: 4 }} />
-                <button
-                  type="button" className="wn-row-action" data-testid={`wn-enter-vertical-${entity.id}`}
-                  title="进入全屏纵向时间线" onClick={(e) => { e.stopPropagation(); onEnterVerticalLeaf(entity.id); }}
-                >
-                  纵向动态 ↳
-                </button>
               </div>
             </div>
           );
         })}
         {rows.length === 0 ? (
-          <div style={{ padding: 18, fontSize: 12.5, color: 'var(--wn-text-muted, #94a3b8)' }}>
+          <div style={{ padding: '20px 18px', fontSize: 13, color: 'var(--wn-text-muted, #94a3b8)' }}>
             {totalEntities === 0 ? '尚未加载业务条目' : '当前筛选条件下暂无条目'}
           </div>
         ) : null}

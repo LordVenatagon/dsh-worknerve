@@ -15,7 +15,7 @@ const DEFAULT_BASE_PATH = '/__worknerve/v2';
 const MAX_STACK_DEPTH = 30;
 
 export const DEFAULT_CLIENT_VIEW_SPEC_V2: ViewSpecV2 = Object.freeze({
-  version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'space'
+  version: 1, activeLayers: DEFAULT_ACTIVE_LAYERS, groupBy: 'space', zoomPreset: 'day'
 });
 
 export type SpatialBackEntry = Readonly<{
@@ -73,7 +73,8 @@ function normalizeViewSpec(spec: Partial<ViewSpecV2> | undefined, fallback: View
   return Object.freeze({
     ...fallback, ...spec, version: 1 as const,
     activeLayers: Array.isArray(spec.activeLayers) ? spec.activeLayers : fallback.activeLayers,
-    groupBy: typeof spec.groupBy === 'string' ? spec.groupBy : fallback.groupBy
+    groupBy: typeof spec.groupBy === 'string' ? spec.groupBy : fallback.groupBy,
+    zoomPreset: spec.zoomPreset ?? fallback.zoomPreset
   });
 }
 
@@ -81,7 +82,8 @@ function isDefaultViewSpec(spec: ViewSpecV2): boolean {
   if (spec.groupBy !== DEFAULT_CLIENT_VIEW_SPEC_V2.groupBy) return false;
   if (spec.activeLayers.length !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers.length
     || spec.activeLayers.some((l, i) => l !== DEFAULT_CLIENT_VIEW_SPEC_V2.activeLayers[i])) return false;
-  if (spec.focusEntityId || spec.zoomPreset || spec.scrollToDate || spec.searchQuery || spec.verticalLeafEntityId) return false;
+  if (spec.zoomPreset && spec.zoomPreset !== DEFAULT_CLIENT_VIEW_SPEC_V2.zoomPreset) return false;
+  if (spec.focusEntityId || spec.scrollToDate || spec.searchQuery || spec.verticalLeafEntityId) return false;
   if (spec.filterWorkModes?.length || spec.filterEpistemic?.length || spec.highlightEntityIds?.length) return false;
   return true;
 }

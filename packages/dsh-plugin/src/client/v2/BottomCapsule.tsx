@@ -2,33 +2,27 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ViewSpecV2 } from '@worknerve/contracts/kernel';
 
 /**
- * Layer 4 Track C: Apple Liquid-Glass Spotlight Bottom Capsule (Maintainer Decisions A1 + A5).
- * Single resting frosted pill (`max-width: 520px`, `44px`, `999px` radius), progressive-disclosure
- * suggestion pills on hover/focus, and quiet floating 1–3 line takeaway card with explicit promote.
+ * Layer 4 Track B — Single Morphing Apple Dynamic Island / Spotlight Liquid Glass Capsule.
+ * Unified entry for live search, NL layout commands, quiet inline actions, and DSH Q&A.
  */
 
 export type BottomCapsuleProps = Readonly<{
-  dshCtx?: any;
-  viewSpec: ViewSpecV2;
-  canUndoView: boolean;
-  selectedEntityId: string | null;
-  lastTakeaway: string | null;
-  onApplyViewSpec: (patch: Partial<ViewSpecV2>) => void;
-  onUndoView: () => void;
-  onJumpToday: () => void;
+  dshCtx?: any; viewSpec: ViewSpecV2; canUndoView: boolean; selectedEntityId: string | null; lastTakeaway: string | null;
+  onApplyViewSpec: (patch: Partial<ViewSpecV2>) => void; onUndoView: () => void; onJumpToday: () => void;
   onQueryFacts: (query: string) => Promise<string>;
   onPromoteSession: (sessionId: string, entityId?: string | null) => Promise<void>;
   onLatchSession?: (sessionId: string, entityId: string) => Promise<boolean> | void;
-  onSetTakeaway: (text: string | null) => void;
+  onSetTakeaway: (text: string | null) => void; onLiveSearch?: (q: string) => void;
+  onFocusStateChange?: (focused: boolean) => void;
+  inputRef?: React.RefObject<HTMLInputElement | null>; clearSignal?: number;
 }>;
 
 type EphemeralSessionHandle = Readonly<{
-  sessionId: string;
-  prompt?: (text: string, mode?: 'queue' | 'send') => Promise<unknown> | unknown;
-  release?: () => void;
+  sessionId: string; prompt?: (text: string, mode?: 'queue' | 'send') => Promise<unknown> | unknown; release?: () => void;
 }>;
-
 type LocalLayoutIntent = Readonly<{ patch?: Partial<ViewSpecV2>; jumpToday?: boolean; takeaway: string }>;
+
+const COMMAND_PREFIX_RE = /^(?:按|只看|回到|清除|重置|查看|发版)/;
 
 function clampTakeawayLines(raw: string, maxLines = 3): string {
   return raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, maxLines).join('\n');
@@ -69,7 +63,7 @@ function extractPromptReply(res: unknown): string | null {
   return null;
 }
 
-async function openEphemeralDshSession(dshCtx: any, _selectedEntityId: string | null): Promise<EphemeralSessionHandle> {
+async function openEphemeralDshSession(dshCtx: any): Promise<EphemeralSessionHandle> {
   const api = dshCtx?.sessions;
   if (api && typeof api.create === 'function') {
     try {
@@ -98,52 +92,57 @@ async function openEphemeralDshSession(dshCtx: any, _selectedEntityId: string | 
   return { sessionId: `wn-capsule-${Date.now().toString(36)}` };
 }
 
-function suggestionChipStyle(active: boolean, hovered: boolean): React.CSSProperties {
-  return {
-    display: 'inline-flex', alignItems: 'center', height: 24, padding: '0 10px', borderRadius: 999,
-    fontSize: 11.5, fontWeight: active ? 600 : 500, cursor: 'pointer', whiteSpace: 'nowrap',
-    background: active ? 'var(--wn-accent-soft, #e7f5f2)' : 'var(--wn-capsule-bg, rgba(255, 255, 255, 0.74))',
-    border: active || hovered ? '1px solid var(--wn-accent-line, #a7d9cf)' : '1px solid var(--wn-capsule-border, rgba(15, 23, 42, 0.08))',
-    color: active || hovered ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-text-secondary, #526072)',
-    backdropFilter: 'var(--wn-capsule-blur, blur(24px) saturate(180%))',
-    WebkitBackdropFilter: 'var(--wn-capsule-blur, blur(24px) saturate(180%))',
-    boxShadow: 'var(--wn-capsule-highlight, inset 0 1px 0 rgba(255,255,255,0.78)), 0 2px 8px rgba(15, 23, 42, 0.05)'
-  };
-}
-
 export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
   const {
     dshCtx, viewSpec, canUndoView, selectedEntityId, lastTakeaway,
-    onApplyViewSpec, onUndoView, onJumpToday, onQueryFacts, onPromoteSession, onLatchSession, onSetTakeaway
+    onApplyViewSpec, onUndoView, onJumpToday, onQueryFacts, onPromoteSession,
+    onLatchSession, onSetTakeaway, onLiveSearch, onFocusStateChange, inputRef, clearSignal
   } = props;
 
   const [inputValue, setInputValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [promoting, setPromoting] = useState(false);
-  const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [hoveredChip, setHoveredChip] = useState<string | null>(null);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const handleRef = useRef<EphemeralSessionHandle | null>(null);
+  const localInputRef = useRef<HTMLInputElement | null>(null);
+  const prevClearSignal = useRef(clearSignal);
 
-  useEffect(() => () => {
-    try { handleRef.current?.release?.(); } catch { /* ignore */ }
-    handleRef.current = null;
-  }, []);
+  useEffect(() => () => { try { handleRef.current?.release?.(); } catch { /* ignore */ } handleRef.current = null; }, []);
+  useEffect(() => { onFocusStateChange?.(focused); }, [focused, onFocusStateChange]);
+  useEffect(() => {
+    if (clearSignal !== undefined && clearSignal !== prevClearSignal.current) { prevClearSignal.current = clearSignal; setInputValue(''); }
+  }, [clearSignal]);
+
+  const setMergedInputRef = useCallback((node: HTMLInputElement | null) => {
+    localInputRef.current = node;
+    if (inputRef && 'current' in inputRef) (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = node;
+  }, [inputRef]);
 
   const ensureEphemeralSession = useCallback(async (): Promise<EphemeralSessionHandle> => {
     if (handleRef.current) return handleRef.current;
-    const created = await openEphemeralDshSession(dshCtx, selectedEntityId);
+    const created = await openEphemeralDshSession(dshCtx);
     handleRef.current = created;
     setEphemeralSessionId(created.sessionId);
     return created;
-  }, [dshCtx, selectedEntityId]);
+  }, [dshCtx]);
+
+  const handleInputChange = useCallback((next: string) => {
+    setInputValue(next);
+    if (!onLiveSearch) return;
+    const trimmed = next.trim();
+    if (!trimmed || COMMAND_PREFIX_RE.test(trimmed)) onLiveSearch('');
+    else onLiveSearch(trimmed);
+  }, [onLiveSearch]);
+
+  const handleClearInput = useCallback(() => { setInputValue(''); onLiveSearch?.(''); localInputRef.current?.focus(); }, [onLiveSearch]);
 
   const handleSubmit = useCallback(async (event?: React.FormEvent) => {
     event?.preventDefault();
     const query = inputValue.trim();
     if (!query || busy) return;
     setInputValue('');
+    onLiveSearch?.('');
     const intent = parseLocalLayoutIntent(query);
     if (intent) {
       if (intent.jumpToday) onJumpToday();
@@ -164,10 +163,8 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
       else onSetTakeaway(clampTakeawayLines((await onQueryFacts(query)) || `已处理查询：${query}`, 3));
     } catch (err) {
       onSetTakeaway(clampTakeawayLines(`查询失败：${err instanceof Error ? err.message : String(err)}`, 2));
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, ensureEphemeralSession, inputValue, onApplyViewSpec, onJumpToday, onLatchSession, onQueryFacts, onSetTakeaway, selectedEntityId]);
+    } finally { setBusy(false); }
+  }, [busy, ensureEphemeralSession, inputValue, onApplyViewSpec, onJumpToday, onLatchSession, onLiveSearch, onQueryFacts, onSetTakeaway, selectedEntityId]);
 
   const handlePromote = useCallback(async () => {
     if (promoting) return;
@@ -185,19 +182,16 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
       setEphemeralSessionId(null);
     } catch (err) {
       onSetTakeaway(clampTakeawayLines(`转入原生会话失败：${err instanceof Error ? err.message : String(err)}`, 2));
-    } finally {
-      setPromoting(false);
-    }
+    } finally { setPromoting(false); }
   }, [dshCtx, ensureEphemeralSession, onPromoteSession, onSetTakeaway, promoting, selectedEntityId]);
 
-  const isAbnormalOnly =
-    Boolean(viewSpec.filterEpistemic?.length) &&
-    viewSpec.filterEpistemic!.every(state => state === 'drifted' || state === 'blind');
+  const isAbnormalOnly = Boolean(viewSpec.filterEpistemic?.length) && viewSpec.filterEpistemic!.every(state => state === 'drifted' || state === 'blind');
   const takeawayLines = lastTakeaway ? clampTakeawayLines(lastTakeaway, 3) : null;
   const hasText = inputValue.trim().length > 0;
-  const revealed = hovered || focused;
+  const showSuggestions = focused && !busy;
+  const expanded = focused || Boolean(takeawayLines) || hasText;
 
-  const chips = [
+  const actions = [
     { id: 'risk', testId: 'wn-chip-group-risk', label: '按风险分组', active: viewSpec.groupBy === 'risk', onClick: () => { onApplyViewSpec({ groupBy: 'risk', reason: '按风险分组' }); onSetTakeaway('已按风险维度重排工作台时间轴。'); } },
     { id: 'abn', testId: 'wn-chip-only-abnormal', label: '只看异常', active: isAbnormalOnly, onClick: () => { onApplyViewSpec(isAbnormalOnly ? { filterEpistemic: [], reason: '恢复全部状态' } : { filterEpistemic: ['drifted', 'blind'], reason: '只看异常' }); onSetTakeaway(isAbnormalOnly ? '已恢复显示全部状态事项。' : '已筛选仅显示偏离与盲区事项。'); } },
     { id: 'owner', testId: 'wn-chip-group-owner', label: '按人分组', active: viewSpec.groupBy === 'owner', onClick: () => { onApplyViewSpec({ groupBy: 'owner', reason: '按人分组' }); onSetTakeaway('已按负责人维度重排工作台时间轴。'); } },
@@ -206,169 +200,88 @@ export function BottomCapsule(props: BottomCapsuleProps): React.ReactElement {
 
   return (
     <section
-      className="wn-bottom-capsule-wrap"
-      data-testid="wn-bottom-capsule"
-      aria-label="WorkNerve 底部智能胶囊"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className="wn-bottom-capsule-wrap" data-testid="wn-bottom-capsule" aria-label="WorkNerve 底部智能胶囊"
       onFocus={() => setFocused(true)}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
-      style={{
-        position: 'absolute', left: 'var(--wn-capsule-left, 16px)', right: 16, bottom: 16, zIndex: 30,
-        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, pointerEvents: 'none'
-      }}
+      style={{ position: 'absolute', left: 16, right: 16, bottom: 18, zIndex: 30, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}
     >
-      {takeawayLines && (
-        <div
-          className="wn-takeaway-pill wn-capsule-glass"
-          data-testid="wn-capsule-takeaway"
-          role="status"
-          aria-live="polite"
-          style={{
-            pointerEvents: 'auto', width: '100%', maxWidth: 520, boxSizing: 'border-box',
-            display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 14px', borderRadius: 16,
-            fontSize: 12.5, lineHeight: 1.5, color: 'var(--wn-text-primary, #111827)'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
-            <span aria-hidden="true" style={{ width: 7, height: 7, marginTop: 6, borderRadius: '50%', flexShrink: 0, background: 'var(--wn-accent, #0b7a6b)' }} />
-            <div style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', color: 'var(--wn-text-body, #334155)' }}>
-              {takeawayLines}
-            </div>
-            <button
-              type="button"
-              aria-label="关闭摘要"
-              onClick={() => onSetTakeaway(null)}
-              style={{ width: 22, height: 22, flexShrink: 0, borderRadius: 999, border: 'none', background: 'transparent', color: 'var(--wn-text-muted, #94a3b8)', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}
-            >
-              ×
-            </button>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', paddingLeft: 16 }}>
-            <button
-              type="button"
-              data-testid="wn-promote-session"
-              disabled={promoting}
-              onClick={handlePromote}
-              style={{
-                border: 'none', background: 'transparent', padding: '1px 4px', borderRadius: 6,
-                color: 'var(--wn-accent, #0b7a6b)', fontSize: 12, fontWeight: 600,
-                cursor: promoting ? 'wait' : 'pointer', whiteSpace: 'nowrap'
-              }}
-            >
-              {promoting ? '正在转入…' : '转入 DSH 原生会话 ↗'}
-            </button>
-          </div>
-        </div>
-      )}
-
       <div
-        className="wn-capsule-chips"
-        data-open={revealed ? 'true' : 'false'}
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap', maxWidth: 520 }}
+        className="wn-island" data-expanded={expanded ? 'true' : 'false'}
+        style={{ pointerEvents: 'auto', width: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
-        {chips.map(chip => (
-          <button
-            key={chip.id}
-            type="button"
-            data-testid={chip.testId}
-            onMouseEnter={() => setHoveredChip(chip.id)}
-            onMouseLeave={() => setHoveredChip(null)}
-            style={suggestionChipStyle(chip.active, hoveredChip === chip.id)}
-            onClick={chip.onClick}
-          >
-            {chip.label}
-          </button>
-        ))}
-        {canUndoView && (
-          <button
-            type="button"
-            data-testid="wn-chip-undo-view"
-            onMouseEnter={() => setHoveredChip('undo')}
-            onMouseLeave={() => setHoveredChip(null)}
-            style={suggestionChipStyle(false, hoveredChip === 'undo')}
-            onClick={() => { onUndoView(); onSetTakeaway('已撤销上一步画布排布变更。'); }}
-          >
-            撤销布局变更
-          </button>
+        {takeawayLines && (
+          <>
+            <div data-testid="wn-capsule-takeaway" role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '11px 14px 10px 16px', fontSize: 12.5, lineHeight: 1.5, color: 'var(--wn-text-primary, #111827)' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
+                <div style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', color: 'var(--wn-text-body, #334155)' }}>{takeawayLines}</div>
+                <button type="button" aria-label="关闭摘要" onMouseDown={(e) => e.preventDefault()} onClick={() => onSetTakeaway(null)} style={{ width: 22, height: 22, flexShrink: 0, borderRadius: 999, border: 'none', background: 'transparent', color: 'var(--wn-text-muted, #94a3b8)', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}>×</button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+                <button type="button" data-testid="wn-promote-session" disabled={promoting} onMouseDown={(e) => e.preventDefault()} onClick={handlePromote} style={{ border: 'none', background: 'transparent', padding: '1px 4px', borderRadius: 6, color: 'var(--wn-accent, #0b7a6b)', fontSize: 12, fontWeight: 600, cursor: promoting ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
+                  {promoting ? '正在转入…' : '转入 DSH 原生会话 ↗'}
+                </button>
+              </div>
+            </div>
+            <div className="wn-island-divider" aria-hidden="true" />
+          </>
         )}
-      </div>
 
-      <form
-        onSubmit={handleSubmit}
-        className="wn-bottom-capsule wn-capsule-glass"
-        style={{
-          pointerEvents: 'auto', width: '100%', maxWidth: 520, height: 44, boxSizing: 'border-box',
-          display: 'flex', alignItems: 'center', gap: 9, padding: '0 7px 0 15px', borderRadius: 999
-        }}
-      >
-        <span
-          aria-hidden="true"
-          style={{
-            width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
-            background: 'var(--wn-accent, #0b7a6b)',
-            boxShadow: focused ? '0 0 0 3px var(--wn-accent-soft, #e7f5f2)' : 'none'
-          }}
-        />
-        <input
-          type="text"
-          data-testid="wn-capsule-input"
-          value={inputValue}
-          disabled={busy}
-          onChange={e => setInputValue(e.target.value)}
-          placeholder={selectedEntityId ? `围绕 ${selectedEntityId} 提问事实、风险或排期…` : '询问当前工作台事实、阻塞风险或跨源进度…'}
-          aria-label="向 WorkNerve 提问"
-          style={{
-            flex: 1, minWidth: 0, height: '100%', padding: 0, border: 'none', outline: 'none',
-            background: 'transparent', color: 'var(--wn-text-primary, #111827)', fontSize: 13.5
-          }}
-        />
-        {canUndoView && (
-          <button
-            type="button"
-            title="撤销上一步布局变更"
-            onClick={() => { onUndoView(); onSetTakeaway('已撤销上一步画布排布变更。'); }}
-            style={{
-              height: 24, padding: '0 8px', borderRadius: 999, border: 'none', flexShrink: 0,
-              background: 'transparent', color: 'var(--wn-text-secondary, #526072)',
-              fontSize: 11.5, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap'
-            }}
-          >
-            撤销
-          </button>
+        {showSuggestions && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', padding: '6px 12px' }}>
+              {actions.map(item => (
+                <button
+                  key={item.id} type="button" className="wn-island-action" data-testid={item.testId}
+                  data-active={item.active ? 'true' : 'false'} aria-pressed={item.active}
+                  onMouseDown={(e) => e.preventDefault()} onClick={item.onClick}
+                >
+                  {item.label}
+                </button>
+              ))}
+              {canUndoView && (
+                <button
+                  type="button" className="wn-island-action" data-testid="wn-chip-undo-view"
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => { onUndoView(); onSetTakeaway('已撤销上一步画布排布变更。'); }}
+                  style={{ color: 'var(--wn-accent, #0b7a6b)' }}
+                >
+                  撤销布局变更
+                </button>
+              )}
+            </div>
+            <div className="wn-island-divider" aria-hidden="true" />
+          </>
         )}
-        {!takeawayLines && ephemeralSessionId && (
+
+        <form onSubmit={handleSubmit} style={{ height: 44, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 9, padding: '0 8px 0 16px' }}>
+          <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: 'var(--wn-accent, #0b7a6b)', boxShadow: focused ? '0 0 0 3px var(--wn-accent-soft, #e7f5f2)' : 'none' }} />
+          <input
+            ref={setMergedInputRef} type="text" data-testid="wn-capsule-input" value={inputValue} disabled={busy}
+            onChange={e => handleInputChange(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape') { if (inputValue) { e.preventDefault(); handleClearInput(); } else { e.currentTarget.blur(); setFocused(false); } } }}
+            placeholder="搜索、调整视图，或问 WorkNerve..." aria-label="搜索、调整视图，或问 WorkNerve"
+            style={{ flex: 1, minWidth: 0, height: '100%', padding: 0, border: 'none', outline: 'none', background: 'transparent', color: 'var(--wn-text-primary, #111827)', fontSize: 13.5 }}
+          />
+          {hasText && !busy && (
+            <button type="button" data-testid="wn-capsule-clear" aria-label="清除输入" onClick={handleClearInput} style={{ width: 22, height: 22, borderRadius: '50%', border: 'none', flexShrink: 0, background: 'transparent', color: 'var(--wn-text-muted, #94a3b8)', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}>×</button>
+          )}
+          {canUndoView && !focused && (
+            <button type="button" title="撤销上一步布局变更" onClick={() => { onUndoView(); onSetTakeaway('已撤销上一步画布排布变更。'); }} style={{ height: 24, padding: '0 8px', borderRadius: 999, border: 'none', flexShrink: 0, background: 'transparent', color: 'var(--wn-text-secondary, #526072)', fontSize: 11.5, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              撤销
+            </button>
+          )}
+          {!takeawayLines && ephemeralSessionId && (
+            <button type="button" data-testid="wn-promote-session" disabled={promoting} onClick={handlePromote} style={{ height: 26, padding: '0 8px', borderRadius: 999, border: 'none', flexShrink: 0, background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)', fontSize: 11.5, fontWeight: 600, cursor: promoting ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
+              转入 DSH 原生会话 ↗
+            </button>
+          )}
           <button
-            type="button"
-            data-testid="wn-promote-session"
-            disabled={promoting}
-            onClick={handlePromote}
-            style={{
-              height: 26, padding: '0 8px', borderRadius: 999, border: 'none', flexShrink: 0,
-              background: 'var(--wn-accent-soft, #e7f5f2)', color: 'var(--wn-accent, #0b7a6b)',
-              fontSize: 11.5, fontWeight: 600, cursor: promoting ? 'wait' : 'pointer', whiteSpace: 'nowrap'
-            }}
+            type="submit" data-testid="wn-capsule-submit" aria-label={busy ? '分析中' : '发送提问'} title={busy ? '分析中…' : '发送提问'} disabled={busy || !hasText}
+            style={{ width: 30, height: 30, borderRadius: '50%', border: 'none', flexShrink: 0, display: 'inline-grid', placeItems: 'center', fontSize: 14, fontWeight: 700, lineHeight: 1, background: hasText && !busy ? 'var(--wn-accent-active, #0b7a6b)' : 'var(--wn-bg-subtle, #edf1f5)', color: hasText && !busy ? 'var(--wn-accent-on, #ffffff)' : 'var(--wn-text-muted, #94a3b8)', cursor: busy || !hasText ? 'default' : 'pointer' }}
           >
-            转入 DSH 原生会话 ↗
+            {busy ? '·' : '↑'}
           </button>
-        )}
-        <button
-          type="submit"
-          data-testid="wn-capsule-submit"
-          aria-label={busy ? '分析中' : '发送提问'}
-          title={busy ? '分析中…' : '发送提问'}
-          disabled={busy || !hasText}
-          style={{
-            width: 30, height: 30, borderRadius: '50%', border: 'none', flexShrink: 0,
-            display: 'inline-grid', placeItems: 'center', fontSize: 14, fontWeight: 700, lineHeight: 1,
-            background: hasText && !busy ? 'var(--wn-accent-active, #0b7a6b)' : 'var(--wn-bg-subtle, #edf1f5)',
-            color: hasText && !busy ? 'var(--wn-accent-on, #ffffff)' : 'var(--wn-text-muted, #94a3b8)',
-            cursor: busy || !hasText ? 'default' : 'pointer'
-          }}
-        >
-          {busy ? '·' : '↑'}
-        </button>
-      </form>
+        </form>
+      </div>
     </section>
   );
 }

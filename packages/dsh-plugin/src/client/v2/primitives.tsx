@@ -14,6 +14,61 @@ export const WORK_MODE_LABELS: Readonly<Record<WorkMode, string>> = Object.freez
   'release-train': '发版列车'
 });
 
+const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  developing: '开发中',
+  testing: '测试中',
+  verifying: '验收中',
+  'in-progress': '进行中',
+  in_progress: '进行中',
+  active: '进行中',
+  merged: '已合入',
+  'code-merged': '已合入',
+  code_merged: '已合入',
+  released: '已完成',
+  done: '已完成',
+  completed: '已完成',
+  closed: '已完成',
+  success: '已完成',
+  passed: '已完成',
+  verified: '已完成',
+  finished: '已完成',
+  failed: '构建失败',
+  failure: '构建失败',
+  open: '待处理',
+  planned: '待处理',
+  todo: '待处理',
+  backlog: '待处理',
+  blocked: '已阻塞',
+  running: '运行中',
+  reviewing: '评审中',
+  implementing: '实施中',
+  ready: '待验收',
+  queued: '排队中',
+  unknown: '未知'
+});
+
+const SCHEDULE_STATE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  scheduled: '已排期',
+  tbd: '未排期',
+  unscheduled: '未排期',
+  unbounded: '持续跟踪',
+  overdue: '已超期'
+});
+
+export function formatStatusLabel(status: string): string {
+  const raw = typeof status === 'string' ? status.trim() : '';
+  if (!raw) return '未知';
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('unmapped:')) return `未映射状态(${raw.slice(9).trim() || '未知'})`;
+  return STATUS_LABELS[lower] ?? raw;
+}
+
+export function formatScheduleStateLabel(state: string): string {
+  const raw = typeof state === 'string' ? state.trim() : '';
+  if (!raw) return '未排期';
+  return SCHEDULE_STATE_LABELS[raw.toLowerCase()] ?? raw;
+}
+
 export type OwnerDocumentPortalProps = Readonly<{
   anchorRef?: React.RefObject<HTMLElement | null>;
   children: React.ReactNode;

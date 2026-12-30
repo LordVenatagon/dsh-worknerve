@@ -396,38 +396,52 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.waitForSelector('canvas', { timeout: 10_000 });
   await page.waitForSelector('[data-testid="wn-bottom-capsule"]', { timeout: 10_000 });
 
-  // 1) Verify ZERO raw <select>, dark ThemeSnapshot parity, virtualized treegrid bounds,
-  //    exact 1.25x DPR canvas, exact 48px Tree/Canvas row-0 alignment (<=2px), and zero nested scrollbar!
+  // 1) Verify ZERO raw <select>, dark ThemeSnapshot parity, single 44px topbar, full-width canvas,
+  //    virtualized treegrid bounds, exact 1.25x DPR canvas, and exact 56px row-0 alignment (<=2px)!
   const initialMetrics = await page.evaluate(() => {
     const rootEl = document.querySelector('.wn-v2-root');
     const rawSelects = document.querySelectorAll('select').length;
     const rows = document.querySelectorAll('[role="treegrid"] [role="row"]').length;
     const firstRow = document.querySelector('[role="treegrid"] [role="row"]');
     const treePane = document.querySelector('.wn-tree-pane');
+    const ribbon = document.querySelector('.wn-ribbon');
+    const topSearchBtn = document.querySelector('[data-testid="wn-search-toggle"]');
+    const topbar = document.querySelector('[data-testid="wn-topbar"]');
     const canvas = document.querySelector('canvas');
     const rect = canvas.getBoundingClientRect();
     const firstRowRect = firstRow ? firstRow.getBoundingClientRect() : null;
-    const capsule = document.querySelector('[data-testid="wn-bottom-capsule"]');
-    const capsuleStyle = capsule ? getComputedStyle(capsule) : null;
+    const island = document.querySelector('.wn-island');
+    const islandStyle = island ? getComputedStyle(island) : null;
     return {
       initialTheme: rootEl ? rootEl.getAttribute('data-wn-theme') : null,
       rawSelects,
       renderedRows: rows,
+      canvasWidth: rect.width,
+      viewportWidth: window.innerWidth,
       canvasWidthAttr: canvas.width,
       expectedCanvasWidth: Math.round(rect.width * window.devicePixelRatio),
       dpr: window.devicePixelRatio,
       row0TopDelta: firstRowRect ? Math.abs(firstRowRect.top - (rect.top + 56)) : 999,
-      treePaneOverflowY: treePane ? getComputedStyle(treePane).overflowY : null,
-      hasBackdrop: Boolean(capsuleStyle && (capsuleStyle.backdropFilter.includes('blur') || capsuleStyle.webkitBackdropFilter?.includes('blur'))),
+      hasLegacySplitPane: Boolean(treePane),
+      hasLegacyRibbon: Boolean(ribbon),
+      hasLegacyTopSearch: Boolean(topSearchBtn),
+      topbarHeight: topbar ? Math.round(topbar.getBoundingClientRect().height) : 999,
+      islandExpandedAtRest: island ? island.getAttribute('data-expanded') : null,
+      hasBackdrop: Boolean(islandStyle && (islandStyle.backdropFilter.includes('blur') || islandStyle.webkitBackdropFilter?.includes('blur'))),
       registeredSlots: window.__E2E_STATE__.registeredSlots
     };
   });
   assert.equal(initialMetrics.initialTheme, 'dark', 'Real DSH ThemeSnapshot object must resolve to dark mode');
   assert.equal(initialMetrics.rawSelects, 0, 'MUST have 0 raw <select> elements');
   assert.ok(initialMetrics.renderedRows > 5 && initialMetrics.renderedRows < 55, `Expected virtualized DOM rows (<55 for 100 items), got ${initialMetrics.renderedRows}`);
+  assert.equal(initialMetrics.hasLegacySplitPane, false, 'Legacy 316px .wn-tree-pane split sidebar must be removed');
+  assert.equal(initialMetrics.hasLegacyRibbon, false, 'Legacy Row 2 .wn-ribbon must be removed');
+  assert.equal(initialMetrics.hasLegacyTopSearch, false, 'Duplicate top search button must be removed');
+  assert.ok(initialMetrics.topbarHeight <= 48, `Single top bar should be <=48px tall, got ${initialMetrics.topbarHeight}px`);
+  assert.ok(initialMetrics.canvasWidth >= initialMetrics.viewportWidth - 40, `Canvas must span full width (>= ${initialMetrics.viewportWidth - 40}px), got ${initialMetrics.canvasWidth}px`);
   assert.ok(Math.abs(initialMetrics.canvasWidthAttr - initialMetrics.expectedCanvasWidth) <= 2, `Canvas DPR mismatch: ${initialMetrics.canvasWidthAttr} vs ${initialMetrics.expectedCanvasWidth}`);
   assert.ok(initialMetrics.row0TopDelta <= 2, `HierarchyTree row 0 must align with Canvas TIMELINE_HEADER_HEIGHT (56px) within <=2px, got delta ${initialMetrics.row0TopDelta}px`);
-  assert.equal(initialMetrics.treePaneOverflowY, 'hidden', '.wn-tree-pane must have overflow-y: hidden (zero nested scrollbar)');
+  assert.equal(initialMetrics.islandExpandedAtRest, 'false', 'Omni-Island must be collapsed at rest');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.header.actions'), 'must mount lightweight header.actions slot');
   assert.ok(initialMetrics.registeredSlots.includes('conversation.session.panel.section'), 'must mount panel.section slot');
 
@@ -439,9 +453,9 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   // 2) Smooth drag pan + pointer-anchored wheel zoom on Canvas (zero errors)
   const canvasBox = await page.locator('canvas').boundingBox();
   assert.ok(canvasBox && canvasBox.width > 400);
-  await page.mouse.move(canvasBox.x + 300, canvasBox.y + 180);
+  await page.mouse.move(canvasBox.x + 420, canvasBox.y + 150);
   await page.mouse.down();
-  await page.mouse.move(canvasBox.x + 180, canvasBox.y + 180, { steps: 6 });
+  await page.mouse.move(canvasBox.x + 280, canvasBox.y + 150, { steps: 6 });
   await page.mouse.up();
   await page.mouse.wheel(0, -120);
 
@@ -488,16 +502,21 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await capsuleInput.fill('按负责人分组');
   await capsuleInput.press('Enter');
   await page.waitForTimeout(150);
+  await page.locator('[data-testid="wn-view-menu-trigger"]').click();
+  await page.waitForSelector('[data-testid="wn-groupby-select"]', { timeout: 5_000 });
   const ownerGroupCheck = await page.evaluate(async () => {
     const res = await fetch('/__worknerve/v2/view-spec');
     const json = await res.json();
     const selectText = document.querySelector('[data-testid="wn-groupby-select"]')?.textContent ?? '';
-    return { serverGroupBy: json?.viewSpec?.groupBy, selectText };
+    const popoverSelects = document.querySelectorAll('select').length;
+    return { serverGroupBy: json?.viewSpec?.groupBy, selectText, popoverSelects };
   });
+  await page.keyboard.press('Escape');
   assert.equal(ownerGroupCheck.serverGroupBy, 'owner', 'NL command "按负责人分组" must immediately set server viewSpec.groupBy to owner');
   assert.ok(ownerGroupCheck.selectText.includes('按负责人'), `Expected groupby select to show 按负责人, got: ${ownerGroupCheck.selectText}`);
+  assert.equal(ownerGroupCheck.popoverSelects, 0, 'View popover must have 0 raw <select>');
 
-  // 5c) Regression: Decision A1 — Last row of 100-item list is clickable (elementFromPoint hits row, NOT capsule) even with takeaway visible!
+  // 5c) Regression: Decision A1 — Last row of 100-item list is clickable (elementFromPoint hits row title, NOT capsule) even with takeaway visible!
   await page.waitForSelector('[data-testid="wn-capsule-takeaway"]', { timeout: 5_000 });
   const lastRowHitCheck = await page.evaluate(async () => {
     const tree = document.querySelector('[data-testid="wn-hierarchy-tree"]');
@@ -506,32 +525,37 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const rows = [...tree.querySelectorAll('[data-row-kind="entity"]')];
     const lastRow = rows.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).at(-1);
-    if (!lastRow) return { ok: false, reason: 'no entity rows' };
-    const r = lastRow.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + Math.min(80, r.width / 2), r.top + r.height / 2);
+    const titleBtn = lastRow?.querySelector('[data-testid="wn-row-title"]');
+    if (!lastRow || !titleBtn) return { ok: false, reason: 'no entity row title' };
+    const r = titleBtn.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + Math.min(40, r.width / 2), r.top + r.height / 2);
     const capsule = document.querySelector('[data-testid="wn-bottom-capsule"]');
     return {
       ok: Boolean(hit && lastRow.contains(hit) && (!capsule || !capsule.contains(hit))),
       hitInsideLast: Boolean(hit && lastRow.contains(hit)),
       hitInsideCapsule: Boolean(hit && capsule && capsule.contains(hit)),
-      lastRowBottom: Math.round(r.bottom),
+      lastRowBottom: Math.round(lastRow.getBoundingClientRect().bottom),
       capsuleTop: capsule ? Math.round(capsule.getBoundingClientRect().top) : null
     };
   });
-  assert.equal(lastRowHitCheck.hitInsideLast, true, `Last row must be clickable above visible takeaway pill: ${JSON.stringify(lastRowHitCheck)}`);
-  assert.equal(lastRowHitCheck.hitInsideCapsule, false, `Last row center must NOT be intercepted by capsule: ${JSON.stringify(lastRowHitCheck)}`);
+  assert.equal(lastRowHitCheck.hitInsideLast, true, `Last row title must be clickable above visible takeaway island: ${JSON.stringify(lastRowHitCheck)}`);
+  assert.equal(lastRowHitCheck.hitInsideCapsule, false, `Last row title must NOT be intercepted by capsule: ${JSON.stringify(lastRowHitCheck)}`);
 
   // 6) Decision A2 (Full-Screen Vertical Leaf Timeline) + Decision A4 callout + crisp 1-click Back + no yank-back!
-  // Focus inside container, then press container-scoped Ctrl+F to bring our code-advanced entity into view!
+  // Focus inside container, then press Ctrl+F -> focuses the single bottom Spotlight capsule input (ZERO top search bar!)
   await page.locator('[data-testid="wn-v2-app"]').focus();
   await page.keyboard.press('Control+f');
-  const searchInput = page.locator('input[type="search"], input[placeholder*="搜索"]').first();
-  await searchInput.waitFor({ state: 'visible', timeout: 5_000 });
-  await searchInput.fill(codeAdvancedEntity.id);
-  await page.waitForTimeout(200);
-  const verticalTrigger = page.locator('[role="treegrid"] button:has-text("纵向")').first();
-  await verticalTrigger.waitFor({ state: 'visible', timeout: 5_000 });
-  await verticalTrigger.click();
+  const focusCheck = await page.evaluate(() => ({
+    focusedCapsuleInput: document.activeElement === document.querySelector('[data-testid="wn-bottom-capsule"] input'),
+    hasTopSearchBar: Boolean(document.querySelector('[data-testid="wn-container-search"]'))
+  }));
+  assert.equal(focusCheck.focusedCapsuleInput, true, 'Ctrl+F must focus [data-testid="wn-bottom-capsule"] input');
+  assert.equal(focusCheck.hasTopSearchBar, false, 'Must have ZERO duplicate top search bar');
+  await capsuleInput.fill(codeAdvancedEntity.id);
+  await page.waitForTimeout(150);
+  const filteredCount = await page.locator('[data-testid="wn-row-title"]').count();
+  assert.ok(filteredCount >= 1 && filteredCount <= 5, `Live Spotlight search must filter rows cleanly, got ${filteredCount}`);
+  await page.locator('[data-testid="wn-row-title"]').first().click();
 
   await page.waitForSelector('[data-testid="wn-vertical-back"]', { timeout: 5_000 });
   const a4Callout = page.locator('[data-testid="wn-a4-callout"]');
@@ -549,7 +573,9 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.locator('[data-testid="wn-vertical-back"]').click();
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
   await page.waitForTimeout(120);
-  // Regression: clicking "按风险分组" after Back must stay in overview and NEVER yank back into leaf view!
+  // Clear live search and verify clicking "按风险分组" after Back stays in overview (never yanks back into leaf view!)
+  const clearBtn = page.locator('[data-testid="wn-capsule-clear"]');
+  if (await clearBtn.isVisible()) await clearBtn.click();
   await page.locator('[data-testid="wn-bottom-capsule"] input').focus();
   await page.locator('[data-testid="wn-chip-group-risk"]').click();
   await page.waitForTimeout(150);
@@ -557,8 +583,8 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   assert.equal(leafCountAfterRisk, 0, 'Clicking 按风险分组 after exiting VerticalLeafTimeline must stay in overview');
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
 
-  // 7) Single Unified Login Modal: 0 raw <select>, GitLab platform auto-switches authMode -> token, 1% maintainer tab!
-  await page.getByRole('button', { name: /连接与维护/ }).click();
+  // 7) Single Unified Login Modal: open via [data-testid="wn-open-login-modal"] ("连接"), 0 raw <select>, GitLab -> token auto-switch!
+  await page.locator('[data-testid="wn-open-login-modal"]').click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
   const modalSelects = await page.evaluate(() => document.querySelectorAll('select').length);
   assert.equal(modalSelects, 0, 'UnifiedLoginModal MUST have 0 raw <select>');
@@ -602,7 +628,7 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
       overflowX: document.documentElement.scrollWidth > window.innerWidth
     };
   });
-  assert.ok(narrowMetrics.canvasWidth >= 320, `Split-screen canvas too narrow: ${narrowMetrics.canvasWidth}px`);
+  assert.ok(narrowMetrics.canvasWidth >= 640, `Full-width canvas at 680px must span viewport (>=640px), got ${narrowMetrics.canvasWidth}px`);
   assert.ok(Math.abs(narrowMetrics.canvasAttrWidth - narrowMetrics.expectedAttrWidth) <= 2, '1.5x DPR canvas mismatch');
   assert.equal(narrowMetrics.overflowX, false, 'Must have zero horizontal page overflow at 680px split-screen');
   await narrowCtx.close();

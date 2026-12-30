@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import type { ClaimFacet, ProjectedEntity, ProjectedWorkspaceSnapshot, RelationEdgePayload } from '@worknerve/contracts/kernel';
-import { CopyChip, EpistemicPill, WorkModeGlyph } from './primitives.tsx';
+import { CopyChip, EpistemicPill, WorkModeGlyph, formatScheduleStateLabel, formatStatusLabel } from './primitives.tsx';
 
 /**
  * Layer 4 Track B — Decision A2 Full-Screen Vertical Leaf Timeline.
@@ -32,6 +32,14 @@ const FACET_LABELS: Readonly<Record<TimelineFacetKey, string>> = Object.freeze({
   'ci.deploy.uat': 'CI 部署 · UAT',
   'ci.deploy.prod': 'CI 部署 · PROD',
   'human.note': '人工注记'
+});
+
+const ROLE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  owner: '负责人', assignee: '经办人', reviewer: '评审人', 'release-manager': '发布经理',
+  contributor: '参与人', maintainer: '维护者', author: '作者', reporter: '报告人', dev: '开发', qa: '测试', pm: '产品', ci: '构建'
+});
+const RELATION_KIND_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  implements: '实现', merges: '合入', deploys: '部署', blocks: '阻塞', 'depends-on': '依赖', 'anchors-release': '锚定发版'
 });
 
 type TimelineEventItem = Readonly<{
@@ -76,7 +84,7 @@ export function VerticalLeafTimeline({
           items.push({
             key: 'claim:calendar.plan', sortMs, timeLabel: dateStr || '未排期', category: 'claim',
             badge: FACET_LABELS['calendar.plan'], title: `${range}${tag}`,
-            meta: `排期态: ${entity.scheduleState} · 来源: ${entity.sourceId}`
+            meta: `排期态: ${formatScheduleStateLabel(entity.scheduleState)} · 来源: ${entity.sourceId}`
           });
         }
         continue;
@@ -85,7 +93,7 @@ export function VerticalLeafTimeline({
       if (!claim) continue;
       items.push({
         key: `claim:${facet}`, sortMs: claim.observedMs, timeLabel: formatUtc(claim.observedMs), category: 'claim',
-        badge: FACET_LABELS[facet], title: claim.status, meta: `来源: ${claim.sourceId}`,
+        badge: FACET_LABELS[facet], title: formatStatusLabel(claim.status), meta: `来源: ${claim.sourceId}`,
         ...(claim.note ? { note: claim.note } : {})
       });
     }
@@ -161,22 +169,22 @@ export function VerticalLeafTimeline({
               {entity.portalNotYetUpdatedNote ?? '由代码/构建事实推进 · 门户尚未更新'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--wn-text-body, #334155)', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-              <span>权威门户状态：<strong>{entity.portalStatus}</strong></span>
-              <span>当前展示进度：<strong>{entity.displayStatus}</strong></span>
+              <span>权威门户状态：<strong>{formatStatusLabel(entity.portalStatus)}</strong></span>
+              <span>当前展示进度：<strong>{formatStatusLabel(entity.displayStatus)}</strong></span>
               <span>（底层权威门户事实原样保留，未篡改）</span>
             </div>
           </div>
         ) : null}
 
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 18, fontSize: 12.5, color: 'var(--wn-text-secondary, #526072)' }}>
-          <span>门户状态：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.portalStatus}</strong></span>
-          <span>展示进度：<strong style={{ color: 'var(--wn-accent, #0b7a6b)' }}>{entity.displayStatus}</strong></span>
-          <span>当前排期：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.currentPlanDate ?? '未排期'}</strong></span>
+          <span>门户状态：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{formatStatusLabel(entity.portalStatus)}</strong></span>
+          <span>展示进度：<strong style={{ color: 'var(--wn-accent, #0b7a6b)' }}>{formatStatusLabel(entity.displayStatus)}</strong></span>
+          <span>当前排期：<strong style={{ color: 'var(--wn-text-primary, #111827)' }}>{entity.currentPlanDate ?? formatScheduleStateLabel(entity.scheduleState)}</strong></span>
           {entity.originalPlanDate && entity.originalPlanDate !== entity.currentPlanDate ? (
             <span>原排期：<strong style={{ color: 'var(--wn-pain-warning, #a14807)' }}>{entity.originalPlanDate}</strong></span>
           ) : null}
           {entity.participants.length > 0 ? (
-            <span>参与人：{entity.participants.map((p) => `${peopleMap.get(p.personId)?.displayName ?? p.personId}(${p.role})`).join('、')}</span>
+            <span>参与人：{entity.participants.map((p) => `${peopleMap.get(p.personId)?.displayName ?? p.personId}(${ROLE_LABELS[p.role] ?? p.role})`).join('、')}</span>
           ) : null}
         </div>
 
@@ -250,7 +258,7 @@ export function VerticalLeafTimeline({
                   return (
                     <div key={edge.edgeId} style={{ padding: '10px 12px', borderRadius: 10, fontSize: 12, background: 'var(--wn-bg-page, #ffffff)', border: '1px solid var(--wn-border-hairline, #eaf0f5)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)' }}>{isOut ? `→ ${edge.relationKind}` : `← ${edge.relationKind}`}</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)' }}>{isOut ? `→ ${RELATION_KIND_LABELS[edge.relationKind] ?? edge.relationKind}` : `← ${RELATION_KIND_LABELS[edge.relationKind] ?? edge.relationKind}`}</span>
                         {peer && onSelectRelated ? (
                           <button
                             type="button"
