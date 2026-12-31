@@ -117,3 +117,61 @@
 | **#20** | 角色混杂 & 缺团队分发 | L2/L4 | 99% 日常与 1% 维护分离；单企业槽位（A3）+ 持久化 GitOps 订阅/4 路径引导/更新回退 | 新同事零死结订阅、上游更新一键升级/回退且不丢个人凭据 |
 | **#21** | 模具死绑单条需求，缺 4 工作态与 6 图层 | L1/L4 | 时间轴 × 多层级树 + 6 图层 + 4 轮廓工作态 + 未排期树组 + 调休封网双正交日历 | 黑盒验证 6 图层开关、4 工作态区分、M:N 关联、调休+封网共存与改期轨迹 |
 | **#22** | 元病根（Goodhart 定律与沉没成本） | **L0** | 耦合/枚举/包体门禁 + 零 Mock 真打包 E2E + DPR/可读性校验 + 挑刺审查 | 故意注入枚举漂移/假成功/无字色块作弊时 L0 门禁 100% 拦截 |
+
+---
+
+## 6. 2026-12-31 演进决策归档：统一可插拔 Adapter 注册表、个人/系统/企业同构零密钥资产与三页签数据源工作台（AGENTS.md §3.1）
+
+**状态：Accepted & Implemented（2026-12-31 落地于 `adapter-foundation` 分支，对齐 [ADR-0005](0005-enterprise-adapter-foundation-and-workshop.md)、[ADR-0006](0006-system-level-adapter.md) 与 [ADR-0007](0007-worknerve-formal-kernel.md) 并正式冻结数据源管理演进边界）。**
+
+### 6.1 决策 1：统一可插拔 `AdapterRegistry` 与 `personal | enterprise | system` 同构零密钥资产骨架
+
+- **状态**：Accepted（已落地于 `packages/dsh-plugin/src/backend/v2/adapter-registry.ts`、`personal-source-store.ts`、`v2-host-sync-runner.ts` 与 `v2-layer2-routes.ts`）。
+- **理由**：
+  1. 既有实现将 GitLab / GitHub / Jenkins / iCal / Portal 同步硬编码分散在多处 `if/else` 分发中，个人用户无法脱离企业 GitOps 直接导入自定义声明式 JSON 门户映射，也缺乏在统一 Schema/Registry 层为 ADR-0006 预留只读系统级锚点（`systemSlug`、`anchors`、`capabilityRef`）的同构接缝。
+  2. 通过自描述契约 `AdapterDescriptor`（暴露 `id`、`kind`、`scope`、`origin`、`readOnly: true`、`capabilityRef`、`authModes`、`defaultAuthMode`、`fields[]` 及 `sync(ctx)`）统一调度所有内置源、本机 CLI（`cli-gh`/`cli-glab`）、外部只读命令（`external-command`）及未来自定义适配器，确保所有入站源只发射确定性 ADR-0007 Fact（零 LLM 逐次参与）。
+  3. 严格贯彻 ADR-0005 §8 与 ADR-0006 §2.1：开源平台的 `projectPath`、`jobPath`、`repo` 字段全部声明为 `required: false`（留空即按当前用户权限自动发现）；**`scope: 'system'` 单业务系统级适配器明确沿用独立 Git 仓库维护与 GitOps 订阅/回退机制（ADR-0006 §2.1），而非在个人接入页签通过临时本地表单上传或作用域开关拼凑**；采集边界严守**只读 HTTP/CLI/Fact 命令，不引入数据库直连驱动、SSH 驱动或宿主外置 MCP 驱动**，保持极薄事实内核与零凭据泄露面。
+- **影响**：
+  - 新增 `GET /__worknerve/v2/adapters`、`POST /__worknerve/v2/adapters/local`、`POST /__worknerve/v2/adapters/register` 三条隔离命名空间路由。
+  - `AdapterRegistry` 与持久化契约预留 `scope: 'system'` + `systemSlug` + `anchors` + `capabilityRef` 同构接缝供后续独立系统 Git 仓库按需挂载；个人本地登记与导入资产原子持久化至 `personal-sources.json`，不侵入 `dsh-unified-host.ts` 宿主胶水；严格维护**企业包最高优先级**（试图覆写活动团队包 `sourceId` 返回 HTTP `409`），任何含凭据模式或敏感键的注册请求 fail-closed 返回 HTTP `422` + `secretViolations`。
+- **证据**：
+  - `tests/integration/layer2-adapter-registry-migration.test.mjs`（Test 1–4 覆盖自描述元数据、自定义注册与统一调度、个人门户直连、`scope: 'system'` 同构 Schema/Registry 接缝、企业 `409` 抢占拦截、密钥 `422` 拒绝与外部命令 Fact 宿主覆写校验）。
+- **替代关系（Superseded）**：
+  - 替代旧版分散在 `v2-host-sync-runner.ts` 中的平台硬编码分支与“仅企业 GitOps 可注册声明式门户映射”的受限模式；放弃在核心插件内堆叠 DB/SSH/MCP 重型连接器驱动或在 UI 中提供临时系统包本地上传/切换表单的备选方案。
+
+### 6.2 决策 2：本机宿主发现（Host Discovery）与可迁移零密钥个人资产包（`PersonalProfileV2`）分离
+
+- **状态**：Accepted（已落地于 `enterprise-config-gitops.ts`、`personal-source-store.ts` 与 `adapter-registry.ts`）。
+- **理由**：
+  1. 换机迁移时，本机磁盘路径（`localDirs`、`localIcsFiles`）及本机登录态强绑定当前机器，而个人声明式门户、系统级只读资产包、远程 Git 仓库 URL 与偏好视图属于可随人迁移的逻辑资产。混在一起会导致跨机导入失效或泄漏本机目录结构/凭据。
+  2. 外部只读命令适配器（`external-command`）虽能以零 SDK 膨胀扩展任意内部只读数据源，但直接跨机自动执行存在命令注入与供应链风险。
+- **影响**：
+  - **严格分层**：`localDirs` 与 `localIcsFiles` 仅作本机宿主发现态（支持经 `POST /adapters/local` 动态增删本地 Git 目录与 `.ics` 日历文件并即时触发 L0 同步），导出 `PersonalProfileV2` 时**强制剔除所有本机磁盘路径**并对 `baseUrl` 做凭据/敏感查询参数脱敏；可迁移资产统一收口在 `PersonalProfileV2.personalSources`。
+  - **外部命令纵深防线**：
+    - 注册与执行双层拦截 Shell 包装器黑名单（`cmd`/`cmd.exe`/`powershell`/`pwsh`/`sh`/`bash`/`zsh`/`wsl`/`cscript`/`wscript`/`mshta` 等返回 HTTP `422`），禁止 `env` 任意覆盖与内联 CLI 密钥参数（`--token=` 等），强制经唯一 `execSilentCommand` 执行并在 `timeoutMs` 超时强杀进程树。
+    - 宿主强制覆写 `authorKind: 'adapter'`、`sourceId`、作用域 `spaceId` 与单调 `occHlc`，任何伪造 `authorKind: 'human'`、非 JSON 输出、含密钥载荷或未支持 Fact 类型均 fail-closed 记 `health: 'error'` 且零脏数据入核。
+    - **跨机导入隔离（Quarantine）**：所有随 `PersonalProfileV2` 导入的 `external-command` 源无论原配置状态如何，一律强制落盘为 `enabled: false, requiresLocalApproval: true`，不自动调度执行，须用户在新机器显式点击“本机批准”后方可启用。
+- **证据**：
+  - `tests/integration/layer2-adapter-registry-migration.test.mjs`（Test 2 验证本地 Git 目录与 `.ics` 封网/常规日程增删与 400 校验、模拟 `gh`/`glab` CLI 标准化与 401 过期；Test 4 验证 4 类 Fact 宿主覆写、Shell 绕过 422、伪造/畸形/密钥载荷阻断与超时强杀；Test 5 验证双运行时 A→B 零密钥无路径迁移、`external-command` 强制隔离及篡改配置 422/400 拦截）。
+- **替代关系（Superseded）**：
+  - 替代仅迁移 `repoRemoteUrls` 与单一订阅槽位的初版 `PersonalProfileV2`；拒绝“跨机导入自动信任外部命令”或“在个人配置中保留本机绝对路径与静态 Token”的备选方案。
+
+### 6.3 决策 3：AI 驱动发现优先与去平台预设的三页签数据源管理弹窗（`已接入与本机` / `接入数据源` / `团队配置与迁移`）
+
+- **状态**：Accepted（2026-12-31 维护者明确拍板并落地于 `packages/contracts/src/kernel.ts`、`v2-agent-tools.ts`、`v2-host-bootstrap.ts`、`dsh-unified-host.ts` 以及 `packages/dsh-plugin/src/client/v2/DataSourceTabs.tsx`、`UnifiedLoginModal.tsx`、`WorkNerveV2App.tsx`、`store.ts`）。
+- **理由**：
+  1. 维护者明确指出真实开发者环境往往以本机 `git`、已装 MCP/CLI 与自建内部系统为主，**不应在 UI 中预设硬编码的 GitLab / GitHub / Jenkins / iCal 平台表单下拉框，也不应向用户展示本机未安装或未登录的 `GitHub CLI (gh)` / `GitLab CLI (glab)` 占位卡片**。
+  2. 将**一次性发现与接入**交给 DSH 原生 AI 会话（扫描本机 Git 仓库、已安装 MCP、可用 CLI 与可达门户，在用户确认后调用第 5 个原子原生工具 `worknerve_register_source` 完成零密钥登记），而**日常后台持续同步仍 100% 保持确定性、零 LLM 逐次参与**（严格遵守 `AGENTS.md §4`）。
+  3. 维持**3 个扁平页签、零多步向导、零嵌套折叠、零原生 `<select>`**，兼顾 React 19 + Light/Dark 双主题与 650px 窄分屏可读性，并严守 `<500` 行/文件模块门禁。
+- **影响**：
+  - **新增第 5 个原子原生工具 `worknerve_register_source`**：支持 `list | register | remove | add-local | remove-local`，与 HTTP 接口共用同一 `personalStore` 安全边界（零密钥 `422` 拦截、Shell 包装器黑名单 `422` 拦截、团队包 `sourceId` 防覆写 `409`）。
+  - **Tab 1 `已接入与本机`（默认激活）**：统一展示个人/团队包/系统包/本机接入源状态与健康徽章（含 `立即同步`、单源定向 `续登`、`排查结构`、`本机批准`、`断开`）；下方紧凑本机环境区展示法定日历就绪、已发现 Git 仓库、本地目录与 `.ics` 增删，以及**仅当本机真实已认证非 git CLI 存在时才渲染的 CLI 行**，并附“让 AI 扫描 ✦”引导入口。
+  - **Tab 2 `接入数据源`**：普通模式完全移除硬编码平台下拉预设与任何系统包临时上传/作用域切换控件，纯粹聚焦三张通用个人接入卡——① **AI 智能扫描并接入（推荐）**（拉起 DSH 原生会话执行本机扫描并通过 `worknerve_register_source` 落盘，无宿主会话上下文时降级为一键复制提示词）、② **导入声明式 JSON 映射**（纯用于个人声明式 HTTP/JSON 门户映射模板，直连 `POST /adapters/register`）、③ **登记外部只读命令**（纯 `sourceId` / `command` / `args`，恒为个人作用域，直连 `POST /adapters/register`）；仅当用户在 Tab 1 点击特定已接入源的 `续登` 或带预填 URL 进入时，才切换为聚焦的**单源续登表单**（无平台类型下拉，保留鉴权模式 `CustomSelect` 与凭据更新，可一键返回通用接入）。
+  - **Tab 3 `团队配置与迁移`**：聚焦单企业槽位 GitOps（A3 订阅/更新/安全回退，并注明 ADR-0006 §2.1 单业务系统配置包将沿用同一套独立 Git 仓库订阅与回退机制按需挂载）、漂移诊断横幅、`跨机配置迁移（无密钥）` 卡片（`PersonalProfileV2` 导出/导入与外部命令需本机批准提示）及单一可折叠高级门户映射 `dry-run` 预检。
+- **证据**：
+  - `tests/integration/layer2-adapter-registry-migration.test.mjs`（Test 6 验证第 5 个原子原生工具 `worknerve_register_source` 的 `list` / 声明式门户与外部命令 `register` / `add-local` / `remove` 及密钥与 Shell `422` fail-closed）；
+  - `tests/integration/layer3-neural-interface.test.mjs`（验证原生工具集与神经接口契约）；
+  - `tests/integration/layer4-real-bundle-e2e.test.mjs` §7（真打包三页签切换、`0` 原生 `<select>`、无未认证 `GitLab CLI` 卡片、无硬编码 `wn-login-platform` 下拉、AI 扫描/JSON 导入/外部命令三卡与跨机迁移卡片断言）；
+  - `tests/host/dsh-v2-real-profile.mjs`（真实隔离桌面 DSH 宿主三页签交互、Tab 1 `续登` 进入聚焦单源续登并返回 Tab 2 通用接入、及 `WORKNERVE_MODAL_SCREENSHOT_DIR` 3 页签 × 明暗 6 图实景视觉验收）。
+- **替代关系（Superseded）**：
+  - 替代初版两页签静态表单以及带硬编码 GitLab/GitHub/Jenkins/iCal 平台预设下拉与未登录 CLI 占位卡的早期三页签草案（`initialTab` 仍兼容 `'everyday'` / `'maintainer'` 映射至 `'connected' | 'add' | 'team'`），同时彻底摒弃多步向导与原生 `<select>` 控件。

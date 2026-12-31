@@ -27,6 +27,7 @@ const tempDir = join(home, 'temp');
 const executable = join(desktop, 'DeepSeek Harness.exe');
 const cli = join(desktop, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js');
 const screenshotPath = process.env.WORKNERVE_REAL_SCREENSHOT_PATH || '';
+const modalScreenshotDir = process.env.WORKNERVE_MODAL_SCREENSHOT_DIR || '';
 
 let host;
 let hostOutput = '';
@@ -377,14 +378,71 @@ try {
   await page.locator('[data-testid="wn-vertical-back"]').click();
   await page.waitForSelector('[role="treegrid"]', { timeout: 5_000 });
 
-  // Open Unified Login Modal via [data-testid="wn-open-login-modal"] ("连接"), verify 0 raw <select> & GitLab -> token auto-switch
+  // Open 3-Tab Unified Data Source Modal via [data-testid="wn-open-login-modal"] ("连接"), verify 0 raw <select> across all 3 tabs
   await page.locator('[data-testid="wn-open-login-modal"]').click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
   assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
-  await page.locator('[data-testid="wn-login-platform"]').click();
-  await page.getByRole('option', { name: 'GitLab' }).click();
-  const authModeText = await page.locator('[data-testid="wn-login-authmode"]').textContent();
-  assert.ok(authModeText && authModeText.includes('Token'), `Expected GitLab -> Token auto-switch, got: ${authModeText}`);
+  const modalTab1 = page.locator('[data-testid="wn-login-tab-connected"]');
+  await modalTab1.waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await modalTab1.getAttribute('aria-selected'), 'true', 'Tab 1 (已接入与本机) must be active by default');
+  await page.locator('[data-testid="wn-local-discovery-section"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-btn-add-source"]').waitFor({ state: 'visible', timeout: 5_000 });
+  if (modalScreenshotDir) {
+    await mkdir(modalScreenshotDir, { recursive: true });
+    await page.waitForTimeout(180);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab1-light.png') });
+  }
+
+  // Verify clicking 续登 on a connected team source in Tab 1 opens focused single-source re-auth (NO preset dropdown)
+  const reauthBtn = page.locator('[data-testid="wn-connected-sources-strip"]').getByRole('button', { name: '续登' }).first();
+  await reauthBtn.waitFor({ state: 'visible', timeout: 5_000 });
+  await reauthBtn.click();
+  await page.locator('[data-testid="wn-login-authmode"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-login-submit"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Focused re-auth must NOT render hardcoded platform preset dropdown');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
+
+  // Return to Tab 2 normal generic mode (AI scan + JSON import + external command)
+  await page.getByRole('button', { name: /返回通用接入/ }).click();
+  await page.locator('[data-testid="wn-ai-scan-connect-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-import-custom-adapter-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-external-cmd-form"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Tab 2 must NOT render hardcoded platform preset dropdown');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
+  if (modalScreenshotDir) {
+    await page.waitForTimeout(180);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab2-light.png') });
+  }
+
+  await page.getByRole('tab', { name: /团队配置/ }).click();
+  await page.locator('[data-testid="wn-personal-migration-card"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
+  if (modalScreenshotDir) {
+    await page.waitForTimeout(180);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab3-light.png') });
+
+    await page.evaluate(() => {
+      const rootEl = document.querySelector('.wn-v2-root');
+      if (rootEl) rootEl.setAttribute('data-wn-theme', 'dark');
+    });
+    await page.locator('[data-testid="wn-login-tab-connected"]').click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab1-dark.png') });
+
+    await page.locator('[data-testid="wn-login-tab-add"]').click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab2-dark.png') });
+
+    await page.locator('[data-testid="wn-login-tab-team"]').click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab3-dark.png') });
+
+    await page.evaluate(() => {
+      const rootEl = document.querySelector('.wn-v2-root');
+      if (rootEl) rootEl.setAttribute('data-wn-theme', 'light');
+    });
+    console.log('   Saved 6 real DSH modal screenshots (3 tabs x light/dark) to:', modalScreenshotDir);
+  }
   await page.keyboard.press('Escape');
 
   // Filter out the single intentional HTTP 422 wrong-password test logged by Chromium DevTools

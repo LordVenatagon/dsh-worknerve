@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LAYER_IDS, type LayerId, type ProjectedEntity, type ProjectedWorkspaceSnapshot, type SourceWatermark, type ViewGroupBy, type ViewSpecV2, type ViewZoomPreset } from '@worknerve/contracts/kernel';
 import { ensureWorkNerveV2Styles, resolveDshThemeMode } from './tokens.ts';
-import { createWorkNerveV2Store, type WorkNerveV2Store } from './store.ts';
+import { createWorkNerveV2Store, type LoginModalTab, type WorkNerveV2Store } from './store.ts';
 import { MS_PER_DAY, TIMELINE_HEADER_HEIGHT, buildTimelineLayout, createTimelineCanvasRenderer, hitTestTimelinePoint, parseCivilDateMs, resolveTimelineLod, zoomCameraAtPointer, type TimelineCamera, type TimelineCanvasRenderer } from './timeline-engine.ts';
 import { CopyChip, CustomSelect, EpistemicPill, OwnerDocumentPortal, WorkModeGlyph, formatScheduleStateLabel, formatStatusLabel, type CustomSelectOption } from './primitives.tsx';
 import { HierarchyTree } from './HierarchyTree.tsx';
 import { VerticalLeafTimeline } from './VerticalLeafTimeline.tsx';
-import { UnifiedLoginModal, type ConnectedSourceInventoryItem, type PlatformHint, type UnifiedGitOpsAction, type UnifiedGitOpsResult, type UnifiedLoginPrefill, type UnifiedLoginResult, type UnifiedLoginSubmitPayload, type UnifiedOssProbeResult, type UnifiedPortalDryRunResult, type UnifiedProfileExportResult } from './UnifiedLoginModal.tsx';
+import { UnifiedLoginModal, type PlatformHint, type UnifiedLoginPrefill, type UnifiedLoginResult, type UnifiedLoginSubmitPayload } from './UnifiedLoginModal.tsx';
 import { BottomCapsule } from './BottomCapsule.tsx';
 import { ColdStartDiscoveryCard, MapWayfindingBar, STAGE_LEGEND_ITEMS, createCameraAnimator, prefersReducedMotion } from './motion-and-coldstart.tsx';
 
@@ -200,7 +200,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   useLayoutEffect(() => { if (rendererRef.current && layout && state.snapshot && !activeLeaf) rendererRef.current.render(layout, state.snapshot, effectiveViewSpec, cameraRef.current, themeMode, state.selectedEntityId, state.hoveredEntityId); }, [layout, state.snapshot, effectiveViewSpec, camera, themeMode, state.selectedEntityId, state.hoveredEntityId, activeLeaf]);
   useEffect(() => { if (exitingLeaf && state.viewSpec.verticalLeafEntityId && state.viewSpec.verticalLeafEntityId !== exitingLeaf.id) { if (exitLeafTimerRef.current !== null) { clearTimeout(exitLeafTimerRef.current); exitLeafTimerRef.current = null; } setExitingLeaf(null); } }, [exitingLeaf, state.viewSpec.verticalLeafEntityId]);
 
-  const openLoginModal = useCallback((tab: 'everyday' | 'maintainer', prefill?: UnifiedLoginPrefill | null) => { setLoginPrefill(prefill ?? null); store.setLoginModal(true, tab); }, [store]);
+  const openLoginModal = useCallback((tab: LoginModalTab, prefill?: UnifiedLoginPrefill | null) => { setLoginPrefill(prefill ?? null); store.setLoginModal(true, tab); }, [store]);
   const handleEnterVerticalLeaf = useCallback((entityId: string) => {
     clearHoverTimer(); animator.cancel(); cancelDragRaf();
     if (exitLeafTimerRef.current !== null) { clearTimeout(exitLeafTimerRef.current); exitLeafTimerRef.current = null; }
@@ -327,20 +327,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
   const handleTreeScrollY = useCallback((nextY: number) => { animator.cancel(); cancelDragRaf(); const l = latestRenderInputsRef.current.layout, b = cameraRef.current; if (!l) return; const sy = clampScrollY(nextY, l.totalHeight, b.viewportHeight); if (sy !== b.scrollY) { const next = { ...b, scrollY: sy }; cameraRef.current = next; setCamera(next); } }, [animator, cancelDragRaf, clampScrollY]);
   const handleCloseLogin = useCallback(() => store.setLoginModal(false), [store]);
   const handleSubmitLogin = useCallback(async (payload: UnifiedLoginSubmitPayload) => (await store.submitLogin(payload as unknown as Record<string, unknown>)) as unknown as UnifiedLoginResult, [store]);
-  const handleProbeOss = useCallback(async (url: string, hint: string) => (await fetchJson('/sources/probe-oss', { method: 'POST', body: JSON.stringify({ url, platformHint: hint }) })) as unknown as UnifiedOssProbeResult, [fetchJson]);
-  const handleDryRunPortal = useCallback(async (payload: { config: Record<string, unknown>; sampleJson: unknown }) => (await fetchJson('/portal/dry-run', { method: 'POST', body: JSON.stringify(payload) })) as unknown as UnifiedPortalDryRunResult, [fetchJson]);
-  const handleGitOpsAction = useCallback(async (action: UnifiedGitOpsAction, payload?: Record<string, unknown>) => (await fetchJson(`/gitops/${action}`, { method: 'POST', body: JSON.stringify(payload ?? {}) })) as unknown as UnifiedGitOpsResult, [fetchJson]);
-  const handleGitOpsStatus = useCallback(() => fetchJson('/gitops/status', { method: 'GET' }), [fetchJson]);
-  const handleExportProfile = useCallback(async () => (await fetchJson('/profile/export', { method: 'GET' })) as unknown as UnifiedProfileExportResult, [fetchJson]);
-  const handleImportProfile = useCallback(async (profileJson: unknown) => {
-    const res = await fetchJson('/profile/import', { method: 'POST', body: JSON.stringify({ profile: profileJson }) });
-    if (res.ok !== false && Number(res.status ?? 200) < 400) { await store.refresh(); return { ok: true, message: '配置导入成功并已刷新工作台' }; }
-    return { ok: false, reason: String(res.reason ?? res.message ?? '导入失败') };
-  }, [fetchJson, store]);
-  const handleDisconnectSource = useCallback(async (host: string, key?: string) => { await fetchJson('/sources/disconnect', { method: 'POST', body: JSON.stringify({ host, ...(key ? { key } : {}) }) }); await store.refresh(); }, [fetchJson, store]);
   const handleSyncNow = useCallback(async () => { if (typeof store.rescanDiscovery === 'function') await store.rescanDiscovery(); else await store.refresh(); }, [store]);
-  const handleLoadConnectedSources = useCallback(async (): Promise<readonly ConnectedSourceInventoryItem[]> => { const res = await fetchJson('/sources/connected', { method: 'GET' }); return Array.isArray(res.connected) ? (res.connected as ConnectedSourceInventoryItem[]) : []; }, [fetchJson]);
-  const handleLoadDiagnostics = useCallback(() => fetchJson('/diagnostics', { method: 'GET' }), [fetchJson]);
 
   const hoverCardWidth = Math.min(312, Math.max(200, camera.viewportWidth - 24));
   const isAbnormalFiltered = Boolean(state.viewSpec.filterEpistemic?.length);
@@ -373,10 +360,10 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
                 <button type="button" data-testid="wn-hidden-filter-badge" onClick={handleClearAllFilters} style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', border: '1px solid var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', color: 'var(--wn-pain-warning, #a14807)' }}>已筛选隐藏 {layout.hiddenByFilterCount} 项 · 清除</button>
               )}
               {driftedSources.length > 0 && (
-                <button type="button" data-testid="wn-drift-source-pill" onClick={() => openLoginModal('maintainer')} style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', border: '1px dashed var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', color: 'var(--wn-pain-warning, #a14807)' }}>{driftedSources.length} 源结构变化</button>
+                <button type="button" data-testid="wn-drift-source-pill" onClick={() => openLoginModal('team')} style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', border: '1px dashed var(--wn-pain-warning, #a14807)', background: 'var(--wn-pain-warning-bg, #fef3e2)', color: 'var(--wn-pain-warning, #a14807)' }}>{driftedSources.length} 源结构变化</button>
               )}
               {expiredSources.length > 0 && (
-                <button type="button" data-testid="wn-stale-source-pill" onClick={() => openLoginModal('everyday', inferExpiredPrefill(expiredSources[0]))} style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', whiteSpace: 'nowrap', border: '1px dashed var(--wn-border-strong, #dde4ec)', background: 'var(--wn-bg-rail, #f4f6f9)', color: 'var(--wn-text-secondary, #526072)' }}>{expiredSources.length} 源待续登</button>
+                <button type="button" data-testid="wn-stale-source-pill" onClick={() => openLoginModal('add', inferExpiredPrefill(expiredSources[0]))} style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', whiteSpace: 'nowrap', border: '1px dashed var(--wn-border-strong, #dde4ec)', background: 'var(--wn-bg-rail, #f4f6f9)', color: 'var(--wn-text-secondary, #526072)' }}>{expiredSources.length} 源待续登</button>
               )}
             </>
           )}
@@ -387,7 +374,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
             <span>视图</span><span aria-hidden="true" style={{ fontSize: 10, color: 'var(--wn-text-muted, #94a3b8)' }}>{viewMenuOpen ? '▴' : '▾'}</span>
           </button>
         )}
-        <button type="button" className="wn-head-trigger" data-testid="wn-open-login-modal" aria-expanded={state.loginModalOpen} onClick={() => openLoginModal('everyday')}>
+        <button type="button" className="wn-head-trigger" data-testid="wn-open-login-modal" aria-expanded={state.loginModalOpen} onClick={() => openLoginModal('connected')}>
           <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: connDotColor }} /><span>连接</span>
         </button>
       </header>
@@ -454,7 +441,7 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
           {state.snapshot && state.snapshot.entities.length === 0 && (
             <ColdStartDiscoveryCard discovery={state.discovery} rescanning={state.rescanning} calendarDayCount={state.snapshot.calendarDays.length}
               topOffset={TIMELINE_HEADER_HEIGHT} bottomSafePadding={effectiveBottomSafePadding}
-              onConnectPlatform={(p) => openLoginModal('everyday', p)} onImportConfig={(p) => openLoginModal('maintainer', p)} onRescan={() => void handleSyncNow()} />
+              onConnectPlatform={(p) => openLoginModal('add', p)} onImportConfig={(p) => openLoginModal('team', p)} onRescan={() => void handleSyncNow()} />
           )}
           {state.snapshot && state.snapshot.entities.length > 0 && (
             <MapWayfindingBar pxPerDay={camera.pxPerDay} unscheduledEntities={layout?.unscheduledEntities ?? []} activePainCountByEntity={activePainCountByEntity}
@@ -484,10 +471,9 @@ export function WorkNerveV2App(props: WorkNerveV2AppProps): React.ReactElement {
         onApplyViewSpec={handleApplyViewSpec} onUndoView={handleUndoView} onJumpToday={handleJumpToday} onQueryFacts={handleQueryFacts}
         onLatchSession={handleLatchSession} onPromoteSession={handlePromoteSession} onSetTakeaway={store.setLastTakeaway} />
 
-      <UnifiedLoginModal open={state.loginModalOpen} initialTab={state.loginModalTab} sources={state.snapshot?.sources ?? []} evalTimeMs={evalTimeMs} prefill={loginPrefill} anchorRef={containerRef}
-        onClose={handleCloseLogin} onSubmitLogin={handleSubmitLogin} onProbeOss={handleProbeOss} onDryRunPortal={handleDryRunPortal}
-        onGitOpsAction={handleGitOpsAction} onGitOpsStatus={handleGitOpsStatus} onExportProfile={handleExportProfile} onImportProfile={handleImportProfile}
-        onDisconnectSource={handleDisconnectSource} onSyncNow={handleSyncNow} onLoadConnectedSources={handleLoadConnectedSources} onLoadDiagnostics={handleLoadDiagnostics} />
+      <UnifiedLoginModal open={state.loginModalOpen} initialTab={state.loginModalTab} sources={state.snapshot?.sources ?? []} evalTimeMs={evalTimeMs} prefill={loginPrefill}
+        discovery={state.discovery} dshCtx={dshCtx} anchorRef={containerRef} fetchJson={fetchJson} onRefresh={store.refresh}
+        onClose={handleCloseLogin} onSubmitLogin={handleSubmitLogin} onSyncNow={handleSyncNow} />
     </div>
   );
 }

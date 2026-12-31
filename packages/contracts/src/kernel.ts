@@ -499,7 +499,8 @@ export const WORKNERVE_V2_TOOL_NAMES = Object.freeze([
   'worknerve_query_facts',
   'worknerve_set_canvas_view',
   'worknerve_link_session',
-  'worknerve_sync_source'
+  'worknerve_sync_source',
+  'worknerve_register_source'
 ] as const);
 
 export type WorkNerveV2ToolName = (typeof WORKNERVE_V2_TOOL_NAMES)[number];

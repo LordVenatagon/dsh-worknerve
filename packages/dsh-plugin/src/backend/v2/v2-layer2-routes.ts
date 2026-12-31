@@ -1,3 +1,4 @@
+import { createDefaultAdapterRegistry, type AdapterDescriptorPublic } from './adapter-registry.ts';
 import {
   exportPersonalProfile,
   importPersonalProfile,
@@ -5,6 +6,7 @@ import {
   type EnterpriseSubscriptionSourceKind,
   type PersonalProfileExportInput,
   type PersonalProfileV2,
+  type PersonalSourceAsset,
   type SubscribeEnterpriseInput
 } from './enterprise-config-gitops.ts';
 import { WORKNERVE_V2_BASE_PATH, type V2RouterAdmission } from './v2-http-router.ts';
@@ -83,6 +85,34 @@ export type ConnectedSourceInventoryItem = Readonly<{
   authMode: string;
   baseUrl: string;
   health: string;
+  sourceId?: string;
+  name?: string;
+  origin?: 'personal' | 'team-package' | 'system-package' | 'local-discovery';
+  scope?: 'personal' | 'enterprise' | 'system';
+  requiresLocalApproval?: boolean;
+}>;
+
+export type AdaptersListResponse = Readonly<{
+  ok: true;
+  adapters: readonly AdapterDescriptorPublic[];
+  scopes: readonly ('personal' | 'enterprise' | 'system')[];
+  registeredSources: readonly PersonalSourceAsset[];
+  localSources: Readonly<{ dirs: readonly string[]; icsFiles: readonly string[] }>;
+}>;
+
+export type LocalAdapterActionResult = Readonly<{
+  ok: boolean;
+  status?: number;
+  reason?: string;
+  [key: string]: unknown;
+}>;
+
+export type RegisterAdapterActionResult = Readonly<{
+  ok: boolean;
+  status?: number;
+  reason?: string;
+  secretViolations?: readonly string[];
+  [key: string]: unknown;
 }>;
 
 export type ConnectedSourcesResponse = Readonly<{
@@ -124,6 +154,9 @@ export type V2Layer2RoutesDeps = Readonly<{
   applyImportedProfile?: (profile: PersonalProfileV2) => Promise<void> | void;
   getColdStartDiscovery?: () => Promise<ColdStartDiscoveryReport> | ColdStartDiscoveryReport;
   rescanColdStartDiscovery?: () => Promise<ColdStartDiscoveryReport> | ColdStartDiscoveryReport;
+  getAdapters?: () => Promise<AdaptersListResponse> | AdaptersListResponse;
+  manageLocalAdapter?: (input: Record<string, unknown>) => Promise<LocalAdapterActionResult> | LocalAdapterActionResult;
+  registerAdapterSource?: (input: Record<string, unknown>) => Promise<RegisterAdapterActionResult> | RegisterAdapterActionResult;
   fetchFn?: typeof fetch;
 }>;
 
@@ -252,8 +285,23 @@ const HANDLED_ROUTES = new Set([
   'GET /profile/export',
   'POST /profile/import',
   'GET /discovery',
-  'POST /discovery/rescan'
+  'POST /discovery/rescan',
+  'GET /adapters',
+  'POST /adapters/local',
+  'POST /adapters/register'
 ]);
+
+const DEFAULT_ADAPTER_DESCRIPTORS = createDefaultAdapterRegistry().list();
+
+function createDefaultAdaptersResponse(): AdaptersListResponse {
+  return Object.freeze({
+    ok: true,
+    adapters: DEFAULT_ADAPTER_DESCRIPTORS,
+    scopes: Object.freeze(['personal', 'enterprise', 'system'] as const),
+    registeredSources: Object.freeze([]),
+    localSources: Object.freeze({ dirs: Object.freeze([]), icsFiles: Object.freeze([]) })
+  });
+}
 
 function createDefaultColdStartDiscoveryReport(): ColdStartDiscoveryReport {
   return Object.freeze({
@@ -467,6 +515,38 @@ export function createWorkNerveV2Layer2Handler(deps: V2Layer2RoutesDeps) {
           ? await deps.rescanColdStartDiscovery()
           : (deps.getColdStartDiscovery ? await deps.getColdStartDiscovery() : createDefaultColdStartDiscoveryReport());
         sendJson(res, report, 200);
+        return true;
+      }
+
+      if (routeKey === 'GET /adapters') {
+        const payload = deps.getAdapters ? await deps.getAdapters() : createDefaultAdaptersResponse();
+        sendJson(res, payload, 200);
+        return true;
+      }
+
+      if (routeKey === 'POST /adapters/local') {
+        if (!deps.manageLocalAdapter) {
+          sendJson(res, { ok: false, code: 'not-configured', message: 'manageLocalAdapter handler not configured' }, 501);
+          return true;
+        }
+        const body = await readJsonBody(req);
+        const result = await deps.manageLocalAdapter(body);
+        const status = typeof result.status === 'number' && result.status >= 200 && result.status < 600
+          ? result.status : (result.ok ? 200 : 400);
+        sendJson(res, result, status);
+        return true;
+      }
+
+      if (routeKey === 'POST /adapters/register') {
+        if (!deps.registerAdapterSource) {
+          sendJson(res, { ok: false, code: 'not-configured', message: 'registerAdapterSource handler not configured' }, 501);
+          return true;
+        }
+        const body = await readJsonBody(req);
+        const result = await deps.registerAdapterSource(body);
+        const status = typeof result.status === 'number' && result.status >= 200 && result.status < 600
+          ? result.status : (result.ok ? 200 : (result.secretViolations?.length ? 422 : 400));
+        sendJson(res, result, status);
         return true;
       }
 

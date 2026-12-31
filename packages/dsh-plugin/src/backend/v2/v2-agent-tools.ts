@@ -9,7 +9,7 @@ import type { WorkNerveKernelV2 } from '@worknerve/core/structure';
 
 /**
  * Layer 3 Track B: Atomic Native Agent Tools (ADR-0008 v2).
- * Implements the 4 frozen native WorkNerve tools (`WORKNERVE_V2_TOOL_NAMES`)
+ * Implements the 5 frozen native WorkNerve tools (`WORKNERVE_V2_TOOL_NAMES`)
  * with bounded ViewSpec Undo (max 30), fail-closed validation, zero secrets/host-path
  * leakage, and zero legacy `ask-map-analyzer` regex routing.
  */
@@ -60,6 +60,7 @@ export type WorkNerveV2ToolboxDeps = Readonly<{
   kernel: WorkNerveKernelV2;
   proprioception?: ProprioceptionPort;
   syncSource?: (sourceId: string) => Promise<unknown> | unknown;
+  manageSource?: (args: Record<string, unknown>) => Promise<Readonly<Record<string, unknown>>> | Readonly<Record<string, unknown>>;
   syncCoordinator?: SyncCoordinatorPort;
   initialViewSpec?: Partial<Omit<ViewSpecV2, 'version'>>;
   nowMs?: () => number;
@@ -333,6 +334,23 @@ const TOOL_DEFINITIONS: readonly WorkNerveV2ToolDefinition[] = Object.freeze([
   }),
   makeToolDef(WORKNERVE_V2_TOOL_NAMES[3], 'Trigger an optional source sync callback or inspect SourceWatermark health and sanitized diagnostics (zero secrets/host paths).', {
     sourceId: { type: 'string' }
+  }),
+  makeToolDef(WORKNERVE_V2_TOOL_NAMES[4], 'List, register, or remove zero-secret read-only data sources (declarative HTTP/JSON mappings, external read-only Fact commands, system assets, or local dirs/.ics) after user confirmation. Never accepts secrets or shell wrappers.', {
+    action: { type: 'string', enum: ['list', 'register', 'remove', 'add-local', 'remove-local'] },
+    sourceId: { type: 'string' },
+    name: { type: 'string' },
+    kind: { type: 'string', enum: ['portal', 'external-command', 'gitlab', 'github', 'jenkins', 'ical', 'cli-gh', 'cli-glab', 'dir', 'ics'] },
+    scope: { type: 'string', enum: ['personal', 'system'] },
+    baseUrl: { type: 'string' },
+    spaceId: { type: 'string' },
+    systemSlug: { type: 'string' },
+    capabilityRef: { type: 'string' },
+    command: { type: 'string' },
+    args: { type: 'array', items: { type: 'string' } },
+    timeoutMs: { type: 'number' },
+    path: { type: 'string' },
+    portalConfig: { type: 'object' },
+    anchors: { type: 'object' }
   })
 ]);
 
@@ -549,6 +567,19 @@ export function createWorkNerveV2Toolbox(deps: WorkNerveV2ToolboxDeps): WorkNerv
     });
   };
 
+  const runRegisterSource = async (rawArgs: Record<string, unknown>): Promise<Readonly<Record<string, unknown>>> => {
+    if (!deps.manageSource) {
+      return Object.freeze({ ok: false, error: 'Source registration handler is not configured' });
+    }
+    try {
+      const res = await deps.manageSource(rawArgs);
+      if (res && typeof res === 'object') return Object.freeze({ ...res });
+      return Object.freeze({ ok: false, error: 'Invalid source registration result' });
+    } catch (err) {
+      return Object.freeze({ ok: false, error: sanitizeDiagnosticText(err instanceof Error ? err.message : String(err)).slice(0, 300) });
+    }
+  };
+
   const invoke = async (toolName: string, args: unknown, execCtx?: ToolInvokeContext): Promise<Readonly<Record<string, unknown>>> => {
     const plain = args == null ? {} : (typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : null);
     if (!plain) return Object.freeze({ ok: false, error: 'Tool arguments must be a JSON object' });
@@ -556,6 +587,7 @@ export function createWorkNerveV2Toolbox(deps: WorkNerveV2ToolboxDeps): WorkNerv
     if (toolName === 'worknerve_set_canvas_view') return applyViewSpec(plain);
     if (toolName === 'worknerve_link_session') return runLinkSession(plain, execCtx);
     if (toolName === 'worknerve_sync_source') return runSyncSource(plain);
+    if (toolName === 'worknerve_register_source') return runRegisterSource(plain);
     return Object.freeze({ ok: false, code: 'unknown-tool', error: `Unknown WorkNerve v2 tool: ${toolName}` });
   };
   return Object.freeze({

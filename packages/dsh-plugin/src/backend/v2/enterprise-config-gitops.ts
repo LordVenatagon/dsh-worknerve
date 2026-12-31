@@ -70,14 +70,52 @@ export type GitOpsRollbackResult =
   | Readonly<{ ok: true; subscription: EnterpriseSubscription; config: EnterpriseConfigV2; previous: EnterpriseSubscription | null; summary: string }>
   | Readonly<{ ok: false; reason: string }>;
 
+export type PersonalSourceAssetKind =
+  | 'gitlab' | 'github' | 'jenkins' | 'ical' | 'portal' | 'cli-gh' | 'cli-glab' | 'external-command';
+
+export type PersonalSourceAssetScope = 'personal' | 'system';
+
+export type SystemAdapterAnchors = Readonly<{
+  repos?: readonly string[];
+  jenkinsPrefixes?: readonly string[];
+  serviceNames?: readonly string[];
+}>;
+
+export type PersonalSourceAsset = Readonly<{
+  sourceId: string;
+  kind: PersonalSourceAssetKind;
+  name: string;
+  scope: PersonalSourceAssetScope;
+  readOnly: true;
+  systemSlug?: string;
+  anchors?: SystemAdapterAnchors;
+  baseUrl?: string;
+  spaceId?: string;
+  projectPath?: string;
+  jobPath?: string;
+  repo?: string;
+  deployFacet?: 'ci.deploy.sit' | 'ci.deploy.uat' | 'ci.deploy.prod';
+  anchorNodeId?: string;
+  portalConfig?: Readonly<Record<string, unknown>>;
+  capabilityRef?: string;
+  command?: string;
+  args?: readonly string[];
+  timeoutMs?: number;
+  intervalMs?: number;
+  enabled?: boolean;
+  requiresLocalApproval?: boolean;
+}>;
+
 export type PersonalProfileV2 = Readonly<{
   schemaVersion: typeof PERSONAL_PROFILE_SCHEMA_VERSION; exportedAt: string; subscription: EnterpriseSubscription | null;
   identityBindings: readonly PersonIdentityBinding[]; personalCalendars: readonly CalendarDayFacet[];
-  repoRemoteUrls: readonly string[]; preferences: Readonly<Record<string, unknown>>;
+  repoRemoteUrls: readonly string[]; personalSources?: readonly PersonalSourceAsset[];
+  preferences: Readonly<Record<string, unknown>>;
 }>;
 export type PersonalProfileExportInput = Readonly<{
   subscription?: EnterpriseSubscription | null; identityBindings?: readonly PersonIdentityBinding[];
   personalCalendars?: readonly CalendarDayFacet[]; repoRemoteUrls?: readonly string[];
+  personalSources?: readonly PersonalSourceAsset[];
   preferences?: Readonly<Record<string, unknown>>; nowIso?: () => string;
 }>;
 export type PersonalProfileImportResult =
@@ -94,7 +132,7 @@ export type EnterpriseGitOpsManagerOptions = Readonly<{
 }>;
 
 const FORBIDDEN_SECRET_KEY_RE =
-  /(?:password|passwd|secret|token|cookie|cookies|cookieheader|authorization|apikey|bearer|privatekey|sessionid|credential|credentials)$/i;
+  /(?:password|passwd|secret|token|cookie|cookies|cookie[-_]?header|authorization|api[-_]?key|access[-_]?key|bearer|private[-_]?key|session[-_]?id|credential|credentials)$/i;
 const ALLOWED_META_KEY_RE = /^(?:authMode|tokenHeaderName|tokenEnvVar|credentialRef|secretRef|cookieName)$/i;
 const SECRET_PATTERNS: readonly Readonly<{ label: string; re: RegExp }>[] = [
   { label: 'gitlab-pat', re: /\bglpat-[A-Za-z0-9_-]{8,}/ },
@@ -118,7 +156,14 @@ function canonicalJson(v: unknown): string {
   return '{' + Object.keys(rec).sort().map((k) => JSON.stringify(k) + ':' + canonicalJson(rec[k])).join(',') + '}';
 }
 
-function detectSecrets(val: unknown, path = '$', out: string[] = []): string[] {
+const CLI_SECRET_ARG_RE =
+  /(?:^|\s)(?:--?(?:token|password|passwd|secret|api[-_]?key|auth|cookie|bearer)(?:=|\s|$)|-H\s+['"]?(?:authorization|private-token|cookie|x-api-key)\s*:)/i;
+const CLI_SECRET_HEADER_ARG_RE = /^(?:authorization|private-token|cookie|x-api-key)\s*:/i;
+const PERSONAL_SOURCE_KINDS = new Set<PersonalSourceAssetKind>([
+  'gitlab', 'github', 'jenkins', 'ical', 'portal', 'cli-gh', 'cli-glab', 'external-command'
+]);
+
+export function detectSecrets(val: unknown, path = '$', out: string[] = []): string[] {
   if (typeof val === 'string') {
     for (const p of SECRET_PATTERNS) if (p.re.test(val)) out.push(`${path}: matched ${p.label}`);
     return out;
@@ -130,12 +175,23 @@ function detectSecrets(val: unknown, path = '$', out: string[] = []): string[] {
     if (!ALLOWED_META_KEY_RE.test(k) && FORBIDDEN_SECRET_KEY_RE.test(k) && v !== null && v !== undefined && v !== '') {
       out.push(`${next}: forbidden secret key`);
     }
+    if (k === 'args') {
+      if (typeof v === 'string' && (CLI_SECRET_ARG_RE.test(v) || CLI_SECRET_HEADER_ARG_RE.test(v.trim()))) {
+        out.push(`${next}: inline CLI secret flag`);
+      } else if (Array.isArray(v)) {
+        v.forEach((arg, idx) => {
+          if (typeof arg === 'string' && (CLI_SECRET_ARG_RE.test(arg) || CLI_SECRET_HEADER_ARG_RE.test(arg.trim()))) {
+            out.push(`${next}[${idx}]: inline CLI secret flag`);
+          }
+        });
+      }
+    }
     detectSecrets(v, next, out);
   }
   return out;
 }
 
-function scrubSecrets(val: unknown): unknown {
+export function scrubSecrets(val: unknown): unknown {
   if (typeof val === 'string') return SECRET_PATTERNS.some((p) => p.re.test(val)) ? '[REDACTED]' : val;
   if (!val || typeof val !== 'object') return val;
   if (Array.isArray(val)) return val.map(scrubSecrets);
@@ -203,7 +259,76 @@ function writeFileAtomic(targetPath: string, content: string): void {
 }
 
 const isGitUrl = (u: string): boolean => /\.git(?:$|\?)/i.test(u) || /^(?:ssh:\/\/|git@)/i.test(u);
-const isLocalDiskPath = (u: string): boolean => LOCAL_ABS_PATH_RE.test(u) || isAbsolute(u);
+export const isLocalDiskPath = (u: string): boolean =>
+  LOCAL_ABS_PATH_RE.test(u) || /^file:\/\//i.test(u.trim()) || isAbsolute(u);
+
+export function sanitizePersonalSourceForExport(src: PersonalSourceAsset): PersonalSourceAsset {
+  const scrubbed = (scrubSecrets(src) ?? {}) as Record<string, unknown>;
+  const safeBaseUrl = typeof scrubbed.baseUrl === 'string' && !isLocalDiskPath(scrubbed.baseUrl)
+    ? sanitizeRemoteUrl(scrubbed.baseUrl) : undefined;
+  const safeCommand = typeof scrubbed.command === 'string' && !isLocalDiskPath(scrubbed.command)
+    ? scrubbed.command.trim() : undefined;
+  const safeArgs = Array.isArray(scrubbed.args)
+    ? scrubbed.args.filter((a): a is string => typeof a === 'string' && !CLI_SECRET_ARG_RE.test(a))
+    : undefined;
+  const scope: PersonalSourceAssetScope = src.scope === 'system' ? 'system' : 'personal';
+  return Object.freeze({
+    sourceId: String(scrubbed.sourceId ?? src.sourceId).trim(),
+    kind: src.kind,
+    name: String(scrubbed.name ?? src.name).trim() || src.sourceId,
+    scope,
+    readOnly: true as const,
+    ...(typeof scrubbed.systemSlug === 'string' && scrubbed.systemSlug.trim() ? { systemSlug: scrubbed.systemSlug.trim() } : {}),
+    ...(src.anchors ? { anchors: scrubSecrets(src.anchors) as SystemAdapterAnchors } : {}),
+    ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
+    ...(typeof scrubbed.spaceId === 'string' && scrubbed.spaceId.trim() ? { spaceId: scrubbed.spaceId.trim() } : {}),
+    ...(typeof scrubbed.projectPath === 'string' && scrubbed.projectPath.trim() ? { projectPath: scrubbed.projectPath.trim() } : {}),
+    ...(typeof scrubbed.jobPath === 'string' && scrubbed.jobPath.trim() ? { jobPath: scrubbed.jobPath.trim() } : {}),
+    ...(typeof scrubbed.repo === 'string' && scrubbed.repo.trim() ? { repo: scrubbed.repo.trim() } : {}),
+    ...(src.deployFacet ? { deployFacet: src.deployFacet } : {}),
+    ...(typeof scrubbed.anchorNodeId === 'string' && scrubbed.anchorNodeId.trim() ? { anchorNodeId: scrubbed.anchorNodeId.trim() } : {}),
+    ...(scrubbed.portalConfig && typeof scrubbed.portalConfig === 'object' && !Array.isArray(scrubbed.portalConfig)
+      ? { portalConfig: scrubbed.portalConfig as Readonly<Record<string, unknown>> } : {}),
+    ...(typeof scrubbed.capabilityRef === 'string' && scrubbed.capabilityRef.trim() ? { capabilityRef: scrubbed.capabilityRef.trim() } : {}),
+    ...(safeCommand ? { command: safeCommand } : {}),
+    ...(safeArgs ? { args: Object.freeze(safeArgs) } : {}),
+    ...(typeof scrubbed.timeoutMs === 'number' ? { timeoutMs: scrubbed.timeoutMs } : {}),
+    ...(typeof scrubbed.intervalMs === 'number' ? { intervalMs: scrubbed.intervalMs } : {}),
+    ...(src.kind === 'external-command' ? { enabled: false, requiresLocalApproval: true } : { enabled: src.enabled !== false })
+  });
+}
+
+function validateImportedPersonalSources(rawList: unknown, errors: string[]): readonly PersonalSourceAsset[] {
+  if (rawList === undefined) return Object.freeze([]);
+  if (!Array.isArray(rawList)) { errors.push('personalSources must be an array'); return Object.freeze([]); }
+  const out: PersonalSourceAsset[] = [];
+  rawList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { errors.push(`personalSources[${idx}] must be an object`); return; }
+    const item = raw as Record<string, unknown>;
+    const sourceId = typeof item.sourceId === 'string' ? item.sourceId.trim() : '';
+    const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
+    if (!sourceId) errors.push(`personalSources[${idx}].sourceId is required`);
+    if (!PERSONAL_SOURCE_KINDS.has(kind as PersonalSourceAssetKind)) errors.push(`personalSources[${idx}].kind is unsupported: ${kind}`);
+    if (item.readOnly === false) errors.push(`personalSources[${idx}] must be readOnly`);
+    if (typeof item.baseUrl === 'string' && item.baseUrl.trim() && isLocalDiskPath(item.baseUrl)) {
+      errors.push(`personalSources[${idx}].baseUrl must not be a local disk path`);
+    }
+    if (typeof item.command === 'string' && item.command.trim() && isLocalDiskPath(item.command)) {
+      errors.push(`personalSources[${idx}].command must not contain a machine-local disk path`);
+    }
+    if (sourceId && PERSONAL_SOURCE_KINDS.has(kind as PersonalSourceAssetKind)) {
+      out.push(sanitizePersonalSourceForExport({
+        ...(item as unknown as PersonalSourceAsset),
+        sourceId,
+        kind: kind as PersonalSourceAssetKind,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : sourceId,
+        scope: item.scope === 'system' ? 'system' : 'personal',
+        readOnly: true
+      }));
+    }
+  });
+  return Object.freeze(out);
+}
 
 function extractQueryToken(urlOrPath: string, param = 'deploy_token'): string | undefined {
   if (!/^https?:\/\//i.test(urlOrPath)) return undefined;
@@ -218,11 +343,13 @@ export function exportPersonalProfile(input: PersonalProfileExportInput): Person
   const repoRemoteUrls = Array.from(new Set(
     (input.repoRemoteUrls ?? []).map((u) => sanitizeRemoteUrl(String(u))).filter((u) => u.length > 0 && !isLocalDiskPath(u))
   ));
+  const personalSources = (input.personalSources ?? []).map(sanitizePersonalSourceForExport);
   return Object.freeze({
     schemaVersion: PERSONAL_PROFILE_SCHEMA_VERSION, exportedAt: nowIso(), subscription: sub,
     identityBindings: Object.freeze((input.identityBindings ?? []).map((b) => scrubSecrets(b) as PersonIdentityBinding)),
     personalCalendars: Object.freeze((input.personalCalendars ?? []).map((c) => scrubSecrets(c) as CalendarDayFacet)),
     repoRemoteUrls: Object.freeze(repoRemoteUrls),
+    ...(personalSources.length > 0 ? { personalSources: Object.freeze(personalSources) } : {}),
     preferences: Object.freeze((scrubSecrets(input.preferences ?? {}) ?? {}) as Readonly<Record<string, unknown>>)
   });
 }
@@ -249,6 +376,7 @@ export function importPersonalProfile(rawJson: string | unknown): PersonalProfil
     }
   }
   if (!o.preferences || typeof o.preferences !== 'object' || Array.isArray(o.preferences)) errors.push('preferences must be an object');
+  const personalSources = validateImportedPersonalSources(o.personalSources, errors);
   const secretViolations = detectSecrets(o);
   if (secretViolations.length > 0) errors.push(`Personal profile must not contain secrets (${secretViolations.length} violation(s))`);
   if (errors.length > 0) return Object.freeze({ ok: false, errors: Object.freeze(errors), secretViolations: Object.freeze(secretViolations) });
@@ -262,6 +390,7 @@ export function importPersonalProfile(rawJson: string | unknown): PersonalProfil
       identityBindings: Object.freeze([...(o.identityBindings as PersonIdentityBinding[])]),
       personalCalendars: Object.freeze([...(o.personalCalendars as CalendarDayFacet[])]),
       repoRemoteUrls: Object.freeze((o.repoRemoteUrls as string[]).map(sanitizeRemoteUrl)),
+      ...(personalSources.length > 0 ? { personalSources } : {}),
       preferences: Object.freeze({ ...(o.preferences as Record<string, unknown>) })
     })
   });

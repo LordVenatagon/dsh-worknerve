@@ -671,20 +671,32 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForTimeout(180);
 
-  // 7) Single Unified Login Modal: open via [data-testid="wn-open-login-modal"] ("连接"), 0 raw <select>, GitLab -> token auto-switch!
+  // 7) Single Unified 3-Tab Data Source Modal: Tab 1 (已接入与本机) -> Tab 2 (接入数据源, AI-first + generic primitives, 0 preset dropdown) -> Tab 3 (团队配置与迁移)
   await page.locator('[data-testid="wn-open-login-modal"]').click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
   const modalSelects = await page.evaluate(() => document.querySelectorAll('select').length);
   assert.equal(modalSelects, 0, 'UnifiedLoginModal MUST have 0 raw <select>');
-  await page.locator('[data-testid="wn-login-platform"]').click();
-  await page.getByRole('option', { name: 'GitLab' }).click();
-  const authModeLabelAfterGitLab = await page.locator('[data-testid="wn-login-authmode"]').textContent();
-  assert.ok(
-    authModeLabelAfterGitLab && authModeLabelAfterGitLab.includes('Token'),
-    `Switching platform to gitlab must auto-switch authMode to token, got: ${authModeLabelAfterGitLab}`
-  );
-  await page.locator('[data-testid="wn-probe-oss-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const tab1 = page.locator('[data-testid="wn-login-tab-connected"]');
+  await tab1.waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await tab1.getAttribute('aria-selected'), 'true', 'Tab 1 (已接入与本机) must be active by default');
+  const localDisc = page.locator('[data-testid="wn-local-discovery-section"]');
+  await localDisc.waitFor({ state: 'visible', timeout: 5_000 });
+  const localDiscText = (await localDisc.textContent()) || '';
+  assert.equal(localDiscText.includes('GitLab CLI'), false, 'Tab 1 MUST NOT render hardcoded unauthenticated GitLab CLI card');
+  await page.locator('[data-testid="wn-btn-add-source"]').waitFor({ state: 'visible', timeout: 5_000 });
+
+  await page.locator('[data-testid="wn-btn-add-source"]').click();
+  await page.locator('[data-testid="wn-ai-scan-connect-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-import-custom-adapter-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-external-cmd-form"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Tab 2 MUST NOT render hardcoded platform preset dropdown');
+  const tab2DialogText = (await page.locator('[role="dialog"]').textContent()) || '';
+  assert.equal(tab2DialogText.includes('系统资产包'), false, 'Tab 2 MUST NOT expose ad-hoc system-pack upload/scope toggle (ADR-0006 §2.1)');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0, 'Tab 2 MUST have 0 raw <select>');
+
   await page.getByRole('tab', { name: /团队配置/ }).click();
+  await page.locator('[data-testid="wn-personal-migration-card"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0, 'Tab 3 MUST have 0 raw <select>');
   await page.keyboard.press('Escape');
 
   // 8) DSH light/dark theme switching (must sync BOTH CSS attribute AND Canvas 2D pixel brightness!)

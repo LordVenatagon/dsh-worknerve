@@ -42,6 +42,7 @@ export type V2UnifiedRouterDeps = Readonly<{
   painReflex?: PainReflexPort;
   renderContextMarkdown?: (frame: DeterministicContextFrameV2) => string;
   syncSource?: (sourceId: string) => Promise<unknown> | unknown;
+  manageSource?: (args: Record<string, unknown>) => Promise<Readonly<Record<string, unknown>>> | Readonly<Record<string, unknown>>;
   syncCoordinator?: SyncCoordinatorPort;
   initialViewSpec?: Partial<Omit<ViewSpecV2, 'version'>>;
   nowMs?: () => number;
@@ -80,6 +81,7 @@ function buildUnifiedStack(deps: V2UnifiedRouterDeps): {
     kernel: deps.kernel,
     ...(deps.proprioception ? { proprioception: deps.proprioception } : {}),
     ...(deps.syncSource ? { syncSource: deps.syncSource } : {}),
+    ...(deps.manageSource ? { manageSource: deps.manageSource } : {}),
     ...(deps.syncCoordinator ? { syncCoordinator: deps.syncCoordinator } : {}),
     ...(deps.initialViewSpec ? { initialViewSpec: deps.initialViewSpec } : {}),
     nowMs

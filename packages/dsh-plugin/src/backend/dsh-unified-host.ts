@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { KernelFactInput, PersonIdentityBinding, SessionBindingV2 } from '@worknerve/contracts/kernel';
 import { openWorkNerveKernelV2 } from '@worknerve/core/structure';
+import { createDefaultAdapterRegistry } from './v2/adapter-registry.ts';
 import { createAntiHerdSyncCoordinator } from './v2/anti-herd-sync.ts';
 import {
   createEnterpriseGitOpsManager,
@@ -10,6 +11,7 @@ import {
   sanitizeRemoteUrl,
   type PersonalProfileV2
 } from './v2/enterprise-config-gitops.ts';
+import { createPersonalSourceStore } from './v2/personal-source-store.ts';
 import { dryRunPortalMapping, type DeclarativePortalConfig } from './v2/portal-collector.ts';
 import { checkOssReachability, probeLocalCliTools, type ScannedLocalRepoSummary } from './v2/tier-collectors.ts';
 import {
@@ -22,7 +24,7 @@ import type {
   ColdStartDiscoveredTool, ColdStartDiscoveryReport, ConnectedSourceInventoryItem
 } from './v2/v2-layer2-routes.ts';
 import {
-  getSafeNextAuthorSeq, runEnterpriseSourceSync, runL0SyncSafe, scheduleActiveGitOpsSources
+  collectSyncTargets, getSafeNextAuthorSeq, runEnterpriseSourceSync, runL0SyncSafe, runLocalIcsSyncSafe, scheduleActiveGitOpsSources
 } from './v2/v2-host-sync-runner.ts';
 import { attachPainReflexHooks, createPainReflexController } from './v2/v2-pain-reflex.ts';
 import {
@@ -325,6 +327,8 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   const kernel = openWorkNerveKernelV2({ dbPath });
   const authStatePath = join(dataDir, 'auth-state.json');
   const sessionBindingsPath = join(dataDir, 'session-bindings.json');
+  const adapterRegistry = createDefaultAdapterRegistry();
+  const personalStore = createPersonalSourceStore(join(dataDir, 'personal-sources.json'));
   const staticCreds = new Map<string, StoredStaticCredentialRecord>();
   const hostCookies = new Map<string, StoredCookieRecord>();
   loadPersistedAuthState(authStatePath, staticCreds, hostCookies);
@@ -353,16 +357,35 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   });
 
   const syncCoordinator = createAntiHerdSyncCoordinator({ maxConcurrentPerHost: 2 });
+  const getActiveEnterpriseSourceIds = (): ReadonlySet<string> => {
+    const cfg = gitops.getStatus().activeConfig;
+    const ids = new Set<string>();
+    for (const s of cfg?.sources ?? []) {
+      const id = typeof s.sourceId === 'string' ? s.sourceId.trim() : (typeof s.id === 'string' ? s.id.trim() : '');
+      if (id) ids.add(id);
+    }
+    for (const m of cfg?.portalMappings ?? []) {
+      const id = typeof m.sourceId === 'string' ? m.sourceId.trim() : (typeof m.id === 'string' ? m.id.trim() : '');
+      if (id) ids.add(id);
+    }
+    return ids;
+  };
+  const collectAllLocalDirs = () => Array.from(new Set([...collectInitialWorkspaceRepos(ctx, config), ...personalStore.getState().localDirs]));
+  const syncDeps = (sourceId?: string) => ({
+    kernel, syncCoordinator, gitops, staticCreds, hostCookies,
+    registry: adapterRegistry, personalSources: personalStore.getState().sources,
+    ...(sourceId ? { sourceId } : {})
+  });
   const rescheduleEnterprise = () => {
     disposeGitOpsSchedules?.();
-    disposeGitOpsSchedules = scheduleActiveGitOpsSources({ kernel, syncCoordinator, gitops, staticCreds, hostCookies });
+    disposeGitOpsSchedules = scheduleActiveGitOpsSources(syncDeps());
   };
   const gitops = createEnterpriseGitOpsManager({
     stateDir: join(dataDir, 'gitops'),
     syncCoordinator,
     onConfigChanged: async () => {
       rescheduleEnterprise();
-      void runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+      void runEnterpriseSourceSync(syncDeps()).catch(() => {});
     }
   });
 
@@ -382,7 +405,8 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     const snap = kernel.getSnapshot(), calendarDayCount = snap.calendarDays.length;
     return Object.freeze({
       ...base, status: discoveryStatus, calendarReady: calendarDayCount > 0 || base.calendarReady, calendarDayCount,
-      connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: snap.entities.length
+      connectedPlatformCount: staticCreds.size + hostCookies.size + personalStore.getState().sources.length,
+      hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: snap.entities.length
     });
   };
 
@@ -391,25 +415,29 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     activeDiscoveryScans++;
     discoveryStatus = 'scanning';
     try {
-      const workspaceDirs = collectInitialWorkspaceRepos(ctx, config);
+      const workspaceDirs = collectAllLocalDirs();
       const shallow = scanWorkspaceShallowFiles(workspaceDirs);
       discoveredConfigFilePaths = shallow.configFilePathMap;
       const [l0, cliProbe] = await Promise.all([
         runL0SyncSafe({ kernel, repoPaths: workspaceDirs, includeCalendarDays }).catch(() => null),
         probeLocalCliTools().catch(() => null)
       ]);
+      const customIcsFiles = personalStore.getState().localIcsFiles;
+      if (customIcsFiles.length > 0) runLocalIcsSyncSafe(kernel, customIcsFiles);
       if (l0) lastL0Repos = l0.repos;
       const discoveredRepos = Object.freeze(lastL0Repos.map((r) => {
         const remoteHost = extractRemoteHost(r.remoteUrl);
         return Object.freeze({ repoName: r.repoName, branch: r.branch, ...(remoteHost ? { remoteHost } : {}) });
       }));
       const workspaceNames = Object.freeze(workspaceDirs.map((d) => basename(d.replace(/[\\/]+$/, '')) || 'workspace'));
+      const allIcsNames = Object.freeze(Array.from(new Set([...shallow.discoveredIcsFiles, ...customIcsFiles.map((p) => basename(p))])));
       const report = buildLiveDiscoveryReport(Object.freeze({
         ok: true, status: activeDiscoveryScans <= 1 ? 'ready' : 'scanning', scannedAtMs: Date.now(), calendarReady: false, calendarDayCount: 0,
         workspaceDirs: workspaceNames, discoveredRepos,
-        discoveredConfigFiles: shallow.discoveredConfigFiles, discoveredIcsFiles: shallow.discoveredIcsFiles,
+        discoveredConfigFiles: shallow.discoveredConfigFiles, discoveredIcsFiles: allIcsNames,
         signedInTools: mapDiscoveredCliTools(cliProbe),
-        connectedPlatformCount: staticCreds.size + hostCookies.size, hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: 0
+        connectedPlatformCount: staticCreds.size + hostCookies.size + personalStore.getState().sources.length,
+        hasTeamConfig: Boolean(gitops.getStatus().activeConfig), entityCount: 0
       }));
       if (gen === discoveryGen) lastDiscoveryReport = report;
       return lastDiscoveryReport;
@@ -422,12 +450,62 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   const hostRuntime = createWorkNerveV2HostRuntime({
     kernel, proprioception, painReflex, renderContextMarkdown: renderContextSectionMarkdown, syncCoordinator,
     admit: createFailClosedAdmitter(ctx),
+    manageSource: async (args) => {
+      const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'list';
+      if (action === 'list') {
+        return Object.freeze({
+          ok: true,
+          adapters: adapterRegistry.list().map((a) => ({ id: a.id, kind: a.kind, name: a.name, capabilityRef: a.capabilityRef ?? null })),
+          registeredSources: personalStore.getState().sources,
+          localSources: { dirs: personalStore.getState().localDirs, icsFiles: personalStore.getState().localIcsFiles },
+          discovery: buildLiveDiscoveryReport(lastDiscoveryReport)
+        });
+      }
+      if (action === 'add-local' || action === 'remove-local') {
+        const kind = args.kind === 'ics' ? 'ics' : args.kind === 'dir' ? 'dir' : '';
+        const rawPath = typeof args.path === 'string' ? args.path : '';
+        if (!kind || !rawPath.trim()) return Object.freeze({ ok: false, error: 'kind (dir | ics) and path are required' });
+        const mut = action === 'add-local' ? personalStore.addLocalPath(kind, rawPath) : personalStore.removeLocalPath(kind, rawPath);
+        if (!mut.ok) return Object.freeze({ ok: false, error: mut.reason });
+        if (kind === 'ics' && action === 'add-local') runLocalIcsSyncSafe(kernel, [mut.path]);
+        else await runColdStartDiscovery(false).catch(() => {});
+        return Object.freeze({ ok: true, kind, path: mut.path });
+      }
+      if (action === 'remove') {
+        const id = typeof args.sourceId === 'string' ? args.sourceId.trim() : '';
+        if (!id) return Object.freeze({ ok: false, error: 'sourceId is required' });
+        const removed = personalStore.removeSource(id);
+        rescheduleEnterprise();
+        return Object.freeze({ ok: true, removed, sourceId: id });
+      }
+      if (action === 'register') {
+        const reg = personalStore.registerSource(args, getActiveEnterpriseSourceIds());
+        if (!reg.ok) return Object.freeze({ ok: false, status: reg.status, error: reg.reason, ...(reg.secretViolations ? { secretViolations: reg.secretViolations } : {}) });
+        rescheduleEnterprise();
+        const syncedRaw = reg.source.enabled !== false && !reg.source.requiresLocalApproval
+          ? await Promise.race([
+              runEnterpriseSourceSync(syncDeps(reg.source.sourceId)).catch(() => null),
+              new Promise<null>((r) => { const t = setTimeout(() => r(null), 4_000); t.unref?.(); })
+            ])
+          : null;
+        const synced = syncedRaw ? Object.freeze({
+          ok: syncedRaw.ok, syncedCount: syncedRaw.syncedCount, acceptedCount: syncedRaw.acceptedCount, rejectedCount: syncedRaw.rejectedCount,
+          results: Object.freeze(syncedRaw.results.map((r) => Object.freeze({
+            sourceId: r.sourceId, kind: r.kind, origin: r.origin, ok: r.ok, skipped: r.skipped, notModified: r.notModified,
+            acceptedCount: r.acceptedCount, rejectedCount: r.rejectedCount,
+            ...(r.reason ? { reason: sanitizeDiagnosticText(r.reason) } : {})
+          })))
+        }) : null;
+        return Object.freeze({ ok: true, source: reg.source, ...(synced ? { synced } : {}) });
+      }
+      return Object.freeze({ ok: false, error: 'action must be list | register | remove | add-local | remove-local' });
+    },
     layer2: {
       submitLogin: async (input) => {
         const res = await authEngine.submitLogin(input as any);
         if (res.ok && !disposed) {
           rescheduleEnterprise();
-          const syncWork = runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+          const syncWork = runEnterpriseSourceSync(syncDeps()).catch(() => {});
           await Promise.race([syncWork, new Promise<void>((r) => { const t = setTimeout(r, 4_000); t.unref?.(); })]);
         }
         return res;
@@ -437,7 +515,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         const key = rawInput.trim();
         if (discoveredConfigFilePaths.has(key)) return discoveredConfigFilePaths.get(key) ?? null;
         if (!key.includes('..')) {
-          for (const dir of collectInitialWorkspaceRepos(ctx, config)) {
+          for (const dir of collectAllLocalDirs()) {
             const candidate = join(dir, key);
             if (existsSync(candidate)) return candidate;
           }
@@ -448,6 +526,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         const snap = kernel.getSnapshot();
         const now = snap.evalTimeMs;
         const connected: ConnectedSourceInventoryItem[] = [];
+        const coveredHosts = new Set<string>();
         const resolveWmHealth = (host: string, platform: string, explicitSourceId?: string): string => {
           const wm = snap.sources.find((s) =>
             (explicitSourceId && s.sourceId === explicitSourceId) ||
@@ -458,32 +537,59 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
           if (wm.health !== 'fresh') return wm.health;
           return wm.ttlMs > 0 && (now - wm.observedMs) > wm.ttlMs ? 'expired' : 'fresh';
         };
+        const activeCfg = gitops.getStatus().activeConfig;
+        const teamTargets = collectSyncTargets(activeCfg, new Map(), []);
+        for (const t of teamTargets) {
+          coveredHosts.add(`${t.kind}::${t.host}`);
+          const cred = staticCreds.get(`${t.host}::${t.kind}`) ?? staticCreds.get(t.host);
+          const cookie = hostCookies.get(t.host);
+          connected.push(Object.freeze({
+            key: `team::${t.sourceId}`, sourceId: t.sourceId, name: t.sourceId, host: t.host, platform: t.kind,
+            authMode: cred?.authMode ?? cookie?.authMode ?? 'token', baseUrl: sanitizeRemoteUrl(t.baseUrl),
+            health: resolveWmHealth(t.host, t.kind, t.sourceId), origin: 'team-package', scope: 'enterprise'
+          }));
+        }
+        for (const src of personalStore.getState().sources) {
+          const host = src.baseUrl ? normalizeHostKey(src.baseUrl) : (src.kind === 'cli-gh' ? 'cli:gh' : src.kind === 'cli-glab' ? 'cli:glab' : `cmd:${src.sourceId}`);
+          coveredHosts.add(`${src.kind}::${host}`);
+          const origin = src.scope === 'system' ? 'system-package' : (src.kind === 'cli-gh' || src.kind === 'cli-glab' ? 'local-discovery' : 'personal');
+          connected.push(Object.freeze({
+            key: `registered::${src.sourceId}`, sourceId: src.sourceId, name: src.name, host, platform: src.kind,
+            authMode: src.kind === 'external-command' ? 'local-command' : (src.kind.startsWith('cli-') ? 'local-cli' : 'token'),
+            baseUrl: src.baseUrl ? sanitizeRemoteUrl(src.baseUrl) : (src.command ?? host),
+            health: src.requiresLocalApproval ? 'offline' : resolveWmHealth(host, src.kind, src.sourceId),
+            origin, scope: src.scope, ...(src.requiresLocalApproval ? { requiresLocalApproval: true } : {})
+          }));
+        }
         for (const [key, cred] of staticCreds.entries()) {
           const platform = (cred.platformHint || 'api').toLowerCase();
+          if (coveredHosts.has(`${platform}::${cred.originHost}`)) continue;
           const rawUrl = cred.fields?.baseUrl?.trim() || `https://${cred.originHost}`;
           connected.push(Object.freeze({
             key, host: cred.originHost, platform, authMode: cred.authMode,
-            baseUrl: sanitizeRemoteUrl(rawUrl),
-            health: resolveWmHealth(cred.originHost, platform, cred.fields?.sourceId)
+            baseUrl: sanitizeRemoteUrl(rawUrl), health: resolveWmHealth(cred.originHost, platform, cred.fields?.sourceId),
+            origin: 'personal', scope: 'personal'
           }));
         }
         for (const [host, cookie] of hostCookies.entries()) {
+          if (coveredHosts.has(`portal::${host}`)) continue;
           const rawUrl = cookie.portalUrl?.trim() || `https://${host}`;
           const expiredByDate = cookie.expiresAt ? (Number.isFinite(Date.parse(cookie.expiresAt)) && Date.parse(cookie.expiresAt) <= now) : false;
-          const wmHealth = resolveWmHealth(host, 'portal');
           connected.push(Object.freeze({
             key: `cookie::${host}`, host, platform: 'portal', authMode: cookie.authMode,
-            baseUrl: sanitizeRemoteUrl(rawUrl),
-            health: expiredByDate ? 'expired' : wmHealth
+            baseUrl: sanitizeRemoteUrl(rawUrl), health: expiredByDate ? 'expired' : resolveWmHealth(host, 'portal'),
+            origin: 'personal', scope: 'personal'
           }));
         }
         return Object.freeze({ ok: true as const, connected: Object.freeze(connected), diagnosticsCount: kernel.listDiagnostics(50).length });
       },
       disconnectSource: ({ key, host, sourceId }) => {
-        const stripPfx = (raw: string) => raw.replace(/^(?:gitlab|jenkins|github|ical|portal):/i, '');
+        const stripPfx = (raw: string) => raw.replace(/^(?:gitlab|jenkins|github|ical|portal|registered|team)::?/i, '');
         const normHost = host ? normalizeHostKey(stripPfx(host)) : '';
         const normSourceHost = sourceId ? normalizeHostKey(stripPfx(sourceId)) : '';
         let removedCount = 0;
+        const regId = key?.startsWith('registered::') ? key.slice('registered::'.length) : sourceId;
+        if (regId && personalStore.removeSource(regId)) removedCount++;
         for (const [k, cred] of [...staticCreds.entries()]) {
           const plat = (cred.platformHint || '').toLowerCase();
           const inferredId = cred.fields?.sourceId || (plat ? `${plat}:${cred.originHost}` : cred.originHost);
@@ -510,6 +616,72 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         rescheduleEnterprise();
         return Object.freeze({ ok: true, removedCount });
       },
+      getAdapters: () => Object.freeze({
+        ok: true as const,
+        adapters: adapterRegistry.list(),
+        scopes: Object.freeze(['personal', 'enterprise', 'system'] as const),
+        registeredSources: personalStore.getState().sources,
+        localSources: Object.freeze({ dirs: personalStore.getState().localDirs, icsFiles: personalStore.getState().localIcsFiles })
+      }),
+      manageLocalAdapter: async (input) => {
+        const action = typeof input.action === 'string' ? input.action.trim().toLowerCase() : '';
+        if (action === 'add' || action === 'remove') {
+          const kind = input.kind === 'ics' ? 'ics' : input.kind === 'dir' ? 'dir' : '';
+          const rawPath = typeof input.path === 'string' ? input.path : '';
+          if (!kind || !rawPath.trim()) return Object.freeze({ ok: false, status: 400, reason: 'kind (dir | ics) and path are required' });
+          const mut = action === 'add' ? personalStore.addLocalPath(kind, rawPath) : personalStore.removeLocalPath(kind, rawPath);
+          if (!mut.ok) return mut;
+          if (kind === 'ics' && action === 'add') runLocalIcsSyncSafe(kernel, [mut.path]);
+          else await runColdStartDiscovery(false).catch(() => {});
+          return Object.freeze({ ...mut, discovery: buildLiveDiscoveryReport(lastDiscoveryReport) });
+        }
+        if (action === 'enable-cli' || action === 'disable-cli') {
+          const tool = input.tool === 'gh' || input.tool === 'glab' ? input.tool : '';
+          if (!tool) return Object.freeze({ ok: false, status: 400, reason: 'tool must be gh or glab' });
+          const cliSourceId = `cli:${tool}`;
+          if (action === 'disable-cli') {
+            const removed = personalStore.removeSource(cliSourceId);
+            rescheduleEnterprise();
+            return Object.freeze({ ok: true, status: 200, tool, enabled: false, removed });
+          }
+          const probe = await probeLocalCliTools().catch(() => null);
+          const statusObj = tool === 'gh' ? probe?.gh : probe?.glab;
+          if (!statusObj?.available || !statusObj.authenticated) {
+            return Object.freeze({ ok: false, status: 422, reason: `${tool} CLI is not available or not authenticated on this host` });
+          }
+          const reg = personalStore.registerSource({
+            sourceId: cliSourceId, kind: tool === 'gh' ? 'cli-gh' : 'cli-glab',
+            name: tool === 'gh' ? 'GitHub CLI (本机)' : 'GitLab CLI (本机)',
+            scope: 'personal', readOnly: true, capabilityRef: tool === 'gh' ? 'vcs.cli.gh' : 'vcs.cli.glab',
+            ...(typeof input.repo === 'string' && input.repo.trim() ? { repo: input.repo.trim() } : {}),
+            ...(typeof input.projectPath === 'string' && input.projectPath.trim() ? { projectPath: input.projectPath.trim() } : {})
+          }, getActiveEnterpriseSourceIds());
+          if (!reg.ok) return reg;
+          rescheduleEnterprise();
+          const synced = await runEnterpriseSourceSync(syncDeps(cliSourceId)).catch(() => null);
+          return Object.freeze({ ok: true, status: 200, tool, enabled: true, source: reg.source, synced });
+        }
+        return Object.freeze({ ok: false, status: 400, reason: 'action must be add | remove | enable-cli | disable-cli' });
+      },
+      registerAdapterSource: async (input) => {
+        if (input.action === 'remove') {
+          const id = typeof input.sourceId === 'string' ? input.sourceId.trim() : '';
+          if (!id) return Object.freeze({ ok: false, status: 400, reason: 'sourceId is required' });
+          const removed = personalStore.removeSource(id);
+          rescheduleEnterprise();
+          return Object.freeze({ ok: true, status: 200, removed, sourceId: id });
+        }
+        const reg = personalStore.registerSource(input, getActiveEnterpriseSourceIds());
+        if (!reg.ok) return reg;
+        rescheduleEnterprise();
+        const synced = reg.source.enabled !== false && !reg.source.requiresLocalApproval
+          ? await Promise.race([
+              runEnterpriseSourceSync(syncDeps(reg.source.sourceId)).catch(() => null),
+              new Promise<null>((r) => { const t = setTimeout(() => r(null), 4_000); t.unref?.(); })
+            ])
+          : null;
+        return Object.freeze({ ok: true, status: 200, source: reg.source, ...(synced ? { synced } : {}) });
+      },
       getDiagnostics: (limit) => {
         const diagnostics = kernel.listDiagnostics(limit).map((d) => {
           const safeDetail: Record<string, string | number | boolean | null> = {};
@@ -532,8 +704,8 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
       getColdStartDiscovery: () => buildLiveDiscoveryReport(lastDiscoveryReport),
       rescanColdStartDiscovery: async () => {
         await runColdStartDiscovery(false);
-        if (!disposed && (gitops.getStatus().activeConfig || staticCreds.size + hostCookies.size > 0)) {
-          await runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+        if (!disposed && (gitops.getStatus().activeConfig || staticCreds.size + hostCookies.size + personalStore.getState().sources.length > 0)) {
+          await runEnterpriseSourceSync(syncDeps()).catch(() => {});
         }
         return buildLiveDiscoveryReport(lastDiscoveryReport);
       },
@@ -560,6 +732,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
           subscription: gitops.getStatus().subscriptions.active,
           identityBindings, personalCalendars: snap.calendarDays,
           repoRemoteUrls: lastL0Repos.map((r) => r.remoteUrl).filter(Boolean),
+          personalSources: personalStore.getState().sources,
           preferences: { viewSpec: hostRuntime.toolbox.getViewSpec() }
         };
       },
@@ -574,6 +747,11 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         if (profile.subscription && !gitops.getStatus().subscriptions.active) {
           try { await gitops.subscribe({ sourceKind: profile.subscription.sourceKind, urlOrPath: profile.subscription.urlOrPath, ref: profile.subscription.pinnedRef, configSubpath: profile.subscription.configSubpath }); } catch { /* best-effort */ }
         }
+        if (profile.personalSources?.length) {
+          personalStore.mergeImportedSources(profile.personalSources, getActiveEnterpriseSourceIds());
+          rescheduleEnterprise();
+          void runEnterpriseSourceSync(syncDeps()).catch(() => {});
+        }
         const viewPref = profile.preferences?.viewSpec;
         if (viewPref && typeof viewPref === 'object' && !Array.isArray(viewPref)) {
           try { await hostRuntime.toolbox.invoke('worknerve_set_canvas_view', viewPref); } catch { /* best-effort */ }
@@ -583,15 +761,18 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     syncSource: async (sourceId) => {
       const target = (sourceId || 'all').trim();
       const l0 = target === 'l0-local-git' || target === 'all'
-        ? await runL0SyncSafe({ kernel, repoPaths: collectInitialWorkspaceRepos(ctx, config), includeCalendarDays: false })
+        ? await runL0SyncSafe({ kernel, repoPaths: collectAllLocalDirs(), includeCalendarDays: false })
         : null;
       if (l0) lastL0Repos = l0.repos;
-      const enterprise = target !== 'l0-local-git'
-        ? await runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies, ...(target !== 'all' ? { sourceId: target } : {}) })
+      const localIcs = target === 'all' && personalStore.getState().localIcsFiles.length > 0
+        ? runLocalIcsSyncSafe(kernel, personalStore.getState().localIcsFiles)
         : null;
-      const acceptedCount = (l0?.acceptedCount ?? 0) + (enterprise?.acceptedCount ?? 0);
-      const rejectedCount = (l0?.rejectedCount ?? 0) + (enterprise?.rejectedCount ?? 0);
-      const ok = (l0 ? l0.ok : true) && (enterprise ? enterprise.ok : true);
+      const enterprise = target !== 'l0-local-git'
+        ? await runEnterpriseSourceSync(syncDeps(target !== 'all' ? target : undefined))
+        : null;
+      const acceptedCount = (l0?.acceptedCount ?? 0) + (localIcs?.acceptedCount ?? 0) + (enterprise?.acceptedCount ?? 0);
+      const rejectedCount = (l0?.rejectedCount ?? 0) + (localIcs?.rejectedCount ?? 0) + (enterprise?.rejectedCount ?? 0);
+      const ok = (l0 ? l0.ok : true) && (localIcs ? localIcs.ok : true) && (enterprise ? enterprise.ok : true);
       return {
         ok, sourceId: target, acceptedCount, rejectedCount,
         summary: `Synced ${target}: accepted=${acceptedCount}, rejected=${rejectedCount}`,
@@ -642,9 +823,9 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
 
   // Non-blocking Day 1 zero-config cold-start environment discovery + GitOps/standalone schedule boot!
   void runColdStartDiscovery(true).catch(() => { discoveryStatus = 'ready'; });
-  if (gitops.getStatus().activeConfig || staticCreds.size > 0 || hostCookies.size > 0) {
+  if (gitops.getStatus().activeConfig || staticCreds.size > 0 || hostCookies.size > 0 || personalStore.getState().sources.length > 0) {
     rescheduleEnterprise();
-    void runEnterpriseSourceSync({ kernel, syncCoordinator, gitops, staticCreds, hostCookies }).catch(() => {});
+    void runEnterpriseSourceSync(syncDeps()).catch(() => {});
   }
 
   const disposeAll = () => {
@@ -657,7 +838,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
   };
   if (typeof ctx?.effect === 'function') ctx.effect(() => disposeAll);
 
-  return Object.freeze({ kernel, authEngine, syncCoordinator, gitops, proprioception, painReflex, hostRuntime, dispose: disposeAll });
+  return Object.freeze({ kernel, authEngine, syncCoordinator, gitops, adapterRegistry, personalStore, proprioception, painReflex, hostRuntime, dispose: disposeAll });
 }
 
 export async function apply(ctx: any, config?: UnifiedWorkbenchConfig): Promise<void> {

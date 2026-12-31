@@ -1,4 +1,5 @@
-import { basename } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import type {
   CalendarDayFacet, CalendarWorkStatus, CivilDate, ClaimFacet, ExternalPrincipalRef,
   KernelFactInput, KernelFactKind, KernelFactPayloadMap, SourceWatermark, WorkMode
@@ -571,32 +572,13 @@ function parseIcsCivilDate(raw: string | undefined): CivilDate | null {
   return `${m[1]}-${m[2]}-${m[3]}` as CivilDate;
 }
 
-export async function syncThinIcal(opts: SyncThinIcalOptions): Promise<ThinSyncResult> {
-  const nowMs = opts.nowMs ?? Date.now();
-  const ttlMs = opts.ttlMs ?? 10 * 60_000;
-  const endpoint = opts.baseUrl.trim();
-  const headers: Record<string, string> = { accept: 'text/calendar, text/plain, */*', ...(opts.extraHeaders ?? {}) };
-  if (opts.authHeader) headers.Authorization = opts.authHeader;
-  if (opts.etag) headers['If-None-Match'] = opts.etag;
+const MAX_LOCAL_ICS_BYTES = 5 * 1024 * 1024;
 
-  const emitter = createFactEmitter(opts.sourceId, opts.author ?? `adapter:${opts.sourceId}`, nowMs, opts.startAuthorSeq ?? 1);
-  const wm = (health: SourceWatermark['health'], httpStatus?: number, reason?: string): SourceWatermark => Object.freeze({
-    sourceId: opts.sourceId, kind: 't2-ical', health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs,
-    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(reason ? { reason } : {})
-  });
-  let res: Response;
-  try {
-    res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(endpoint, { method: 'GET', headers, signal: AbortSignal.timeout(15_000) });
-  } catch (err) {
-    return makeThinResult(emitter, false, false, wm('error', undefined, `iCal network error: ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`), opts.etag);
-  }
-  const nextEtag = res.headers.get('etag') ?? opts.etag;
-  if (res.status === 304) return makeThinResult(emitter, true, true, wm('fresh', 304), nextEtag);
-  if (res.status === 401 || res.status === 403 || !res.ok) {
-    return makeThinResult(emitter, false, false, wm(res.status === 401 || res.status === 403 ? 'expired' : 'error', res.status, `iCal HTTP ${res.status}`), nextEtag);
-  }
-
-  const text = await res.text();
+export function parseIcsTextToFacts(
+  text: string,
+  opts: Readonly<{ sourceId: string; spaceId: string; author: string; startAuthorSeq: number; nowMs: number }>
+): Readonly<{ facts: readonly KernelFactInput[]; entityCount: number }> {
+  const emitter = createFactEmitter(opts.sourceId, opts.author, opts.nowMs, opts.startAuthorSeq);
   const unfolded = text.replace(/\r?\n[ \t]/g, '');
   const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1, 101);
   let count = 0;
@@ -629,11 +611,61 @@ export async function syncThinIcal(opts: SyncThinIcalOptions): Promise<ThinSyncR
     emitter.push(`evt-${i}`, 'entity.claim', Object.freeze({
       entityId: `ical:${slugify(uid)}`, workMode: isFreeze ? 'release-train' : 'requirement',
       spaceId: opts.spaceId, title: summary.slice(0, 140), sourceId: opts.sourceId,
-      facet: 'portal.lifecycle', status: 'scheduled', observedMs: nowMs,
+      facet: 'portal.lifecycle', status: 'scheduled', observedMs: opts.nowMs,
       scheduleState: 'scheduled', startDate, plannedDate: endDate >= startDate ? endDate : startDate,
       rawMetadata: Object.freeze({ uid, isFreeze, isHoliday })
     }));
     count++;
   }
-  return finalizeThinSync(emitter, res, opts.sourceId, 't2-ical', nowMs, ttlMs, count, opts.etag);
+  return Object.freeze({ facts: Object.freeze(emitter.facts), entityCount: count });
+}
+
+export function collectLocalIcsFacts(
+  filePath: string,
+  opts?: Readonly<{ sourceId?: string; spaceId?: string; author?: string; startAuthorSeq?: number; nowMs?: number; ttlMs?: number }>
+): ThinSyncResult {
+  const resolved = resolve(filePath.trim()), nowMs = opts?.nowMs ?? Date.now(), ttlMs = opts?.ttlMs ?? 10 * 60_000;
+  const sourceId = opts?.sourceId ?? `local-ics:${slugify(basename(resolved))}`;
+  const author = opts?.author ?? `adapter:${sourceId}`, startAuthorSeq = opts?.startAuthorSeq ?? 1, spaceId = opts?.spaceId ?? 'space:local';
+  const singleWm = (health: SourceWatermark['health'], reason?: string): ThinSyncResult => {
+    const wm: SourceWatermark = Object.freeze({ sourceId, kind: 'l0-local-ics', health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, ...(reason ? { reason } : {}) });
+    return makeThinResult(createFactEmitter(sourceId, author, nowMs, startAuthorSeq), health === 'fresh', false, wm);
+  };
+  if (!existsSync(resolved)) return singleWm('offline', `Local ICS file not found: ${basename(resolved)}`);
+  try {
+    const st = statSync(resolved);
+    if (!st.isFile() || !resolved.toLowerCase().endsWith('.ics')) return singleWm('error', 'Target path must be a .ics file');
+    if (st.size > MAX_LOCAL_ICS_BYTES) return singleWm('error', `Local ICS file exceeds 5MB limit (${st.size} bytes)`);
+    const parsed = parseIcsTextToFacts(readFileSync(resolved, 'utf8'), { sourceId, spaceId, author, startAuthorSeq, nowMs });
+    const wm: SourceWatermark = Object.freeze({ sourceId, kind: 'l0-local-ics', health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, entityCount: parsed.entityCount });
+    const seq = startAuthorSeq + parsed.facts.length;
+    const wmFact: KernelFactInput = Object.freeze({ id: `${sourceId}:wm:${seq}`, author, authorKind: 'adapter', authorSeq: seq, occHlc: nowMs + seq, kind: 'source.watermark', payload: wm });
+    return Object.freeze({ ok: true, notModified: false, facts: Object.freeze([...parsed.facts, wmFact]), watermark: wm });
+  } catch (err) {
+    return singleWm('error', `Local ICS read error: ${(err instanceof Error ? err.message : String(err)).slice(0, 160)}`);
+  }
+}
+
+export async function syncThinIcal(opts: SyncThinIcalOptions): Promise<ThinSyncResult> {
+  const nowMs = opts.nowMs ?? Date.now(), ttlMs = opts.ttlMs ?? 10 * 60_000;
+  const headers: Record<string, string> = { accept: 'text/calendar, text/plain, */*', ...(opts.extraHeaders ?? {}) };
+  if (opts.authHeader) headers.Authorization = opts.authHeader;
+  if (opts.etag) headers['If-None-Match'] = opts.etag;
+  const author = opts.author ?? `adapter:${opts.sourceId}`, startAuthorSeq = opts.startAuthorSeq ?? 1;
+  const emitter = createFactEmitter(opts.sourceId, author, nowMs, startAuthorSeq);
+  const wm = (health: SourceWatermark['health'], httpStatus?: number, reason?: string): SourceWatermark => Object.freeze({
+    sourceId: opts.sourceId, kind: 't2-ical', health, observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs,
+    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(reason ? { reason } : {})
+  });
+  let res: Response;
+  try { res = await (opts.fetchImpl ?? ((u, init) => fetch(u, init)))(opts.baseUrl.trim(), { method: 'GET', headers, signal: AbortSignal.timeout(15_000) }); }
+  catch (err) { return makeThinResult(emitter, false, false, wm('error', undefined, `iCal network error: ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`), opts.etag); }
+  const nextEtag = res.headers.get('etag') ?? opts.etag;
+  if (res.status === 304) return makeThinResult(emitter, true, true, wm('fresh', 304), nextEtag);
+  if (res.status === 401 || res.status === 403 || !res.ok) return makeThinResult(emitter, false, false, wm(res.status === 401 || res.status === 403 ? 'expired' : 'error', res.status, `iCal HTTP ${res.status}`), nextEtag);
+  const parsed = parseIcsTextToFacts(await res.text(), { sourceId: opts.sourceId, spaceId: opts.spaceId, author, startAuthorSeq, nowMs });
+  const watermark: SourceWatermark = Object.freeze({ sourceId: opts.sourceId, kind: 't2-ical', health: 'fresh', observedMs: nowMs, watermarkAt: new Date(nowMs).toISOString(), ttlMs, httpStatus: res.status, entityCount: parsed.entityCount });
+  const seq = startAuthorSeq + parsed.facts.length;
+  const wmFact: KernelFactInput = Object.freeze({ id: `${opts.sourceId}:wm:${seq}`, author, authorKind: 'adapter', authorSeq: seq, occHlc: nowMs + seq, kind: 'source.watermark', payload: watermark });
+  return Object.freeze({ ok: true, notModified: false, ...(nextEtag ? { etag: nextEtag } : {}), facts: Object.freeze([...parsed.facts, wmFact]), watermark });
 }

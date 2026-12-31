@@ -23,6 +23,7 @@ export type ColdStartDiscoveryState = Readonly<{
   discoveredConfigFiles: readonly string[]; discoveredIcsFiles: readonly string[];
   signedInTools: readonly ColdStartDiscoveredTool[]; connectedPlatformCount: number; hasTeamConfig: boolean; entityCount: number;
 }>;
+export type LoginModalTab = 'connected' | 'add' | 'team' | 'everyday' | 'maintainer';
 export type WorkNerveV2ClientState = Readonly<{
   loading: boolean; error: string | null; snapshot: ProjectedWorkspaceSnapshot | null;
   discovery: ColdStartDiscoveryState | null; rescanning: boolean;
@@ -30,7 +31,7 @@ export type WorkNerveV2ClientState = Readonly<{
   spatialBackStack: readonly SpatialBackEntry[]; collapsedGroups: Readonly<Record<string, boolean>>;
   selectedEntityId: string | null; hoveredEntityId: string | null;
   sseConnected: boolean; sessions: readonly SessionBindingV2[];
-  loginModalOpen: boolean; loginModalTab: 'everyday' | 'maintainer';
+  loginModalOpen: boolean; loginModalTab: LoginModalTab;
   searchOpen: boolean; lastTakeaway: string | null; lastToast: string | null;
 }>;
 export type WorkNerveV2StoreOptions = Readonly<{
@@ -46,7 +47,7 @@ export type WorkNerveV2Store = Readonly<{
   enterVerticalLeaf: (entityId: string, cameraSnapshot: CameraAnchorSnapshot) => void;
   exitVerticalLeaf: () => SpatialBackEntry | null;
   toggleGroup: (groupId: string) => void; selectEntity: (id: string | null) => void; hoverEntity: (id: string | null) => void;
-  setLoginModal: (open: boolean, tab?: 'everyday' | 'maintainer') => void; setSearchOpen: (open: boolean) => void;
+  setLoginModal: (open: boolean, tab?: LoginModalTab) => void; setSearchOpen: (open: boolean) => void;
   setLastTakeaway: (text: string | null) => void; setLastToast: (text: string | null) => void;
   ackPain: (entityId: string, painId: string) => Promise<Readonly<{ ok: boolean; error?: string }>>;
   invokeTool: (toolName: string, args?: Record<string, unknown>, sessionId?: string) => Promise<Readonly<Record<string, unknown>>>;
@@ -165,7 +166,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     collapsedGroups: Object.freeze({ ...(memory.collapsedGroups ?? {}) }),
     selectedEntityId: initialViewSpec.focusEntityId ?? null, hoveredEntityId: null,
     sseConnected: false, sessions: Object.freeze([]),
-    loginModalOpen: false, loginModalTab: 'everyday', searchOpen: false, lastTakeaway: null, lastToast: null
+    loginModalOpen: false, loginModalTab: 'connected', searchOpen: false, lastTakeaway: null, lastToast: null
   });
 
   const listeners = new Set<() => void>(), localUndoStack: ViewSpecV2[] = [];
@@ -475,7 +476,7 @@ export function createWorkNerveV2Store(options: WorkNerveV2StoreOptions = {}): W
     toggleGroup: (groupId: string) => { setState({ collapsedGroups: Object.freeze({ ...state.collapsedGroups, [groupId]: !state.collapsedGroups[groupId] }) }); persistMemory(); },
     selectEntity: (id: string | null) => setState({ selectedEntityId: id }),
     hoverEntity: (id: string | null) => setState({ hoveredEntityId: id }),
-    setLoginModal: (open: boolean, tab?: 'everyday' | 'maintainer') => setState({ loginModalOpen: open, ...(tab ? { loginModalTab: tab } : {}) }),
+    setLoginModal: (open: boolean, tab?: LoginModalTab) => setState({ loginModalOpen: open, ...(tab ? { loginModalTab: tab } : {}) }),
     setSearchOpen: (open: boolean) => setState({ searchOpen: open }),
     setLastTakeaway: (text: string | null) => setState({ lastTakeaway: text }),
     setLastToast: (text: string | null) => setState({ lastToast: text }),
