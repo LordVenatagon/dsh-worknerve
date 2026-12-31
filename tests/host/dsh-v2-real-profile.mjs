@@ -402,17 +402,21 @@ try {
   assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Focused re-auth must NOT render hardcoded platform preset dropdown');
   assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
 
-  // Return to Tab 2 normal generic mode (AI scan + JSON import + external command)
+  // Return to Tab 2 normal AI-first mode (manual JSON import & external command collapsed by default)
   await page.getByRole('button', { name: /返回通用接入/ }).click();
   await page.locator('[data-testid="wn-ai-scan-connect-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
-  await page.locator('[data-testid="wn-import-custom-adapter-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
-  await page.locator('[data-testid="wn-external-cmd-form"]').waitFor({ state: 'visible', timeout: 5_000 });
-  assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Tab 2 must NOT render hardcoded platform preset dropdown');
-  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
+  assert.equal(await page.locator('[data-testid="wn-import-custom-adapter-btn"]').count(), 0, 'Manual JSON import must be collapsed by default in Tab 2');
+  assert.equal(await page.locator('[data-testid="wn-external-cmd-form"]').count(), 0, 'Manual external command form must be collapsed by default in Tab 2');
   if (modalScreenshotDir) {
     await page.waitForTimeout(180);
     await page.screenshot({ path: join(modalScreenshotDir, 'modal-tab2-light.png') });
   }
+  await page.locator('[data-testid="wn-advanced-manual-toggle"]').click();
+  await page.locator('[data-testid="wn-import-custom-adapter-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-external-cmd-form"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="wn-advanced-manual-toggle"]').click();
+  assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Tab 2 must NOT render hardcoded platform preset dropdown');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('select').length), 0);
 
   await page.getByRole('tab', { name: /团队配置/ }).click();
   await page.locator('[data-testid="wn-personal-migration-card"]').waitFor({ state: 'visible', timeout: 5_000 });

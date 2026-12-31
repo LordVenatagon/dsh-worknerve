@@ -16,10 +16,10 @@ export type UnifiedGitOpsAction = 'subscribe' | 'check-update' | 'update' | 'rol
 export type AdapterScope = 'personal' | 'enterprise' | 'system';
 
 export type RegisteredSourceAsset = Readonly<{
-  sourceId: string; kind: string; name: string; scope: 'personal' | 'system'; readOnly: true;
+  sourceId: string; kind: string; name: string; scope: 'personal'; readOnly: true;
   baseUrl?: string; spaceId?: string; projectPath?: string; jobPath?: string; repo?: string;
   command?: string; args?: readonly string[]; timeoutMs?: number; intervalMs?: number;
-  capabilityRef?: string; systemSlug?: string; enabled?: boolean; requiresLocalApproval?: boolean;
+  capabilityRef?: string; enabled?: boolean; requiresLocalApproval?: boolean;
   [k: string]: unknown;
 }>;
 export type AdaptersListPayload = Readonly<{
@@ -337,7 +337,7 @@ export function TeamConfigAndMigrationTab({
       const personalSources = Array.isArray(prof.personalSources) ? prof.personalSources : [];
       const extCount = personalSources.filter((s) => (s as Record<string, unknown>)?.kind === 'external-command').length;
       setExportedProfileJson(JSON.stringify(prof, null, 2));
-      setExportSummary(`已导出 ${personalSources.length} 个自建/系统数据源${extCount > 0 ? `（含 ${extCount} 个外部命令，跨机导入后需本机批准）` : ''} · 零凭据、零本机路径`);
+      setExportSummary(`已导出 ${personalSources.length} 个自建数据源${extCount > 0 ? `（含 ${extCount} 个外部命令，跨机导入后需本机批准）` : ''} · 零凭据、零本机路径`);
     } catch (err) { setExportedProfileJson(`导出失败：${err instanceof Error ? err.message : String(err)}`); setExportSummary(null); }
   };
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -409,7 +409,7 @@ export function TeamConfigAndMigrationTab({
           </div>
         </div>
         <div style={{ fontSize: 11, color: 'var(--wn-text-secondary, #526072)', lineHeight: 1.45 }}>
-          导出团队订阅指针、自建/系统只读数据源与工作台偏好，自动剥离所有凭据与本机路径。跨机导入后的外部命令源默认隔离，需在「已接入与本机」中手动点击「本机批准」后才可运行。
+          导出团队订阅指针、自建只读数据源与工作台偏好，自动剥离所有凭据与本机路径。跨机导入后的外部命令源默认隔离，需在「已接入与本机」中手动点击「本机批准」后才可运行。
         </div>
         {exportSummary ? <div data-testid="wn-export-profile-summary" style={{ fontSize: 11, fontWeight: 600, color: 'var(--wn-accent, #0b7a6b)' }}>{exportSummary}</div> : null}
         {profileImportMsg ? <div data-testid="wn-import-profile-status" style={{ fontSize: 11, color: 'var(--wn-text-secondary, #526072)' }}>{profileImportMsg}</div> : null}

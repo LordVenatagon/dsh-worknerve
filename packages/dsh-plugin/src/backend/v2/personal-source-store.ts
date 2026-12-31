@@ -5,14 +5,12 @@ import {
   detectSecrets,
   sanitizeRemoteUrl,
   type PersonalSourceAsset,
-  type PersonalSourceAssetKind,
-  type PersonalSourceAssetScope,
-  type SystemAdapterAnchors
+  type PersonalSourceAssetKind
 } from './enterprise-config-gitops.ts';
 
 /**
- * Atomic Zero-Secret Store for Personal/System Registered Sources & Custom Local Paths.
- * Persists `personal-sources.json` cleanly outside `dsh-unified-host.ts` to prevent host bloat.
+ * Atomic Zero-Secret Store for Personal Registered Sources & Custom Local Paths.
+ * System-level and enterprise adapters use independent Git/GitOps repos (ADR-0005 / ADR-0006 §2.1).
  */
 
 export type PersistedPersonalSourcesState = Readonly<{
@@ -68,15 +66,6 @@ function parseArgsList(raw: unknown): readonly string[] | undefined {
   return undefined;
 }
 
-function parseAnchors(raw: unknown): SystemAdapterAnchors | undefined {
-  const rec = asRec(raw);
-  if (!rec) return undefined;
-  const list = (k: string) => Array.isArray(rec[k]) ? Object.freeze(rec[k].map((x) => String(x).trim()).filter(Boolean)) : undefined;
-  const repos = list('repos'), jenkinsPrefixes = list('jenkinsPrefixes'), serviceNames = list('serviceNames');
-  if (!repos?.length && !jenkinsPrefixes?.length && !serviceNames?.length) return undefined;
-  return Object.freeze({ ...(repos?.length ? { repos } : {}), ...(jenkinsPrefixes?.length ? { jenkinsPrefixes } : {}), ...(serviceNames?.length ? { serviceNames } : {}) });
-}
-
 export function createPersonalSourceStore(filePath: string) {
   let state: PersistedPersonalSourcesState = Object.freeze({ version: 1, sources: Object.freeze([]), localDirs: Object.freeze([]), localIcsFiles: Object.freeze([]) });
 
@@ -85,7 +74,7 @@ export function createPersonalSourceStore(filePath: string) {
     try {
       const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<PersistedPersonalSourcesState>;
       const sources = Array.isArray(raw?.sources)
-        ? raw.sources.filter((s): s is PersonalSourceAsset => Boolean(s && typeof s.sourceId === 'string' && ALLOWED_KINDS.has(s.kind)))
+        ? raw.sources.filter((s): s is PersonalSourceAsset => Boolean(s && typeof s.sourceId === 'string' && s.scope === 'personal' && ALLOWED_KINDS.has(s.kind)))
         : [];
       const localDirs = Array.isArray(raw?.localDirs) ? raw.localDirs.filter((d): d is string => typeof d === 'string' && d.trim().length > 0) : [];
       const localIcsFiles = Array.isArray(raw?.localIcsFiles) ? raw.localIcsFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0) : [];
@@ -144,10 +133,18 @@ export function createPersonalSourceStore(filePath: string) {
       return Object.freeze({ ok: false, status: 422, reason: 'Only readOnly adapters can be registered in WorkNerve v2' });
     }
     const rawScope = readStr(raw, 'scope') ?? 'personal';
-    if (rawScope !== 'personal' && rawScope !== 'system') {
-      return Object.freeze({ ok: false, status: 422, reason: `Unsupported scope "${rawScope}" (use 'personal' or 'system'; enterprise packages use GitOps)` });
+    if (rawScope === 'system') {
+      return Object.freeze({
+        ok: false, status: 422,
+        reason: 'System-level adapters (scope: "system") must be maintained via independent Git/GitOps repositories per ADR-0006 §2.1, not local personal registration'
+      });
     }
-    const scope: PersonalSourceAssetScope = rawScope;
+    if (rawScope !== 'personal') {
+      return Object.freeze({
+        ok: false, status: 422,
+        reason: `Unsupported scope "${rawScope}" (only 'personal' is allowed for local registration; enterprise and system packages use GitOps)`
+      });
+    }
     const secretViolations = detectSecrets(raw);
     if (secretViolations.length > 0) {
       return Object.freeze({ ok: false, status: 422, reason: `Adapter configuration must not contain secrets (${secretViolations.length} violation(s))`, secretViolations });
@@ -168,8 +165,7 @@ export function createPersonalSourceStore(filePath: string) {
       return Object.freeze({ ok: false, status: 409, reason: `sourceId "${sourceId}" is owned by the active team package and cannot be shadowed` });
     }
 
-    const systemSlug = scope === 'system' ? (readStr(raw, 'systemSlug') ?? sourceId.replace(/[^a-z0-9._-]+/gi, '-').toLowerCase()) : undefined;
-    const defaultSpaceId = scope === 'system' ? `space:system:${systemSlug}` : `space:personal:${sourceId}`;
+    const defaultSpaceId = `space:personal:${sourceId}`;
     const spaceId = readStr(raw, 'spaceId') ?? readStr(portalRec, 'spaceId') ?? defaultSpaceId;
     const rawBaseUrl = readStr(raw, 'baseUrl', 'url') ?? readStr(portalRec, 'baseUrl', 'url');
     const baseUrl = rawBaseUrl ? sanitizeRemoteUrl(rawBaseUrl) : undefined;
@@ -205,10 +201,8 @@ export function createPersonalSourceStore(filePath: string) {
       sourceId,
       kind: kindStr,
       name: readStr(raw, 'name') ?? (kindStr === 'cli-gh' ? 'GitHub CLI (本机)' : kindStr === 'cli-glab' ? 'GitLab CLI (本机)' : sourceId),
-      scope,
+      scope: 'personal',
       readOnly: true,
-      ...(systemSlug ? { systemSlug } : {}),
-      ...(parseAnchors(raw.anchors) ? { anchors: parseAnchors(raw.anchors) } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       spaceId,
       ...(readStr(raw, 'projectPath') ? { projectPath: readStr(raw, 'projectPath') } : {}),

@@ -5,7 +5,7 @@ import type {
   ScheduleRevisionPayload, SourceWatermark, WorkMode
 } from '@worknerve/contracts/kernel';
 import {
-  detectSecrets, scrubSecrets, type PersonalSourceAssetKind, type SystemAdapterAnchors
+  detectSecrets, scrubSecrets, type PersonalSourceAssetKind
 } from './enterprise-config-gitops.ts';
 import { collectPortalFacts, type DeclarativePortalConfig, type PortalFetchLike } from './portal-collector.ts';
 import { execSilentCommand } from './silent-exec.ts';
@@ -58,9 +58,42 @@ export type AdapterSyncTarget = Readonly<{
   args?: readonly string[];
   timeoutMs?: number;
   capabilityRef?: string;
-  systemSlug?: string;
-  anchors?: SystemAdapterAnchors;
 }>;
+
+export const DEV_CLI_PROBE_CANDIDATES = Object.freeze([
+  'git', 'gh', 'glab', 'kubectl', 'docker', 'helm', 'az', 'gcloud', 'aws', 'tea', 'acli'
+] as const);
+
+export type InstalledDevCliInfo = Readonly<{
+  tool: string;
+  available: true;
+  authenticated?: boolean;
+}>;
+
+/**
+ * Fast, silent, non-interactive PATH presence check for real dev CLIs (< 1.5s, zero console windows).
+ * Returns ONLY executables genuinely present on this host; never fabricates uninstalled tools.
+ */
+export async function probeInstalledDevClis(
+  options?: Readonly<{
+    exec?: SilentExecFn;
+    candidates?: readonly string[];
+    authByTool?: Readonly<Record<string, boolean | undefined>>;
+    timeoutMs?: number;
+  }>
+): Promise<readonly InstalledDevCliInfo[]> {
+  const run = options?.exec ?? execSilentCommand;
+  const candidates = options?.candidates ?? DEV_CLI_PROBE_CANDIDATES;
+  const timeoutMs = Math.min(1_200, Math.max(250, options?.timeoutMs ?? 900));
+  const lookupCmd = process.platform === 'win32' ? 'where.exe' : 'which';
+  const results = await Promise.all(candidates.map(async (tool) => {
+    const res = await run({ command: lookupCmd, args: [tool], timeoutMs, maxOutputBytes: 4_096 }).catch(() => null);
+    if (!res?.ok || !res.stdout.trim()) return null;
+    const auth = options?.authByTool?.[tool];
+    return Object.freeze({ tool, available: true as const, ...(typeof auth === 'boolean' ? { authenticated: auth } : {}) });
+  }));
+  return Object.freeze(results.filter((item): item is InstalledDevCliInfo => item !== null));
+}
 
 export type AdapterSyncContext = Readonly<{
   target: AdapterSyncTarget;

@@ -222,19 +222,19 @@ export function collectSyncTargets(
     byId.set(cfg.sourceId, Object.freeze({ kind: 'portal', sourceId: cfg.sourceId, host: normalizeHostKey(cfg.baseUrl), baseUrl: cfg.baseUrl, spaceId: cfg.spaceId, scope: 'enterprise', origin: 'team-package', intervalMs, portalConfig: cfg }));
   }
 
-  // 2. Registered personal & read-only system assets (never shadow enterprise sourceIds; skip quarantined/disabled)
+  // 2. Registered personal assets (never shadow enterprise sourceIds; skip quarantined/disabled)
   for (const src of personalSources) {
     if (src.enabled === false || src.requiresLocalApproval === true) continue;
     if (byId.has(src.sourceId)) continue;
-    const origin: AdapterOrigin = src.scope === 'system' ? 'system-package' : (src.kind === 'cli-gh' || src.kind === 'cli-glab' ? 'local-discovery' : 'personal');
+    const origin: AdapterOrigin = src.kind === 'cli-gh' || src.kind === 'cli-glab' ? 'local-discovery' : 'personal';
     const intervalMs = src.intervalMs && src.intervalMs >= 5_000 ? src.intervalMs : DEFAULT_POLL_MS;
-    const spaceId = src.spaceId ?? `space:${src.scope}:${src.sourceId}`;
+    const spaceId = src.spaceId ?? `space:personal:${src.sourceId}`;
     const portalConfig = src.kind === 'portal' && src.portalConfig ? extractPortalConfig(src.portalConfig as Record<string, unknown>, src.baseUrl) : null;
     if (src.kind === 'portal' && !portalConfig) continue;
     const baseUrl = portalConfig?.baseUrl ?? src.baseUrl ?? (src.kind === 'cli-gh' ? 'https://github.com' : src.kind === 'cli-glab' ? 'https://gitlab.com' : 'local://adapter');
     const host = src.kind === 'external-command' ? `cmd:${src.sourceId}` : (src.kind === 'cli-gh' ? 'cli:gh' : src.kind === 'cli-glab' ? 'cli:glab' : normalizeHostKey(baseUrl));
     byId.set(src.sourceId, Object.freeze({
-      kind: src.kind, sourceId: src.sourceId, host, baseUrl, spaceId, scope: src.scope, origin, intervalMs,
+      kind: src.kind, sourceId: src.sourceId, host, baseUrl, spaceId, scope: 'personal', origin, intervalMs,
       ...(src.projectPath ? { projectPath: src.projectPath } : {}),
       ...(src.jobPath ? { jobPath: src.jobPath } : {}),
       ...(src.repo ? { repo: src.repo } : {}),
@@ -244,9 +244,7 @@ export function collectSyncTargets(
       ...(src.command ? { command: src.command } : {}),
       ...(src.args ? { args: src.args } : {}),
       ...(src.timeoutMs ? { timeoutMs: src.timeoutMs } : {}),
-      ...(src.capabilityRef ? { capabilityRef: src.capabilityRef } : {}),
-      ...(src.systemSlug ? { systemSlug: src.systemSlug } : {}),
-      ...(src.anchors ? { anchors: src.anchors } : {})
+      ...(src.capabilityRef ? { capabilityRef: src.capabilityRef } : {})
     }));
   }
 

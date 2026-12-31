@@ -687,6 +687,9 @@ test('Layer 4 Zero-Mock Real-Bundle E2E: dist/dsh/host.js + dist/dsh/client.js o
 
   await page.locator('[data-testid="wn-btn-add-source"]').click();
   await page.locator('[data-testid="wn-ai-scan-connect-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('[data-testid="wn-import-custom-adapter-btn"]').count(), 0, 'Manual JSON import must be collapsed by default in Tab 2');
+  assert.equal(await page.locator('[data-testid="wn-external-cmd-form"]').count(), 0, 'Manual external command form must be collapsed by default in Tab 2');
+  await page.locator('[data-testid="wn-advanced-manual-toggle"]').click();
   await page.locator('[data-testid="wn-import-custom-adapter-btn"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.locator('[data-testid="wn-external-cmd-form"]').waitFor({ state: 'visible', timeout: 5_000 });
   assert.equal(await page.locator('[data-testid="wn-login-platform"]').count(), 0, 'Tab 2 MUST NOT render hardcoded platform preset dropdown');

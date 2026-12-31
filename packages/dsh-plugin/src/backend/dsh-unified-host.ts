@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { KernelFactInput, PersonIdentityBinding, SessionBindingV2 } from '@worknerve/contracts/kernel';
 import { openWorkNerveKernelV2 } from '@worknerve/core/structure';
-import { createDefaultAdapterRegistry } from './v2/adapter-registry.ts';
+import { createDefaultAdapterRegistry, probeInstalledDevClis } from './v2/adapter-registry.ts';
 import { createAntiHerdSyncCoordinator } from './v2/anti-herd-sync.ts';
 import {
   createEnterpriseGitOpsManager,
@@ -311,6 +311,59 @@ function scanWorkspaceShallowFiles(workspaceDirs: readonly string[]) {
   };
 }
 
+async function extractMountedMcpServerNames(ctx: any): Promise<readonly string[]> {
+  const names = new Set<string>();
+  const addName = (raw: unknown) => {
+    if (typeof raw === 'string') {
+      const clean = raw.trim();
+      if (clean && clean.length <= 120) names.add(clean);
+      return;
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const rec = raw as Record<string, unknown>;
+      for (const k of ['name', 'id', 'serverName', 'serverId']) {
+        if (typeof rec[k] === 'string' && (rec[k] as string).trim()) {
+          names.add((rec[k] as string).trim().slice(0, 120));
+          return;
+        }
+      }
+    }
+  };
+  const inspectContainer = (container: unknown) => {
+    if (!container) return;
+    if (Array.isArray(container)) { for (const item of container) addName(item); return; }
+    if (container instanceof Map) { for (const k of container.keys()) addName(k); return; }
+    if (typeof container === 'object') {
+      const rec = container as Record<string, unknown>;
+      if (Array.isArray(rec.servers)) { for (const item of rec.servers) addName(item); return; }
+      if (Array.isArray(rec.items)) { for (const item of rec.items) addName(item); return; }
+      for (const k of Object.keys(rec)) addName(k);
+    }
+  };
+  for (const svcName of ['mcpManager', 'mcp', 'mcpHub']) {
+    const svc = safeGetService(ctx, svcName);
+    if (!svc) continue;
+    for (const method of ['listServers', 'getServers', 'list']) {
+      if (typeof svc[method] === 'function') {
+        try {
+          const rawRes = svc[method]();
+          const resolved = rawRes && typeof (rawRes as Promise<unknown>).then === 'function'
+            ? await Promise.race([
+                (rawRes as Promise<unknown>).catch(() => null),
+                new Promise<null>((r) => { const t = setTimeout(() => r(null), 500); t.unref?.(); })
+              ])
+            : rawRes;
+          inspectContainer(resolved);
+        } catch { /* non-fatal */ }
+      }
+    }
+    for (const prop of ['servers', 'clients', 'mountedServers']) {
+      try { inspectContainer(svc[prop]); } catch { /* non-fatal */ }
+    }
+  }
+  return Object.freeze([...names].sort().slice(0, 50));
+}
+
 function mapDiscoveredCliTools(probe: Awaited<ReturnType<typeof probeLocalCliTools>> | null): readonly ColdStartDiscoveredTool[] {
   if (!probe) return Object.freeze([]);
   return Object.freeze([
@@ -447,18 +500,68 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
     }
   };
 
+  const collectHostDiscoverySnapshot = async () => {
+    const workspaceDirs = collectAllLocalDirs();
+    if (lastL0Repos.length === 0 && workspaceDirs.length > 0) {
+      const l0 = await runL0SyncSafe({ kernel, repoPaths: workspaceDirs, includeCalendarDays: false }).catch(() => null);
+      if (l0) lastL0Repos = l0.repos;
+    }
+    const authByTool: Record<string, boolean | undefined> = {};
+    for (const t of lastDiscoveryReport.signedInTools) authByTool[t.tool] = t.authenticated;
+    const [installedClis, mcpServers] = await Promise.all([
+      probeInstalledDevClis({ authByTool, timeoutMs: 900 }).catch(() => Object.freeze([])),
+      extractMountedMcpServerNames(ctx).catch(() => Object.freeze([]))
+    ]);
+    const gitRepos = Object.freeze(lastL0Repos.map((r) => {
+      const cleanRemote = r.remoteUrl ? sanitizeRemoteUrl(r.remoteUrl) : '';
+      const remoteHost = cleanRemote ? extractRemoteHost(cleanRemote) : undefined;
+      return Object.freeze({
+        repoName: r.repoName,
+        branch: r.branch,
+        ...(remoteHost ? { remoteHost } : {}),
+        ...(cleanRemote ? { remoteUrl: cleanRemote } : {})
+      });
+    }));
+    const live = buildLiveDiscoveryReport(lastDiscoveryReport);
+    const activeCfg = gitops.getStatus().activeConfig;
+    return Object.freeze({
+      discoveredAtMs: Date.now(),
+      gitRepos,
+      mcpServers,
+      installedClis,
+      localSources: Object.freeze({
+        workspaceNames: live.workspaceDirs,
+        customDirCount: personalStore.getState().localDirs.length,
+        icsFiles: live.discoveredIcsFiles
+      }),
+      calendar: Object.freeze({ ready: live.calendarReady, dayCount: live.calendarDayCount }),
+      connectedSummary: Object.freeze({
+        hasTeamConfig: Boolean(activeCfg),
+        teamPackageName: activeCfg?.name ?? null,
+        registeredSourceIds: Object.freeze(personalStore.getState().sources.map((s) => s.sourceId)),
+        connectedCount: live.connectedPlatformCount
+      })
+    });
+  };
+
   const hostRuntime = createWorkNerveV2HostRuntime({
     kernel, proprioception, painReflex, renderContextMarkdown: renderContextSectionMarkdown, syncCoordinator,
     admit: createFailClosedAdmitter(ctx),
     manageSource: async (args) => {
       const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'list';
+      if (action === 'discover') {
+        const hostDiscovery = await collectHostDiscoverySnapshot();
+        return Object.freeze({ ok: true, ...hostDiscovery });
+      }
       if (action === 'list') {
+        const hostDiscovery = await collectHostDiscoverySnapshot();
         return Object.freeze({
           ok: true,
           adapters: adapterRegistry.list().map((a) => ({ id: a.id, kind: a.kind, name: a.name, capabilityRef: a.capabilityRef ?? null })),
           registeredSources: personalStore.getState().sources,
           localSources: { dirs: personalStore.getState().localDirs, icsFiles: personalStore.getState().localIcsFiles },
-          discovery: buildLiveDiscoveryReport(lastDiscoveryReport)
+          discovery: buildLiveDiscoveryReport(lastDiscoveryReport),
+          hostDiscovery
         });
       }
       if (action === 'add-local' || action === 'remove-local') {
@@ -498,7 +601,7 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         }) : null;
         return Object.freeze({ ok: true, source: reg.source, ...(synced ? { synced } : {}) });
       }
-      return Object.freeze({ ok: false, error: 'action must be list | register | remove | add-local | remove-local' });
+      return Object.freeze({ ok: false, error: 'action must be discover | list | register | remove | add-local | remove-local' });
     },
     layer2: {
       submitLogin: async (input) => {
@@ -552,13 +655,13 @@ export async function createWorkNerveV2PluginRuntime(ctx: any, config?: UnifiedW
         for (const src of personalStore.getState().sources) {
           const host = src.baseUrl ? normalizeHostKey(src.baseUrl) : (src.kind === 'cli-gh' ? 'cli:gh' : src.kind === 'cli-glab' ? 'cli:glab' : `cmd:${src.sourceId}`);
           coveredHosts.add(`${src.kind}::${host}`);
-          const origin = src.scope === 'system' ? 'system-package' : (src.kind === 'cli-gh' || src.kind === 'cli-glab' ? 'local-discovery' : 'personal');
+          const origin = src.kind === 'cli-gh' || src.kind === 'cli-glab' ? 'local-discovery' : 'personal';
           connected.push(Object.freeze({
             key: `registered::${src.sourceId}`, sourceId: src.sourceId, name: src.name, host, platform: src.kind,
             authMode: src.kind === 'external-command' ? 'local-command' : (src.kind.startsWith('cli-') ? 'local-cli' : 'token'),
             baseUrl: src.baseUrl ? sanitizeRemoteUrl(src.baseUrl) : (src.command ?? host),
             health: src.requiresLocalApproval ? 'offline' : resolveWmHealth(host, src.kind, src.sourceId),
-            origin, scope: src.scope, ...(src.requiresLocalApproval ? { requiresLocalApproval: true } : {})
+            origin, scope: 'personal', ...(src.requiresLocalApproval ? { requiresLocalApproval: true } : {})
           }));
         }
         for (const [key, cred] of staticCreds.entries()) {

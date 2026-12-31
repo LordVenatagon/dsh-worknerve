@@ -73,22 +73,12 @@ export type GitOpsRollbackResult =
 export type PersonalSourceAssetKind =
   | 'gitlab' | 'github' | 'jenkins' | 'ical' | 'portal' | 'cli-gh' | 'cli-glab' | 'external-command';
 
-export type PersonalSourceAssetScope = 'personal' | 'system';
-
-export type SystemAdapterAnchors = Readonly<{
-  repos?: readonly string[];
-  jenkinsPrefixes?: readonly string[];
-  serviceNames?: readonly string[];
-}>;
-
 export type PersonalSourceAsset = Readonly<{
   sourceId: string;
   kind: PersonalSourceAssetKind;
   name: string;
-  scope: PersonalSourceAssetScope;
+  scope: 'personal';
   readOnly: true;
-  systemSlug?: string;
-  anchors?: SystemAdapterAnchors;
   baseUrl?: string;
   spaceId?: string;
   projectPath?: string;
@@ -205,7 +195,9 @@ export function scrubSecrets(val: unknown): unknown {
 
 export function sanitizeRemoteUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (!trimmed) return trimmed;
+  if (/^ssh:\/\//i.test(trimmed)) return trimmed.replace(/^(ssh:\/\/)[^/\s:@]+(?::[^/\s@]+)?@/i, '$1');
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed);
     parsed.username = '';
@@ -271,15 +263,12 @@ export function sanitizePersonalSourceForExport(src: PersonalSourceAsset): Perso
   const safeArgs = Array.isArray(scrubbed.args)
     ? scrubbed.args.filter((a): a is string => typeof a === 'string' && !CLI_SECRET_ARG_RE.test(a))
     : undefined;
-  const scope: PersonalSourceAssetScope = src.scope === 'system' ? 'system' : 'personal';
   return Object.freeze({
     sourceId: String(scrubbed.sourceId ?? src.sourceId).trim(),
     kind: src.kind,
     name: String(scrubbed.name ?? src.name).trim() || src.sourceId,
-    scope,
+    scope: 'personal' as const,
     readOnly: true as const,
-    ...(typeof scrubbed.systemSlug === 'string' && scrubbed.systemSlug.trim() ? { systemSlug: scrubbed.systemSlug.trim() } : {}),
-    ...(src.anchors ? { anchors: scrubSecrets(src.anchors) as SystemAdapterAnchors } : {}),
     ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
     ...(typeof scrubbed.spaceId === 'string' && scrubbed.spaceId.trim() ? { spaceId: scrubbed.spaceId.trim() } : {}),
     ...(typeof scrubbed.projectPath === 'string' && scrubbed.projectPath.trim() ? { projectPath: scrubbed.projectPath.trim() } : {}),
@@ -310,19 +299,22 @@ function validateImportedPersonalSources(rawList: unknown, errors: string[]): re
     if (!sourceId) errors.push(`personalSources[${idx}].sourceId is required`);
     if (!PERSONAL_SOURCE_KINDS.has(kind as PersonalSourceAssetKind)) errors.push(`personalSources[${idx}].kind is unsupported: ${kind}`);
     if (item.readOnly === false) errors.push(`personalSources[${idx}] must be readOnly`);
+    if (item.scope !== undefined && item.scope !== 'personal') {
+      errors.push(`personalSources[${idx}].scope must be 'personal' (system adapters use independent Git/GitOps repositories per ADR-0006 §2.1)`);
+    }
     if (typeof item.baseUrl === 'string' && item.baseUrl.trim() && isLocalDiskPath(item.baseUrl)) {
       errors.push(`personalSources[${idx}].baseUrl must not be a local disk path`);
     }
     if (typeof item.command === 'string' && item.command.trim() && isLocalDiskPath(item.command)) {
       errors.push(`personalSources[${idx}].command must not contain a machine-local disk path`);
     }
-    if (sourceId && PERSONAL_SOURCE_KINDS.has(kind as PersonalSourceAssetKind)) {
+    if (sourceId && PERSONAL_SOURCE_KINDS.has(kind as PersonalSourceAssetKind) && (item.scope === undefined || item.scope === 'personal')) {
       out.push(sanitizePersonalSourceForExport({
         ...(item as unknown as PersonalSourceAsset),
         sourceId,
         kind: kind as PersonalSourceAssetKind,
         name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : sourceId,
-        scope: item.scope === 'system' ? 'system' : 'personal',
+        scope: 'personal',
         readOnly: true
       }));
     }

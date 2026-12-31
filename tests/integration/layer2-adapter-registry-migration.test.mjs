@@ -33,8 +33,8 @@ function makeTempDir(prefix) {
   };
 }
 
-async function startRuntimeHttpServer(dataDir) {
-  const runtime = await createWorkNerveV2PluginRuntime({}, { dataDir, repoPaths: [] });
+async function startRuntimeHttpServer(dataDir, opts = {}) {
+  const runtime = await createWorkNerveV2PluginRuntime(opts.ctx ?? {}, { dataDir, repoPaths: opts.repoPaths ?? [] });
   const server = createServer((req, res) => {
     void (async () => {
       const handled = await runtime.hostRuntime.handleRequest(req, res);
@@ -182,14 +182,13 @@ test('Test 1: AdapterRegistry self-describing descriptors, optional ADR-0005 §8
     registry: customRegistry,
     personalSources: [
       {
-        sourceId: 'sys-custom-rel',
+        sourceId: 'personal-custom-rel',
         kind: 'custom-release-tracker',
-        name: 'Custom Release Pack',
-        scope: 'system',
+        name: 'Custom Release Feed',
+        scope: 'personal',
         readOnly: true,
-        systemSlug: 'release-ops',
         baseUrl: 'https://release.internal.example',
-        spaceId: 'space:system:release-ops',
+        spaceId: 'space:personal:release-ops',
         enabled: true
       }
     ]
@@ -198,8 +197,8 @@ test('Test 1: AdapterRegistry self-describing descriptors, optional ADR-0005 §8
   assert.equal(syncSummary.ok, true);
   assert.equal(syncSummary.syncedCount, 1);
   assert.equal(syncSummary.rejectedCount, 0);
-  assert.equal(dispatchedTarget?.sourceId, 'sys-custom-rel');
-  assert.equal(dispatchedTarget?.origin, 'system-package');
+  assert.equal(dispatchedTarget?.sourceId, 'personal-custom-rel');
+  assert.equal(dispatchedTarget?.origin, 'personal');
   const snap = kernel.getSnapshot();
   assert.ok(snap.entities.some((e) => e.id === 'REL-CUSTOM-1' && e.title === 'Pluggable Release Train'));
 });
@@ -451,7 +450,7 @@ test('Test 2: Local host discovery add/remove (Git dir + .ics file) & mock-exec 
   assert.equal(unauthOut.facts.filter((f) => f.kind === 'entity.claim').length, 0);
 });
 
-test('Test 3: Personal declarative portal mapping, scope=system read-only asset pack, enterprise 409 precedence & 422 secret rejection', async (t) => {
+test('Test 3: Personal declarative portal mapping, scope=system 422 fail-closed (ADR-0006 §2.1), enterprise 409 precedence & 422 secret rejection', async (t) => {
   const tmp = makeTempDir('wn-reg-t3-');
 
   // Local HTTP test server for declarative portal & system asset sync (zero external network!)
@@ -510,7 +509,7 @@ test('Test 3: Personal declarative portal mapping, scope=system read-only asset 
     'Personal declarative portal mapping must sync into Kernel V2 without enterprise GitOps'
   );
 
-  // 3b) Register read-only scope='system' asset pack with systemSlug, anchors, capabilityRef
+  // 3b) scope='system' MUST fail closed with HTTP 422 on local personal registration (ADR-0006 §2.1: system packages use independent Git/GitOps repos)
   const sysReg = await jsonFetch(`${rt.baseUrl}/adapters/register`, {
     method: 'POST',
     body: JSON.stringify({
@@ -519,30 +518,21 @@ test('Test 3: Personal declarative portal mapping, scope=system read-only asset 
       name: '支付核心系统包',
       scope: 'system',
       readOnly: true,
-      systemSlug: 'payments-core',
       baseUrl: mockBaseUrl,
-      repo: 'acme/payments-core',
-      capabilityRef: 'vcs.github.rest',
-      anchors: {
-        repos: ['acme/payments-core'],
-        jenkinsPrefixes: ['pay-sit-', 'pay-prod-'],
-        serviceNames: ['payment-gateway']
-      }
+      repo: 'acme/payments-core'
     })
   });
-  assert.equal(sysReg.status, 200);
-  assert.equal(sysReg.body.ok, true);
-  assert.equal(sysReg.body.source.scope, 'system');
-  assert.equal(sysReg.body.source.systemSlug, 'payments-core');
-  assert.deepEqual(sysReg.body.source.anchors.repos, ['acme/payments-core']);
-  assert.equal(sysReg.body.source.capabilityRef, 'vcs.github.rest');
+  assert.equal(sysReg.status, 422, 'scope=system must fail closed 422 on local personal registration');
+  assert.equal(sysReg.body.ok, false);
+  assert.match(String(sysReg.body.reason ?? ''), /Git|GitOps|ADR-0006/i);
 
   const connectedRes = await jsonFetch(`${rt.baseUrl}/sources/connected`);
   assert.equal(connectedRes.status, 200);
-  const sysConn = connectedRes.body.connected.find((c) => c.sourceId === 'sys-payments-core');
-  assert.ok(sysConn, 'Registered scope=system asset must appear in GET /sources/connected');
-  assert.equal(sysConn.origin, 'system-package');
-  assert.equal(sysConn.scope, 'system');
+  assert.equal(
+    connectedRes.body.connected.some((c) => c.sourceId === 'sys-payments-core'),
+    false,
+    'Rejected scope=system source must never be persisted or exposed in connected sources'
+  );
 
   // 3c) Enterprise precedence: active team-package sourceId cannot be shadowed -> HTTP 409
   const teamCfgPath = join(tmp.dir, 'worknerve.enterprise.json');
@@ -896,21 +886,19 @@ test('Test 5: Portable zero-secret PersonalProfileV2 export/import migration, ex
   });
   assert.equal(regPortalA.status, 200);
 
-  const regSystemA = await jsonFetch(`${rtA.baseUrl}/adapters/register`, {
+  const regGithubA = await jsonFetch(`${rtA.baseUrl}/adapters/register`, {
     method: 'POST',
     body: JSON.stringify({
-      sourceId: 'mig-system',
+      sourceId: 'mig-github',
       kind: 'github',
-      name: 'Order System Pack',
-      scope: 'system',
-      systemSlug: 'order-svc',
+      name: 'Personal GitHub Feed',
+      scope: 'personal',
       baseUrl: mockBaseUrl,
       repo: 'acme/order-svc',
-      capabilityRef: 'vcs.github.rest',
-      anchors: { repos: ['acme/order-svc'] }
+      capabilityRef: 'vcs.github.rest'
     })
   });
-  assert.equal(regSystemA.status, 200);
+  assert.equal(regGithubA.status, 200);
 
   const regCmdA = await jsonFetch(`${rtA.baseUrl}/adapters/register`, {
     method: 'POST',
@@ -982,8 +970,8 @@ test('Test 5: Portable zero-secret PersonalProfileV2 export/import migration, ex
   const adaptersB = await jsonFetch(`${rtB.baseUrl}/adapters`);
   const byIdB = new Map(adaptersB.body.registeredSources.map((s) => [s.sourceId, s]));
   assert.equal(byIdB.get('mig-portal')?.enabled, true);
-  assert.equal(byIdB.get('mig-system')?.enabled, true);
-  assert.equal(byIdB.get('mig-system')?.scope, 'system');
+  assert.equal(byIdB.get('mig-github')?.enabled, true);
+  assert.equal(byIdB.get('mig-github')?.scope, 'personal');
   assert.equal(byIdB.get('mig-cmd')?.enabled, false, 'Imported external-command MUST be quarantined (enabled: false)');
   assert.equal(byIdB.get('mig-cmd')?.requiresLocalApproval, true, 'Imported external-command MUST require local approval');
 
@@ -991,7 +979,21 @@ test('Test 5: Portable zero-secret PersonalProfileV2 export/import migration, ex
   const activeTargetsB = collectSyncTargets(null, new Map(), adaptersB.body.registeredSources);
   assert.equal(activeTargetsB.some((t) => t.sourceId === 'mig-cmd'), false, 'Quarantined external-command must NOT be scheduled or auto-executed');
   assert.ok(activeTargetsB.some((t) => t.sourceId === 'mig-portal'));
-  assert.ok(activeTargetsB.some((t) => t.sourceId === 'mig-system'));
+  assert.ok(activeTargetsB.some((t) => t.sourceId === 'mig-github'));
+
+  // Importing a profile with scope:'system' inside personalSources MUST fail closed (HTTP 400)
+  const systemScopeTampered = {
+    ...profile,
+    personalSources: [
+      { sourceId: 'illegal-sys-in-personal', kind: 'github', name: 'Bad Sys', scope: 'system', readOnly: true, baseUrl: mockBaseUrl }
+    ]
+  };
+  const sysImpRes = await jsonFetch(`${rtB.baseUrl}/profile/import`, {
+    method: 'POST',
+    body: JSON.stringify({ profile: systemScopeTampered })
+  });
+  assert.equal(sysImpRes.status, 400, 'PersonalProfileV2 import must reject scope=system inside personalSources');
+  assert.equal(sysImpRes.body.ok, false);
 
   const connectedB = await jsonFetch(`${rtB.baseUrl}/sources/connected`);
   const cmdConnB = connectedB.body.connected.find((c) => c.sourceId === 'mig-cmd');
@@ -1056,7 +1058,7 @@ test('Test 5: Portable zero-secret PersonalProfileV2 export/import migration, ex
   assert.ok(localCmdRes.body.errors.some((e) => /local disk path/i.test(e)));
 });
 
-test('Test 6: 5th native tool worknerve_register_source (list, register portal & external-command, add-local, fail-closed 422 on secrets & shell wrappers)', async (t) => {
+test('Test 6: 5th native tool worknerve_register_source (discover Git/MCP/CLI, list, register portal & external-command, add-local, fail-closed 422 on scope=system/secrets/shells)', async (t) => {
   const tmp = makeTempDir('wn-reg-t6-');
 
   const mockServer = createServer((req, res) => {
@@ -1074,7 +1076,28 @@ test('Test 6: 5th native tool worknerve_register_source (list, register portal &
   await new Promise((r) => mockServer.listen(0, '127.0.0.1', r));
   const mockBaseUrl = `http://127.0.0.1:${mockServer.address().port}`;
 
-  const rt = await startRuntimeHttpServer(join(tmp.dir, 'rt'));
+  // Seed a real local Git repo (with credentialed remote URL to prove sanitization!) + mounted DSH MCP servers
+  const discoverRepoDir = join(tmp.dir, 'discover-demo-repo');
+  mkdirSync(discoverRepoDir, { recursive: true });
+  const gitExec = (args) => execFileSync('git', args, { cwd: discoverRepoDir, encoding: 'utf8', windowsHide: true });
+  gitExec(['init', '-b', 'feat/REQ-777-discover']);
+  gitExec(['config', 'user.name', 'Discover Tester']);
+  gitExec(['config', 'user.email', 'tester@acme.corp']);
+  gitExec(['remote', 'add', 'origin', 'https://alice:topsecret@git.acme.internal/team/discover-demo-repo.git']);
+  writeFileSync(join(discoverRepoDir, 'README.md'), '# discover\n', 'utf8');
+  gitExec(['add', 'README.md']);
+  gitExec(['commit', '-m', 'feat(REQ-777): initial']);
+
+  const mockHostCtx = {
+    mcpManager: {
+      listServers: () => [
+        { name: 'corp-jira-mcp', env: { API_TOKEN: 'glpat-should-never-leak-123456' } },
+        { id: 'local-docs-mcp' }
+      ]
+    }
+  };
+
+  const rt = await startRuntimeHttpServer(join(tmp.dir, 'rt'), { ctx: mockHostCtx, repoPaths: [discoverRepoDir] });
   t.after(async () => {
     await rt.close();
     mockServer.closeAllConnections?.();
@@ -1089,12 +1112,35 @@ test('Test 6: 5th native tool worknerve_register_source (list, register portal &
     '5th native tool must be worknerve_register_source'
   );
 
-  // 1) list action
+  // 0) discover action: real local Git repos (sanitized remote), mounted MCP server names (zero secrets), real installed PATH CLIs
+  const discRes = await toolbox.invoke('worknerve_register_source', { action: 'discover' });
+  assert.equal(discRes.ok, true);
+  assert.ok(Array.isArray(discRes.gitRepos) && discRes.gitRepos.some((r) => r.repoName === 'discover-demo-repo' && r.branch === 'feat/REQ-777-discover' && r.remoteHost === 'git.acme.internal'));
+  assert.deepEqual(discRes.mcpServers, ['corp-jira-mcp', 'local-docs-mcp']);
+  assert.ok(Array.isArray(discRes.installedClis) && discRes.installedClis.some((c) => c.tool === 'git' && c.available === true));
+  const discDump = JSON.stringify(discRes);
+  assert.equal(discDump.includes('topsecret'), false, 'discover must never leak remote URL credentials');
+  assert.equal(discDump.includes('glpat-should-never-leak'), false, 'discover must never leak MCP env secrets');
+  assert.equal(detectSecrets(discRes).length, 0, 'discover output must contain zero secrets');
+
+  // 1) list action (also includes hostDiscovery)
   const listRes = await toolbox.invoke('worknerve_register_source', { action: 'list' });
   assert.equal(listRes.ok, true);
   assert.ok(Array.isArray(listRes.adapters) && listRes.adapters.length >= 8);
   assert.ok(Array.isArray(listRes.registeredSources));
   assert.ok(listRes.localSources && Array.isArray(listRes.localSources.dirs) && Array.isArray(listRes.localSources.icsFiles));
+  assert.ok(listRes.hostDiscovery && Array.isArray(listRes.hostDiscovery.mcpServers));
+
+  // 1b) register with scope='system' via native tool MUST fail closed 422
+  const sysToolRes = await toolbox.invoke('worknerve_register_source', {
+    action: 'register',
+    sourceId: 'ai-illegal-sys',
+    kind: 'github',
+    scope: 'system',
+    baseUrl: mockBaseUrl
+  });
+  assert.equal(sysToolRes.ok, false);
+  assert.equal(sysToolRes.status, 422);
 
   // 2) register declarative portal via native tool
   const regPortal = await toolbox.invoke('worknerve_register_source', {

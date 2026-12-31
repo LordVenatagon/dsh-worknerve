@@ -50,7 +50,7 @@ export type UnifiedLoginModalProps = Readonly<{
 type ReAuthTarget = Readonly<{ host: string; label: string; platform: PlatformHint; url: string }>;
 
 const AI_SCAN_PROMPT =
-  '请帮我扫描本机已安装的 Git 仓库、MCP 服务、CLI 工具以及当前可达的业务平台，整理出可接入 WorkNerve 的只读数据源清单。待我确认后，请使用 worknerve_register_source 工具逐项登记（保持只读、零凭据，后续后台确定性同步零 LLM）。';
+  '请先调用 worknerve_register_source 工具（参数 {"action":"discover"}）获取本机真实的 Git 仓库、已挂载 MCP 服务与已安装 CLI 清单，整理出可接入 WorkNerve 的只读数据源建议并向我确认；待我确认后，再调用 worknerve_register_source（action: "register"）逐项登记（严格只读、零凭据，后续后台确定性同步零 LLM）。';
 
 const AUTH_MODE_LABELS: Readonly<Record<ProbeAuthMode, string>> = Object.freeze({
   token: '访问令牌 (Token)', basic: '基础认证 (Basic)', bearer: '持有者令牌 (Bearer)',
@@ -127,6 +127,7 @@ export const UnifiedLoginModal = React.memo(function UnifiedLoginModal({
   const [submitting, setSubmitting] = useState(false), [loginFeedback, setLoginFeedback] = useState<UnifiedLoginResult | null>(null);
   const [probing, setProbing] = useState(false), [probeResult, setProbeResult] = useState<UnifiedOssProbeResult | null>(null);
   const [aiLaunching, setAiLaunching] = useState(false), [showAiPromptFallback, setShowAiPromptFallback] = useState(false);
+  const [showAdvancedManual, setShowAdvancedManual] = useState(false);
   const [customImportMsg, setCustomImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [extSourceId, setExtSourceId] = useState(''), [extCommand, setExtCommand] = useState(''), [extArgs, setExtArgs] = useState('');
   const [extBusy, setExtBusy] = useState(false), [extFeedback, setExtFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -163,7 +164,7 @@ export const UnifiedLoginModal = React.memo(function UnifiedLoginModal({
   useEffect(() => {
     if (!open) return;
     setTab(normalizeInitialTab(initialTab, Boolean(prefill)));
-    setLoginFeedback(null); setProbeResult(null); setCustomImportMsg(null); setExtFeedback(null); setShowAiPromptFallback(false);
+    setLoginFeedback(null); setProbeResult(null); setCustomImportMsg(null); setExtFeedback(null); setShowAiPromptFallback(false); setShowAdvancedManual(false);
     if (prefill?.url?.trim()) {
       const p = prefill.platform ?? inferPlatform(prefill.url);
       const host = prefill.host || parseHost(prefill.url) || prefill.url.trim();
@@ -438,30 +439,39 @@ export const UnifiedLoginModal = React.memo(function UnifiedLoginModal({
                   )}
                 </div>
 
-                <div data-testid="wn-import-json-card" style={MODAL_CARD_STYLE}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 12.5 }}>导入声明式 JSON 映射</strong>
-                    <input ref={customAdapterFileRef} type="file" accept=".json,application/json" onChange={(e) => void handleImportCustomAdapter(e)} style={{ display: 'none' }} />
-                    <button type="button" data-testid="wn-import-custom-adapter-btn" onClick={() => customAdapterFileRef.current?.click()} style={MODAL_BTN_STYLE}>选择 JSON 文件</button>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)', lineHeight: 1.45 }}>
-                    支持导入自研业务门户的通用 HTTP/JSON 声明式字段映射模板（零凭据，直接登记为本机只读数据源）。
-                  </div>
-                  {customImportMsg && <div role={customImportMsg.ok ? 'status' : 'alert'} data-testid="wn-import-custom-adapter-status" style={{ fontSize: 11, color: customImportMsg.ok ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-pain-danger, #c0392b)' }}>{customImportMsg.text}</div>}
-                </div>
+                <div style={MODAL_CARD_STYLE}>
+                  <button type="button" data-testid="wn-advanced-manual-toggle" aria-expanded={showAdvancedManual} onClick={() => setShowAdvancedManual((v) => !v)} style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--wn-text-secondary, #526072)', cursor: 'pointer' }}>
+                    {showAdvancedManual ? '收起离线手动导入与命令登记 ▾' : '高级：离线手动导入与命令登记 ▸'}
+                  </button>
+                  {showAdvancedManual ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
+                      <div data-testid="wn-import-json-card" style={{ ...MODAL_CARD_STYLE, background: 'var(--wn-bg-surface, #ffffff)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: 12 }}>导入声明式 JSON 映射</strong>
+                          <input ref={customAdapterFileRef} type="file" accept=".json,application/json" onChange={(e) => void handleImportCustomAdapter(e)} style={{ display: 'none' }} />
+                          <button type="button" data-testid="wn-import-custom-adapter-btn" onClick={() => customAdapterFileRef.current?.click()} style={MODAL_BTN_STYLE}>选择 JSON 文件</button>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--wn-text-secondary, #526072)', lineHeight: 1.45 }}>
+                          支持导入自研业务门户的通用 HTTP/JSON 声明式字段映射模板（零凭据，直接登记为本机只读数据源）。
+                        </div>
+                        {customImportMsg && <div role={customImportMsg.ok ? 'status' : 'alert'} data-testid="wn-import-custom-adapter-status" style={{ fontSize: 11, color: customImportMsg.ok ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-pain-danger, #c0392b)' }}>{customImportMsg.text}</div>}
+                      </div>
 
-                <form data-testid="wn-external-cmd-form" onSubmit={handleExternalCmdSubmit} style={MODAL_CARD_STYLE}>
-                  <strong style={{ fontSize: 12.5 }}>登记外部只读命令</strong>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 7 }}>
-                    <input type="text" data-testid="wn-field-sourceId" value={extSourceId} onChange={(e) => setExtSourceId(e.target.value)} placeholder="源标识（如 my-readonly-cli）" style={MODAL_INPUT_STYLE} />
-                    <input type="text" data-testid="wn-field-command" value={extCommand} onChange={(e) => setExtCommand(e.target.value)} placeholder="只读命令（禁 cmd/bash/powershell）" style={MODAL_INPUT_STYLE} />
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                    <input type="text" data-testid="wn-field-args" value={extArgs} onChange={(e) => setExtArgs(e.target.value)} placeholder="参数（可选，空格或 JSON 数组，输出标准 ADR-0007 Fact JSON）" style={{ ...MODAL_INPUT_STYLE, flex: '1 1 220px', minWidth: 0 }} />
-                    <button type="submit" disabled={extBusy} data-testid="wn-external-cmd-submit" style={MODAL_PRIMARY_BTN_STYLE}>{extBusy ? '登记中…' : '登记并同步'}</button>
-                  </div>
-                  {extFeedback && <div role={extFeedback.ok ? 'status' : 'alert'} data-testid="wn-external-cmd-status" style={{ fontSize: 11, color: extFeedback.ok ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-pain-danger, #c0392b)' }}>{extFeedback.text}</div>}
-                </form>
+                      <form data-testid="wn-external-cmd-form" onSubmit={handleExternalCmdSubmit} style={{ ...MODAL_CARD_STYLE, background: 'var(--wn-bg-surface, #ffffff)' }}>
+                        <strong style={{ fontSize: 12 }}>登记外部只读命令</strong>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 7 }}>
+                          <input type="text" data-testid="wn-field-sourceId" value={extSourceId} onChange={(e) => setExtSourceId(e.target.value)} placeholder="源标识（如 my-readonly-cli）" style={MODAL_INPUT_STYLE} />
+                          <input type="text" data-testid="wn-field-command" value={extCommand} onChange={(e) => setExtCommand(e.target.value)} placeholder="只读命令（禁 cmd/bash/powershell）" style={MODAL_INPUT_STYLE} />
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <input type="text" data-testid="wn-field-args" value={extArgs} onChange={(e) => setExtArgs(e.target.value)} placeholder="参数（可选，空格或 JSON 数组，输出标准 ADR-0007 Fact JSON）" style={{ ...MODAL_INPUT_STYLE, flex: '1 1 220px', minWidth: 0 }} />
+                          <button type="submit" disabled={extBusy} data-testid="wn-external-cmd-submit" style={MODAL_PRIMARY_BTN_STYLE}>{extBusy ? '登记中…' : '登记并同步'}</button>
+                        </div>
+                        {extFeedback && <div role={extFeedback.ok ? 'status' : 'alert'} data-testid="wn-external-cmd-status" style={{ fontSize: 11, color: extFeedback.ok ? 'var(--wn-accent, #0b7a6b)' : 'var(--wn-pain-danger, #c0392b)' }}>{extFeedback.text}</div>}
+                      </form>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             )
           ) : (
