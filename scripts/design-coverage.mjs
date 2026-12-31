@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 // Independently reviewed source anchors. Pin Git blobs, not checkout-specific CRLF.
 const blobs = {
-  README: '3e50c3fb621f1bbac9e52b7ff44892160c5f78b1',
+  README: '063c8bdb98113b9e7371b4d84dff4314f83b2b06',
   ENGINEERING: '6d98af5134a029d1e5e06491a6745166cf55213d',
   KERNELS: 'e0ec18d0b77a156233b51212c4b3e2b7c168e921',
   STRUCTURE: '0d7011ccc9aad234fba000743ae043e6da5e7711',

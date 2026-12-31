@@ -8,7 +8,7 @@
 
 ### 1. 产品范围与核心闭环
 
-Connected Perception 优先：单企业、多平台，成员独立身份、权限和个人观察，需求为最高观察维度。企业授权接入 → 采集/映射 → 正式事实、证据与关系 → 授权 Context → 个人感知 → Atlas 与 DSH 原生 Agent 关联/消费 → 核实反馈及知识修订。首代后续同一大版本包括任务工作台、系统级 Adapter、动态工作流和经批准业务操作；当前只留兼容接缝。其他宿主、其他 Agent、多企业并行观察在第二大版本评估。模型画像仅记录；正常业务采集、求值与交付资格不调用模型。范围以 [PRODUCT-ROADMAP](../../PRODUCT-ROADMAP.md) 为准。
+同一份可信业务事实同时服务「给人看的需求时间地图」与「给 AI 用的 DSH 会话上下文」（单企业、多平台、成员独立身份与权限）。2026-12-31 维护者修订：企业级 Adapter 与系统级 Adapter（[ADR-0006](../../adr/0006-system-level-adapter.md)）同步建设；纳入事件驱动自动会话与企业授权下的两层可控写操作；日常后台同步、求值与权限判定保持零模型调用，工作坊探索、本机扫描与事件驱动会话可由内网允许的大模型辅助。其他宿主、其他 Agent 与多企业并行观察仍在第二大版本评估。最新产品边界以 [PRODUCT-ROADMAP](../../PRODUCT-ROADMAP.md) 及 [ADR-0005](../../adr/0005-enterprise-adapter-foundation-and-workshop.md)～[ADR-0008](../../adr/0008-worknerve-rebaseline-architecture-and-closure.md) 为准。
 
 ### 2. 目标架构与权威
 
@@ -79,6 +79,8 @@ flowchart TD
 
 已确认 TS-first、现代稳定/LTS 版本、Node26 LTS 首选 / Node24 兼容备选、SQLite/node:sqlite、pnpm workspace + catalog、M1 轻量 Nx、必要时才增加额外复杂度。Effect 4.2.x stable core 优先验证内部运行编排，窄 typed repository 首选候选；Effect SQL 只在显著净收益后采用。React/宿主原生装配与授权 ViewClient，DOM/SVG/Motion 和 PixiJS 对照，Canvas2D 比较。完整技术清单、状态、替代条件及 H1–5 实证见 [STRUCTURE §12](STRUCTURE.md)。不锁定未经实证的 ABI 或 renderer。
 
+**2026-12-31 内核与兼容对齐（见 [ADR-0007](../../adr/0007-worknerve-formal-kernel.md)、[ADR-0008](../../adr/0008-worknerve-rebaseline-architecture-and-closure.md)）：** 数据主干收口为精简只追加事实账本（入库/业务/查看三时间分离）+ 四档健康灯 + 单层确定性投影；研发期解绑旧 R-101 回退与像素比对，同事试用前补齐外部摘要锁定与原 P2 体验等价验收。
+
 工程接手从现有四个工作区包开始。[根构建](../../../package.json)已用 Nx 编排，[工作区](../../../pnpm-workspace.yaml)管理 contracts、worknerve、presentation 和 dsh-plugin。先用 `pnpm architecture-check` 检查依赖边界，用 `pnpm dev:harness` 复现插件装配与授权读取。独立预期是甲只见 R-101，乙只见 R-102，两者都看不到 internalNote。该夹具不代表真实企业授权。
 
 M1 技术基础和 M2 单写入者合成链已获阶段验收。范围、证据与后续门槛由 [J04/J05](ENGINEERING.md) 维护。多写入者、实际撤权交付和生产迁移仍需各自实证。旧 SIM03/04 按[历史验证说明](../../../verification/legacy/sim03-04/README.md)隔离复现，禁止以旧根配置替换当前工作区。
@@ -134,7 +136,7 @@ M1 技术基础和 M2 单写入者合成链已获阶段验收。范围、证据�
 | Probe / Trust | H4 #10 exact ABI 与 ED06 真实 executor/制品信任、R2/R3；B/K | 独立结果、真实权限与隔离；未证 R3 禁止；不能拿普通子进程当安全沙箱 |
 | Probe | H5/DP04 Render Lab 及真实 DSH 并发/P2/长期资源；X/B/K | 真实同场景旧/新证据，用户确认体验/预算；未达不删能力 |
 | Handoff evidence | §7 所列组合候选与最终合入版本可能不同 | 设计所有者按变更复核受影响的契约、图和引用。可追溯范围以仓库图源为限，未核实的历史会话内容不计入覆盖 |
-| Deferred | 未来任务/系统 Adapter/动态工作流/多宿主，实际企业授权与发布 | 按原产品阶段、真实环境与独立权限，非本轮增加的理论前置 |
+| Deferred | 未来任务/动态工作流/多宿主，实际企业授权与发布 | 按原产品阶段、真实环境与独立权限，非本轮增加的理论前置 |
 
 H/DP 只阻断受影响的真实能力，不应阻断已获授权且不依赖它的独立合成工作。2026-12-10 用户确认 [GOV-001 §4.1](../../DEVELOPMENT-GOVERNANCE.md#41-工程反向反馈与分级设计变更gov-001) 和 GOV-002 §8.4 的工程反向反馈及局部重开机制；F1–F5 是现行基线而非永久冻结，工程证据可触发分级修订。此治理修订不自动关闭本节风险、TD03/07/08 或授权 M0/M1。未证真实 ABI、权限、隔离、持久性与交付不得降级为假成功。
 
