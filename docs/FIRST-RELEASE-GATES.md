@@ -1,6 +1,8 @@
 # DSH WorkNerve — 第一代发布验收矩阵
 
-**现行发布验收：** Connected Perception；FR01–13、EP 和原 P2/G/S 范围继续有效。实际工程验证执行见 [J05](architecture/software/ENGINEERING.md)，理论确认及 pre-M1 结构不构成任何生产验收。以下合并 Architecture Baseline 1.0 §8、S1 G1–G9、原 P2 及 SIM 路线；不取消任何原验收，不把长期完整 UI 纳入本轮。所有门槛均未正式验收；参考证据不是生产通过。具体用例和量化阈值随工程及宿主验证完善，经用户确认重大变更。
+**现行发布验收（2026-12-31 维护者确认两阶段分档）：**
+- **研发期**：正式解绑旧 R-101 面板回退与 Atlas 4.5.6 固定像素比对（只读原件保留不动）；安全守底线——密钥不入库、凭据按主体隔离、撤权即停、写操作走红线钩子拦截与统一留痕（见 [ADR-0006](adr/0006-system-level-adapter.md)、[ADR-0008](adr/0008-worknerve-rebaseline-architecture-and-closure.md)）。
+- **第一次在真实企业给同事用之前**：补齐共享包的外部摘要锁定与原 P2 体验等价验收。FR-01–13 与 EP-01–08 仍为正式发布参考基准；所有门槛目前均未正式验收，参考证据不等于生产通过。实际工程验证执行见 [J05](architecture/software/ENGINEERING.md)。
 
 | ID | 门槛 | 可验证退出条件 | 依赖 / 当前证据与状态 |
 | --- | --- | --- | --- |
@@ -18,7 +20,7 @@
 | FR-12 | 真实企业接入 | 至少一个授权真实企业环境的只读接入、语义核实、制品使用及人/Agent 消费闭环 | S8–S10；当前禁止擅自访问真实企业，待本地授权 |
 | FR-13 | Workbench 工程化 | 原 D/T/N/A/I/P/Q 矩阵，真实现代宿主与 Windows 触控板；任务基础感知及业务回流 | 原 P2/Q04、G1/G9；Atlas 原型与历史证据，未验收 |
 
-完整 L2–L4 专属 UI、自动调度、企业写入、全历史重建、主动未知平台探索及完整团队观察不在第一代门槛。会话内子任务先验证协议扩展路径，宿主实际支持时基础感知；不要求虚构事件或提前冻结类型。
+完整 L2–L4 专属 UI、全历史重建、主动未知平台探索及完整团队观察不在第一代门槛。系统级 Adapter、事件驱动自动会话与企业授权下的两层可控写操作已于 2026-12-31 纳入推进范围（见 [ADR-0005](adr/0005-enterprise-adapter-foundation-and-workshop.md)、[ADR-0006](adr/0006-system-level-adapter.md)），权限以企业授权为准，写操作均须经红线拦截钩子与留痕验证。会话内子任务先验证协议扩展路径，宿主实际支持时基础感知；不要求虚构事件或提前冻结类型。
 
 复验时从业务目标和现行契约推导预期。用旧版对照能力和代价，另用能独立判断对错的事实检查新旧版本都可能犯的错误。例如重放同一来源变更时，核对是否重复产生事件、是否回退当前计划。若测试只锁定内部调用次数，先查有无明确的次数或性能约束，保留受约束的断言。测试预期调整仍按[原审查范围](DEVELOPMENT-GOVERNANCE.md#pr-review)执行。
 
@@ -78,6 +80,8 @@ DD09 的 Render Lab 仅用于架构选型，不替代原 P2、FR-01/13 或 H5 �
 
 
 ## Connected Perception · 组合逻辑审查（Accepted logic，2026-12-08）
+
+> 注：本节为 2026-12-08 历史组合逻辑审查基线；系统级 Adapter、事件驱动自动会话与两层可控写操作已于 2026-12-31 纳入同步推进，现行排期与边界见 [ADR-0005](adr/0005-enterprise-adapter-foundation-and-workshop.md)～[ADR-0008](adr/0008-worknerve-rebaseline-architecture-and-closure.md)。
 
 基准 [6c88b63](https://github.com/LordVenatagon/dsh-worknerve/commit/6c88b63dcd3d8591e8752390c1de39f007a41b62)。按 [产品路线](PRODUCT-ROADMAP.md) 第一大版本渐进交付及 GOV-002 §8.2–8.7，本节只承担 T01–T06 的跨专项逻辑组合审查与后续软件详细设计入口，不新增发布门槛、重复领域契约或改变现有 FR/P2/EP 验收。T02/T03/T04 已正式 Theory Complete；T01 方向确认；T05 逻辑已确认、正式退出开放；T06 E01–04 演进逻辑已获用户认可，见其现行入口；软件详细设计及正式退出仍开放。当前仅静态审查，不宣称实际运行、独立 Agent 验证、工程就绪或正式 T-DoD 完成。
 
